@@ -160,6 +160,8 @@ def build_parser():
         sub.add_parser("daily-health-"+op).add_argument("--json", action="store_true")
         sub.add_parser("self-select-"+op, help="Manage the owner-authorized self-select schedule").add_argument("--json", action="store_true")
     sub.add_parser("self-select-preview", help="Preview self-selection without a claim or dispatch").add_argument("--json", action="store_true")
+    ready = sub.add_parser("readiness", help="Inspect prerequisites in this process context; no dispatch")
+    ready.add_argument("--json", action="store_true")
     return parser
 
 
@@ -181,6 +183,15 @@ def main(argv=None):
         else:
             print("agent: runtime configuration is unavailable", file=sys.stderr)
         return 1
+    if args.command == "readiness":
+        from .readiness import check
+        data = check()
+        result = envelope("readiness", "ok" if data["ready"] else "degraded", data=data)
+        print(json_line(result) if args.json else "\n".join(
+            ["Agent Ops readiness (calling process):"] +
+            [f"  {key}: {value}" for key, value in data["checks"].items()] +
+            [data["context"], data["limitations"]]))
+        return 0 if data["ready"] else 1
     if args.command == "issue":
         try:
             parse_issue_ref(args.ref, args.repo)
