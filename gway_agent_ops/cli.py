@@ -35,6 +35,7 @@ def build_parser():
     parser = argparse.ArgumentParser(prog="agent", description="On-demand GWAY agent operations")
     parser.add_argument("--version", action="version", version=f"agent {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("voice", help="Controlar la conversación de voz de Codex")
     issue = sub.add_parser("issue", help="Invoke an agent for a GitHub issue")
     issue.add_argument("ref")
     issue.add_argument("--repo")
@@ -163,6 +164,10 @@ def build_parser():
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "voice":
+        from .voice import main as voice_main
+        return voice_main(argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
