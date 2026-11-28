@@ -48,9 +48,27 @@ def parse_limits(result, *, observed):
     return values
 
 
+def _stop_child(process):
+    """Reap a quota reader within a bound; an unreaped child fails closed."""
+    try:
+        process.terminate()
+        process.wait(timeout=3)
+        return True
+    except subprocess.TimeoutExpired:
+        try:
+            process.kill()
+            process.wait(timeout=3)
+            return True
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    except OSError:
+        return False
+
+
 def read_live_budgets():
     """Bounded RPC over a private child process, with sanitized results only."""
     process = None
+    result = _unavailable()
     try:
         context = runtime_context()
         process = subprocess.Popen(
@@ -94,16 +112,10 @@ def read_live_budgets():
         receive(1)
         send({"method": "initialized"})
         send({"id": 2, "method": "account/rateLimits/read"})
-        return parse_limits(receive(2), observed=datetime.now(timezone.utc))
+        result = parse_limits(receive(2), observed=datetime.now(timezone.utc))
     except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError):
-        return _unavailable()
+        pass
     finally:
-        if process is not None:
-            try:
-                process.terminate()
-                process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=3)
-            except OSError:
-                pass
+        if process is not None and not _stop_child(process):
+            result = _unavailable()
+    return result

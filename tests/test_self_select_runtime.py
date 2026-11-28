@@ -1,13 +1,22 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
+import pytest
 
 from gway_agent_ops import self_select_runtime as runtime, self_select_store as store
+real_task_sample = runtime.task_sample
 
 NOW = datetime(2026, 11, 27, 12, tzinfo=timezone.utc)
 CANDIDATE = {"repository": "arthexis/example", "number": 9, "state": "open", "kind": "pull_request",
              "draft": False, "updated_at": "2026-11-27T08:00:00Z", "labels": []}
 FRESH = {**CANDIDATE, "head_sha": "a" * 40, "title": "Example", "body": "", "comments": 0,
          "url": "https://github.com/arthexis/example/pull/9"}
+
+
+@pytest.fixture(autouse=True)
+def isolate_telemetry(monkeypatch):
+    monkeypatch.setattr(runtime, "sample_hourly", lambda **kwargs: False)
+    monkeypatch.setattr(runtime, "task_sample", lambda *args, **kwargs: False)
+    monkeypatch.setattr(runtime, "read_live_budgets", lambda: {})
 
 
 def test_budget_checks_time_after_live_observation():
@@ -64,6 +73,80 @@ def test_no_budget_finishes_without_discovery_or_dispatch(tmp_path):
             discoverer=lambda **k: (_ for _ in ()).throw(AssertionError("discovered")))
     assert result["reason"] == "weekly_surplus_insufficient"
     assert store.inspect(path=path)["claims"][0]["state"] == "finished"
+
+
+def test_task_start_and_end_record_unattributed_endpoints(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from gway_agent_ops import adaptive_budget as adaptive
+    monkeypatch.setattr(adaptive, "context_id", lambda: "a" * 64)
+    path = tmp_path / "private" / "db"
+    c = claimed(path)
+    snapshot = {"placeholder": "aggregate account usage"}
+    capture = Mock(return_value=True)
+    monkeypatch.setattr(runtime, "task_sample", capture)
+    monkeypatch.setattr(runtime, "read_live_budgets", lambda: snapshot)
+    def submit(ref, at, **kwargs):
+        assert kwargs["pickup_preflight"](FRESH, tmp_path) is None
+        return {"state": "requested"}
+    with patch("gway_agent_ops.pickup_runtime._maintenance", return_value=False), \
+         patch("gway_agent_ops.admission_status.status", return_value={"available": True}):
+        outcome = runtime.run(c["due_at"], path=path, now=NOW + timedelta(hours=4),
+            budget_reader=lambda: {"spare": True, "budget": snapshot}, discoverer=lambda **k: [CANDIDATE],
+            resolver=lambda *a, **k: FRESH, submitter=submit)
+    assert outcome["state"] == "requested"
+    assert capture.call_args.args == (snapshot, c["due_at"], "task_start")
+    runtime.tick(path=path, now=NOW + timedelta(hours=4, minutes=1), hostname=lambda: "gway-001",
+        observer=lambda *a: {"state": "finished", "execution_terminal": True, "report_scope": "local",
+                             "source": "self-select", "trigger": "four-hour-budget"})
+    assert capture.call_args.args == (snapshot, c["due_at"], "task_end")
+
+
+def test_task_endpoints_are_retained_without_claiming_task_only_cost(tmp_path, monkeypatch):
+    from gway_agent_ops import adaptive_budget as adaptive
+    path = tmp_path / "private" / "db"
+    now = datetime.now(timezone.utc)
+    store.create(path=path, now=now - timedelta(hours=4))
+    store.transition("resume", path=path, now=now - timedelta(hours=4))
+    c = store.claim(path=path, now=now)
+    monkeypatch.setattr(adaptive, "context_id", lambda: "a" * 64)
+    monkeypatch.setattr(runtime, "task_sample", real_task_sample)
+    def snapshot(weekly):
+        observed = datetime.now(timezone.utc)
+        def window(remaining, hours):
+            return {"available": True, "source": "test", "remaining_percent": remaining,
+                    "observed_at": observed.isoformat(), "resets_at": (now + timedelta(hours=hours)).isoformat()}
+        return {"five_hour": window(80, 4), "weekly": window(weekly, 48)}
+    before = snapshot(80)
+    monkeypatch.setattr(runtime, "read_live_budgets", lambda: snapshot(79))
+    def submit(ref, at, **kwargs):
+        assert kwargs["pickup_preflight"](FRESH, tmp_path) is None
+        return {"state": "requested"}
+    with patch("gway_agent_ops.pickup_runtime._maintenance", return_value=False), \
+         patch("gway_agent_ops.admission_status.status", return_value={"available": True}):
+        runtime.run(c["due_at"], path=path, now=now,
+            budget_reader=lambda: {"spare": True, "budget": before}, discoverer=lambda **k: [CANDIDATE],
+            resolver=lambda *a, **k: FRESH, submitter=submit)
+    runtime.tick(path=path, now=now + timedelta(seconds=2), hostname=lambda: "gway-001",
+        observer=lambda *a: {"state": "finished", "execution_terminal": True, "report_scope": "local",
+                             "source": "self-select", "trigger": "four-hour-budget",
+                             "execution_started_at": now.isoformat(),
+                             "terminal_recorded_at": (now + timedelta(seconds=1)).isoformat()})
+    summary = adaptive.summary(adaptive.samples(path=path, context="a" * 64))
+    assert summary["task_endpoint_pairs_unverified"] == 1
+    assert summary["latest_task_sample"]["attribution"] == "unverified_account_wide"
+    assert summary["latest_task_sample"]["weekly_delta_percent"] == 1
+    assert summary["latest_task_sample"]["duration_seconds"] == 1
+
+
+def test_telemetry_failure_does_not_block_existing_scheduler(tmp_path, monkeypatch):
+    path = tmp_path / "private" / "db"
+    now = datetime.now(timezone.utc)
+    store.create(path=path, now=now - timedelta(hours=4))
+    store.transition("resume", path=path, now=now - timedelta(hours=4))
+    monkeypatch.setattr(runtime, "sample_hourly", lambda **kwargs: (_ for _ in ()).throw(OSError("unavailable")))
+    launches = []
+    claim = runtime.tick(path=path, now=now, hostname=lambda: "gway-001", launcher=launches.append)
+    assert claim is not None and launches == [claim]
 
 
 def test_budgeted_pr_is_bound_before_exact_single_submission(tmp_path):

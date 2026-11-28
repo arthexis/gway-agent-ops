@@ -299,6 +299,17 @@ def main(argv=None):
                     data["calibration"] = profile()
                 except (OSError, ValueError, TypeError):
                     data["calibration"] = None
+                try:
+                    from . import adaptive_budget
+                    data["adaptive_observations"] = adaptive_budget.summary(
+                        adaptive_budget.samples(context=adaptive_budget.context_id()))
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
+                    data["adaptive_observations"] = {"mode": "shadow", "history": "unavailable"}
+                try:
+                    from .self_select_runtime import budget as self_select_budget
+                    data["budget_estimate"] = self_select_budget()
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError):
+                    data["budget_estimate"] = None
             result, code = envelope(args.command, "ok", data=data), 0
         except (OSError, ValueError, RuntimeError, sqlite3.Error):
             result, code = envelope(args.command, "error", error={"code": "self_select_unavailable"}), 1
