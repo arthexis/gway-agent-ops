@@ -33,7 +33,54 @@ def profile(path=PROFILE):
 
 
 def budget(*, now=None, reader=read_live_budgets, profile_reader=profile):
-    return estimate(reader(), now=now or datetime.now(timezone.utc), **profile_reader())
+    from . import adaptive_budget as adaptive
+    try:
+        before_context = adaptive.context_id()
+    except Exception:
+        before_context = None
+    observed = reader()
+    evaluated = now or datetime.now(timezone.utc)
+    calibration = profile_reader()
+    fixed = estimate(observed, now=evaluated, **calibration)
+    try:
+        after_context = adaptive.context_id()
+        if before_context is None or before_context != after_context:
+            raise ValueError("auth_context_changed")
+        history = adaptive.samples(context=after_context)
+        fixed["adaptive_shadow"] = adaptive.shadow(observed, history, now=evaluated, calibration=calibration)
+    except Exception:
+        # Shadow telemetry is never an admission dependency.
+        fixed["adaptive_shadow"] = {"mode": "shadow", "history": "unavailable", "adaptive": None,
+                                    "task_cost_source": "fixed_unverified_attribution"}
+    return fixed
+
+
+def sample_hourly(*, path=None, now=None, reader=read_live_budgets):
+    """Bounded periodic account-wide observation; no task dispatch."""
+    from . import adaptive_budget as adaptive
+    now = now or datetime.now(timezone.utc)
+    context = adaptive.context_id()
+    history = adaptive.samples(path=path, context=context)
+    hourly = [row for row in history if row["kind"] == "hourly"]
+    from .pickup_policy import _instant
+    if hourly and now - _instant(hourly[-1]["observed_at"]) < adaptive.SAMPLE_INTERVAL:
+        return False
+    if not adaptive.reserve_hourly(context, path=path, now=now):
+        return False
+    observed = reader()
+    if adaptive.context_id() != context:
+        return False
+    return adaptive.record(observed, context, path=path, now=datetime.now(timezone.utc))
+
+
+def task_sample(snapshot, due_at, kind, *, duration_seconds=None, path=None, context=None):
+    """Record aggregate endpoints only; attribution to this task is unknown."""
+    from . import adaptive_budget as adaptive
+    actual_context = adaptive.context_id()
+    if context is not None and context != actual_context:
+        return False
+    return adaptive.record(snapshot, actual_context, kind=kind, task_id=due_at,
+                           duration_seconds=duration_seconds, path=path, now=datetime.now(timezone.utc))
 
 
 def choose(candidates, *, now, path=None, resolver=resolve):
@@ -123,17 +170,37 @@ def run(due_at, *, path=None, now=None, budget_reader=budget, discoverer=discove
             ref, at = claim["target"], claim["dispatch_at"]
             fresh = resolver(ref, now=now)
 
+        preflight_observation = None
+        preflight_context = None
         def preflight(current, root):
+            nonlocal preflight_observation, preflight_context
             if not store.authorized(ref, at, path=path):
                 return "self_select_claim_unavailable"
             if (current["kind"], current["updated_at"], current["head_sha"]) != (fresh["kind"], fresh["updated_at"], fresh["head_sha"]):
                 return "candidate_changed"
-            if _maintenance() or budget_reader().get("spare") is not True:
+            try:
+                from . import adaptive_budget as adaptive
+                context_before = adaptive.context_id()
+            except Exception:
+                context_before = None
+            latest = budget_reader()
+            if _maintenance() or latest.get("spare") is not True:
                 return "budget_deferred"
+            try:
+                if context_before is not None and adaptive.context_id() == context_before:
+                    preflight_observation = latest.get("budget")
+                    preflight_context = context_before
+            except Exception:
+                pass
             return overlap(ref, path=path)
 
         outcome = submitter(ref, at, source="self-select", trigger="four-hour-budget", pickup_preflight=preflight)
         state = outcome.get("state", "launch_unconfirmed")
+        if state == "requested" and preflight_observation is not None:
+            try:
+                task_sample(preflight_observation, due_at, "task_start", path=path, context=preflight_context)
+            except Exception:
+                pass
         if state == "already_requested":
             from .observation import observe
             receipt = observe(ref, at)
@@ -185,6 +252,11 @@ def tick(*, path=None, now=None, hostname=socket.gethostname, launcher=None, obs
     snapshot = store.inspect(path=path)
     if not snapshot["schedule"] or snapshot["schedule"]["state"] != "active":
         return None
+    try:
+        sample_hourly(path=path, now=now)
+    except Exception:
+        # Telemetry is shadow-only and cannot change the dispatch policy.
+        pass
     def launch(c):
         if launcher is not None:
             return launcher(c)
@@ -202,6 +274,22 @@ def tick(*, path=None, now=None, hostname=socket.gethostname, launcher=None, obs
                 return None
             if (evidence.get("state") != "finished" or evidence.get("delivery_confirmed") is True
                     or (evidence.get("report_scope") == "local" and evidence.get("execution_terminal") is True)):
+                if evidence.get("execution_terminal") is True:
+                    try:
+                        from .pickup_policy import _instant
+                        duration = (_instant(evidence["terminal_recorded_at"]) - _instant(evidence["execution_started_at"])).total_seconds()
+                        if not 0 <= duration <= 86400:
+                            duration = None
+                    except (ValueError, KeyError, TypeError):
+                        duration = None
+                    try:
+                        from . import adaptive_budget as adaptive
+                        context_before = adaptive.context_id()
+                        final_budget = read_live_budgets()
+                        if adaptive.context_id() == context_before:
+                            task_sample(final_budget, pending["due_at"], "task_end", duration_seconds=duration, path=path, context=context_before)
+                    except Exception:
+                        pass
                 store.finish(pending["due_at"], "finished", {"state": evidence["state"], "target": pending["target"],
                     "dispatch_at": pending["dispatch_at"], "exit_code": evidence.get("exit_code"),
                     "findings_state": evidence.get("findings_state"), "report_scope": evidence.get("report_scope")}, path=path)

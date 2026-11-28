@@ -760,3 +760,31 @@ to read the observed local outcome. The budget is a forecast based on the
 operator's provisional profile, not a spending limit; a new live observation
 is required immediately before each submission. Schedule activation does not
 prove a real run has been accepted or completed.
+
+### Adaptive quota forecast (shadow only)
+
+While the self-select schedule is active, its existing scheduler records at most
+one private, account-wide quota observation per 55 minutes. Unavailable reads
+retry no more often than every 10 minutes. Samples contain timestamps, remaining
+percentages and reset times; they contain no prompts, raw account identifiers or
+credentials. A private hash of the runtime's account identifier partitions
+observations across accounts and survives ordinary token refreshes; it is not
+proof that all account activity is visible. Samples
+and read-attempt records older than 35 days are pruned on successful collection.
+
+`agent self-select-status --json` and `agent self-select-preview --json` report
+the fixed estimate alongside `adaptive_shadow`. After at least 48 valid hourly
+intervals in the last seven days across three local dates and a recent sample,
+the shadow model projects local weekday/weekend and four-hour usage buckets.
+It uses a recency-weighted upper quartile, a baseline weight that decreases
+gradually with history, and a near-term adjustment for recent heavy use. Missing
+or reset-crossing intervals are excluded. These account-wide observations
+include all usage and cannot reliably distinguish manual from automatic work.
+
+When a self-selected task is accepted and later observed terminal, the scheduler
+attempts private pre- and post-task snapshots and records process duration when
+available. Deltas are labelled unverified and are not used to recalibrate task
+costs: another client may have used quota at the same time. The adaptive result
+is for comparison only; dispatch continues to use the fixed profile and its
+existing reserves and fresh-quota gates. Cold start or telemetry errors never
+enable a task. No live task is needed merely to collect hourly observations.
