@@ -788,3 +788,32 @@ costs: another client may have used quota at the same time. The adaptive result
 is for comparison only; dispatch continues to use the fixed profile and its
 existing reserves and fresh-quota gates. Cold start or telemetry errors never
 enable a task. No live task is needed merely to collect hourly observations.
+
+### Codex voice session
+
+`agent voice toggle` starts or stops Codex's built-in live voice in a dedicated
+local tmux session. Voice is conversational: Codex can respond and start work
+while listening, without waiting for the next toggle. It uses the invoking user's
+Codex authentication and settings. It requires `tmux` and `codex` on PATH.
+
+Run `agent voice setup` once to build a user-local runtime under
+`~/.local/share/gway-agent-ops/voice-runtime`. It downloads hash-verified ALSA
+plugins 1.2.7.1 source, builds a corrected Pulse PCM plugin, and copies the
+current standalone Codex package. Its helper alone uses the corrected plugin.
+Setup requires a C compiler and ALSA and Pulse development headers; it does not
+install packages or change system audio. A different Codex or ALSA release is rejected until the runtime is refreshed.
+Close all dedicated voice tmux sessions, then run `agent voice setup --refresh`;
+the previous runtime is retained as a backup. The workaround is limited to the
+tested ALSA plugin version 1.2.7.1. Existing voice sessions
+using another executable are never controlled by this helper.
+
+Run `agent voice start`, then `agent voice stop`, to test manually. Use
+`agent voice status` to check the voice panel and
+`tmux -L gway-agent-voice attach -t voice` to view the session (detach with
+Ctrl-b, d). The same session accepts English and Spanish.
+The session persists after voice stops. On first creation `--thread UUID`, or
+`CODEX_THREAD_ID` if present, resumes that thread; otherwise Codex
+starts a new session. An RFID service normally has no current thread context.
+An existing dedicated session is reused; the helper will not inject a slash
+command into a nonempty composer. Bind a card to `agent voice toggle` only after
+manual acceptance using the local RFID command queue.
