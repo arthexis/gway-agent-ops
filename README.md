@@ -255,6 +255,9 @@ separate follow-up work.
 
 ## S4 — Supported Codex sound notification adoption
 
+For Codex `/voice` device-stage failures on the affected ALSA PulseAudio
+plugin, see the [local workaround and removal procedure](docs/codex-voice-alsa.md).
+
 Use `agent adopt --with-sound` to add an opt-in, copied root-level
 `notify = ["agent", "notify"]` setting to the **agent-owned** Codex
 configuration, while preserving the existing allowlisted preferences.
