@@ -810,17 +810,10 @@ using another executable are never controlled by this helper.
 Run `agent voice start`, then `agent voice stop`, to test manually. Use
 `agent voice status` to check the voice panel and
 `tmux -L gway-agent-voice attach -t voice` to view the session (detach with
-Ctrl-b, d). For language-specific sessions use `voice-es` or `voice-en`.
+Ctrl-b, d). The same session accepts English and Spanish.
 The session persists after voice stops. On first creation `--thread UUID`, or
 `CODEX_THREAD_ID` if present, resumes that thread; otherwise Codex
 starts a new session. An RFID service normally has no current thread context.
 An existing dedicated session is reused; the helper will not inject a slash
 command into a nonempty composer. Bind a card to `agent voice toggle` only after
 manual acceptance using the local RFID command queue.
-
-Per-card language context can be selected with `agent voice toggle --language es`
-or `agent voice toggle --language en`. Each language uses a separate Codex
-session and instructs it to respond in that language and ignore spoken requests
-in other languages. This is a model instruction, not a guaranteed language or
-execution filter. Stop the active voice session before starting another language.
-Language behavior and card binding still require manual acceptance.

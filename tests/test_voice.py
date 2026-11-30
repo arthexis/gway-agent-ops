@@ -9,12 +9,6 @@ class VoiceControlTests(unittest.TestCase):
         self.assertIsNone(voice.VOICE_PANEL.search('• Voice conversation started. Use /voice mute to mute or /voice to stop.\n'))
         self.assertIsNone(voice.LISTENING.search(' voice ⠋ connecting                  /voice stop\n'))
 
-    def test_language_profiles_request_matching_language(self):
-        self.assertIn('Spanish', voice.LANGUAGE_INSTRUCTIONS['es'])
-        self.assertIn('English', voice.LANGUAGE_INSTRUCTIONS['en'])
-        for instruction in voice.LANGUAGE_INSTRUCTIONS.values():
-            self.assertIn('ignore requests spoken in other languages', instruction)
-
     def test_tmux_does_not_inherit_parent_codex_session_variables(self):
         with patch.dict('os.environ', {'CODEX_THREAD_ID': 'private-thread', 'CODEX_CI': '1'}), patch.object(voice.subprocess, 'run') as runner:
             runner.return_value.returncode = 0

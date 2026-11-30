@@ -14,10 +14,6 @@ import uuid
 
 SOCKET = 'gway-agent-voice'
 SESSION = 'voice'
-LANGUAGE_INSTRUCTIONS = {
-    'es': 'Respond exclusively in Spanish. Only act on spoken requests made in Spanish; ignore requests spoken in other languages. If the language is unclear, ask for clarification in Spanish. Do not translate this instruction into operating system commands.',
-    'en': 'Respond exclusively in English. Only act on spoken requests made in English; ignore requests spoken in other languages. If the language is unclear, ask for clarification in English. Do not translate this instruction into operating system commands.',
-}
 LISTENING = re.compile(r'^\s*voice\s+.*?listening.*?/voice stop\s*$', re.MULTILINE)
 VOICE_PANEL = re.compile(r'^\s*voice\s+.*?/voice stop\s*$', re.MULTILINE)
 EMPTY_COMPOSER = re.compile(r'^\s*›\s+Ask Codex to do anything\s*$', re.MULTILINE)
@@ -86,14 +82,11 @@ def send_voice():
 
 
 def main(argv=None):
-    global SESSION
     parser = argparse.ArgumentParser(prog='agent voice', description='Controlar la voz integrada de Codex')
     parser.add_argument('action', choices=('setup', 'start', 'stop', 'toggle', 'status'))
     parser.add_argument('--thread', help='UUID de una sesión Codex que se desea reanudar')
-    parser.add_argument('--language', choices=('es', 'en'), help='Contexto de idioma asociado a la tarjeta')
     parser.add_argument('--refresh', action='store_true', help='Actualizar un runtime instalado; solo con setup')
     args = parser.parse_args(argv)
-    SESSION = 'voice-' + args.language if args.language else 'voice'
     if args.thread:
         try: args.thread = str(uuid.UUID(args.thread))
         except ValueError: parser.error('--thread requiere un UUID')
@@ -130,9 +123,6 @@ def main(argv=None):
                 thread = args.thread or os.environ.get('CODEX_THREAD_ID')
                 from .voice_runtime import runtime_binary
                 command = [str(runtime_binary()), '--no-daemon']
-                if args.language:
-                    import json
-                    command += ['-c', 'developer_instructions=' + json.dumps(LANGUAGE_INSTRUCTIONS[args.language])]
                 if thread:
                     command += ['resume', thread]
                 tmux('new-session', '-d', '-c', str(Path.home()), '-s', SESSION, '-x', '120', '-y', '35', *command)
