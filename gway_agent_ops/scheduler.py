@@ -186,10 +186,11 @@ def create(ref, run_at, *, request_at=None, ledger_path=None, actor=None, now=No
         return _row(db, identity)
 
 
-def list_schedules(*, ledger_path=None):
+def list_schedules(*, ledger_path=None, observer=None):
     with _read_db(globals()["ledger_path"](ledger_path)) as db:
-        return [dict(row) for row in db.execute(
+        records = [dict(row) for row in db.execute(
             "SELECT * FROM schedules ORDER BY run_at,schedule_id")]
+    return [_inspect_record(record, observer=observer) for record in records]
 
 
 def get(schedule_id, *, ledger_path=None):
@@ -206,12 +207,17 @@ def get(schedule_id, *, ledger_path=None):
 
 def inspect(schedule_id, *, ledger_path=None, observer=None):
     """Read-only projection of execution evidence without changing the ledger."""
-    record = get(schedule_id, ledger_path=ledger_path)
+    return _inspect_record(get(schedule_id, ledger_path=ledger_path), observer=observer)
+
+
+def _inspect_record(record, *, observer=None):
     if record["state"] not in ("requested", "launch_unconfirmed", "claimed"):
         return record
     from .observation import observe
     try:
         result = (observer or observe)(record["issue"], record["dispatch_at"])
+        if result.get("issue") != record["issue"] or result.get("at") != record["dispatch_at"]:
+            raise ValueError("execution_identity_mismatch")
         state = result.get("state")
         # The actual dispatch journal remains authoritative for execution.
         if state in ("requested", "launch_unconfirmed", "provisioning", "accepted", "finished",

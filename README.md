@@ -383,6 +383,11 @@ agent schedule-cancel SCHEDULE_ID --json
 agent schedule-tick --json
 ```
 
+Schedule list and detail include a read-only `execution_state` projection for
+submitted schedules when execution evidence is available. The original schedule
+state remains unchanged; `unavailable` means the evidence could not be verified.
+An execution state does not by itself establish issue completion.
+
 The dedicated MCP tools are `schedule` and `schedule_cancel` (execute scope),
 and `scheduled_list` and `scheduled_get` (read scope).
 The caller must enforce `gway:execute` for write tools. AgentOps keeps the

@@ -188,9 +188,17 @@ def test_read_only_terminal_observation(ledger):
     scheduler.tick(ledger_path=ledger, now=NOW + timedelta(hours=2),
                    resolver=trusted, submitter=lambda *_a, **_k: {"state": "requested"})
     result = scheduler.inspect(record["schedule_id"], ledger_path=ledger,
-                               observer=lambda _ref, _at: {"state": "finished"})
+                               observer=lambda ref, at: {"issue": ref, "at": at, "state": "finished"})
     assert result["state"] == "requested"  # durable request state retained
     assert result["execution_state"] == "finished"
+    rows = scheduler.list_schedules(ledger_path=ledger, observer=lambda ref, at: {
+        "issue": ref, "at": at, "state": "finished"})
+    assert rows[0]["state"] == "requested"
+    assert rows[0]["execution_state"] == "finished"
+    assert rows[0]["execution_terminal"] is True
+    mismatch = scheduler.list_schedules(ledger_path=ledger, observer=lambda ref, at: {
+        "issue": ref, "at": "different", "state": "finished"})
+    assert mismatch[0]["execution_state"] == "unavailable"
     assert result["execution_terminal"] is True
     assert scheduler.get(record["schedule_id"], ledger_path=ledger)["state"] == "requested"
 
@@ -403,7 +411,7 @@ def test_workspace_provisioning_observation(ledger, execution_state, terminal):
     scheduler.tick(ledger_path=ledger, now=NOW + timedelta(hours=2),
                    resolver=trusted, submitter=lambda *_a, **_k: {"state": "requested"})
     result = scheduler.inspect(record["schedule_id"], ledger_path=ledger,
-                               observer=lambda *_a: {"state": execution_state})
+                               observer=lambda ref, at: {"issue": ref, "at": at, "state": execution_state})
     assert result["execution_state"] == execution_state
     assert result["execution_terminal"] is terminal
 
