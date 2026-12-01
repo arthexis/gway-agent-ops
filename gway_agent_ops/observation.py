@@ -100,6 +100,13 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None) -> dict:
                     "findings_state": report.get("findings_state"),
                     "delivery_attempted": report.get("delivery_attempted", False), "delivery_confirmed": False,
                     "exit_code": report.get("exit_code"), **_provenance(root, ref, at)}
+    from .continuation import record_for
+    yielded = record_for(ref, at, root)
+    if yielded is not None:
+        return {"issue": ref, "at": at, "state": "yielded", "exit_code": 0,
+                "segment_terminal": True, "execution_terminal": False,
+                "task_id": yielded["task_id"], "continuation_at": yielded["next_at"],
+                **admission, **_provenance(root, ref, at)}
     result = {"issue": ref, "at": at, "state": "accepted", **admission,
               **_provenance(root, ref, at)}
     progress = read_progress(ref, at, state_dir=root)
