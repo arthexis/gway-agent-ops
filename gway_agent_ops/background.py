@@ -130,7 +130,10 @@ def _policy(overrides=None):
     if any(type(h) is not str or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", h) for h in hosts):
         fail("invalid_task_policy")
     limits = dict(DEFAULTS)
-    for key, value in config.get("policy", {}).items():
+    owner_policy = config.get("policy", {})
+    if type(owner_policy) is not dict:
+        fail("invalid_task_policy")
+    for key, value in owner_policy.items():
         if key not in limits or not _valid_number(key, value):
             fail("invalid_task_policy")
         limits[key] = value
@@ -244,10 +247,13 @@ def start(operation, source, target, *, task_id=None, policy=None, sha256=None, 
         for prior in list_tasks()["tasks"]:
             if prior["target"] == str(target_path) and prior["state"] not in TERMINAL:
                 fail("task_target_busy")
-        _private_directory(directory)
+        pending = root / ("." + task_id + "-" + uuid.uuid4().hex)
+        _private_directory(pending)
         record = dict(request, task_id=task_id, digest=digest, state="queued",
                       stage="queued", bytes_done=0, files_done=0, created_at=time.time())
-        _save(directory, record)
+        _save(pending, record)
+        os.rename(pending, directory)
+        _sync_dir(root)
     return _public(record)
 
 
@@ -270,8 +276,7 @@ def cancel(task_id):
         record = _read(directory / "record.json")
         if record["state"] not in TERMINAL:
             _atomic(directory / "cancel.json", {"cancelled": True})
-            if record["state"] == "queued":
-                _save(directory, record, state="cancelled", error="cancelled")
+            # The worker owns state transitions; cancellation is durable intent.
     return status(task_id)
 
 
@@ -395,8 +400,10 @@ def _download(directory, record, guard, hosts):
                 done += len(chunk)
                 guard.progress(bytes_done=done, bytes_total=total)
                 delay = (done-offset)/guard.policy["bytes_per_second"] - (time.monotonic()-started)
-                if delay > 0:
-                    time.sleep(delay)
+                while delay > 0:
+                    time.sleep(min(2, delay))
+                    guard.check("downloading")
+                    delay = (done-offset)/guard.policy["bytes_per_second"] - (time.monotonic()-started)
             out.flush()
             os.fsync(out.fileno())
         if done != total:
@@ -450,7 +457,7 @@ def _crc(path, guard):
     return crc, length
 
 
-def _extract(archive_path, staging, guard):
+def _extract(archive_path, staging, scratch, guard):
     with zipfile.ZipFile(archive_path) as archive:
         entries, total = _entries(archive, guard.policy)
         guard.progress(files_total=len(entries), expanded_bytes=total)
@@ -463,7 +470,7 @@ def _extract(archive_path, staging, guard):
                 guard.progress(files_done=i+1)
                 continue
             target.unlink(missing_ok=True)
-            temp = target.with_name("." + uuid.uuid4().hex)
+            temp = scratch / uuid.uuid4().hex
             try:
                 with archive.open(info) as src, temp.open("xb") as out:
                     size = 0
@@ -508,8 +515,11 @@ def worker(task_id):
             target = Path(record["target"])
             # A crash after the no-replace rename is ambiguous, never overwrite.
             if record["state"] == "publishing" and target.exists():
+                # Require an independently matching receipt; never guess success.
                 fail("publish_reconciliation_required")
             _path(str(target), roots, target=True)
+            if (directory / "cancel.json").exists():
+                fail("cancelled")
             guard.check("verifying" if record["operation"] == "extract" else "downloading", force=True)
             if record["operation"] == "download":
                 archive = directory / "archive.part"
@@ -529,7 +539,12 @@ def worker(task_id):
             staging = target.parent / (".agent-task-" + task_id)
             _private_directory(staging)
             if record["extract"]:
-                _extract(archive, staging, guard)
+                scratch = target.parent / (".agent-task-tmp-" + task_id)
+                _private_directory(scratch)
+                _extract(archive, staging, scratch, guard)
+                guard.check("verifying", force=True)
+                if _hash(archive, guard) != digest:
+                    fail("archive_changed")
                 source = staging
             else:
                 source = staging / "download"
@@ -540,8 +555,11 @@ def worker(task_id):
                     out.flush()
                     os.fsync(out.fileno())
             guard.check("publishing", force=True)
-            _publish(source, target)
-            _save(directory, record, state="succeeded", stage="succeeded", error=None)
+            with _lock(directory / "record.lock"):
+                if (directory / "cancel.json").exists():
+                    fail("cancelled")
+                _publish(source, target)
+                _save(directory, record, state="succeeded", stage="succeeded", error=None)
         except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, http.client.HTTPException) as exc:
             code = str(exc) if type(exc) is TaskError else "background_operation_failed"
             _save(directory, record, state="cancelled" if code == "cancelled" else "failed", error=code)
@@ -560,14 +578,14 @@ def tick():
                 if not candidates:
                     return {"enabled": True, "dispatched": False}
                 task_id = candidates[0]["task_id"]
-                # Fixed unit identity prevents duplicate launches during claim/worker gap.
-                cmd = ["systemd-run", "--user", "--collect", "--quiet",
-                       "--unit=gway-background-" + task_id,
-                       "--property=Nice=15", "--property=IOSchedulingClass=idle",
-                       "--property=TasksMax=16", "--property=CPUWeight=10",
-                       str(Path(sys.executable).absolute()), "-m", "gway_agent_ops.background", task_id]
-                result = subprocess.run(cmd, env=systemd_user_environment(), capture_output=True, timeout=10)
-                return {"enabled": True, "task_id": task_id, "dispatched": result.returncode == 0}
+            # Release the worker lock before launch; keep registry lock and unit identity.
+            cmd = ["systemd-run", "--user", "--collect", "--quiet",
+                   "--unit=gway-background-" + task_id,
+                   "--property=Nice=15", "--property=IOSchedulingClass=idle",
+                   "--property=TasksMax=16", "--property=CPUWeight=10",
+                   str(Path(sys.executable).absolute()), "-m", "gway_agent_ops.background", task_id]
+            result = subprocess.run(cmd, env=systemd_user_environment(), capture_output=True, timeout=10)
+            return {"enabled": True, "task_id": task_id, "dispatched": result.returncode == 0}
         except BlockingIOError:
             return {"enabled": True, "dispatched": False, "reason": "worker_busy"}
 
