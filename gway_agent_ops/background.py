@@ -42,6 +42,7 @@ DEFAULTS = {
     "min_disk_bytes": 8 * 2**30, "max_archive_bytes": 16 * 2**30,
     "max_output_bytes": 32 * 2**30, "max_files": 100_000,
     "max_ratio": 1000, "deadline_seconds": 24 * 3600,
+    "worker_memory_bytes": 512 * 2**20, "worker_cpu_percent": 75,
 }
 MINIMUM = {"min_ram_bytes", "min_disk_bytes"}
 CHUNK = 256 * 1024
@@ -157,6 +158,12 @@ def require_remote_enabled():
 def _valid_number(key, value):
     if key in ("max_load", "max_iowait"):
         return type(value) in (int, float) and 0 < value <= (100 if key == "max_iowait" else 10000)
+    if key == "worker_cpu_percent":
+        return type(value) is int and 1 <= value <= 100
+    if key == "worker_memory_bytes":
+        return type(value) is int and 64 * 2**20 <= value <= 16 * 2**30
+    if key == "deadline_seconds":
+        return type(value) is int and 1 <= value <= 7 * 24 * 3600
     return type(value) is int and 0 < value <= 2**50
 
 
@@ -235,6 +242,9 @@ def start(operation, source, target, *, task_id=None, policy=None, sha256=None, 
     roots, hosts, limits = _policy(policy)
     if type(target) is not str or type(source) is not str:
         fail("invalid_task_path")
+    target = str(Path(target).expanduser().absolute())
+    if operation == "extract":
+        source = str(Path(source).expanduser().absolute())
     request = {"operation": operation, "source": source, "target": target,
                "policy": limits, "sha256": sha256, "extract": extract}
     digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
@@ -374,7 +384,7 @@ def _download(directory, record, guard, hosts):
     offset = part.stat().st_size if part.exists() else 0
     previous = _read(meta) if meta.exists() else {}
     etag = previous.get("etag")
-    if offset and etag and not etag.startswith("W/"):
+    if offset and offset < previous.get("total", 0) and etag and not etag.startswith("W/"):
         headers.update(Range=f"bytes={offset}-", **{"If-Range": etag})
     else:
         offset = 0
@@ -424,7 +434,8 @@ def _download(directory, record, guard, hosts):
             out.flush()
             os.fsync(out.fileno())
         if done != total:
-            fail("download_length_mismatch")
+            # A truncated response is a retryable transport failure.
+            raise OSError("incomplete_download")
         _save(directory, record, bytes_done=done, bytes_total=total, download_complete=True)
         return part
     finally:
@@ -500,6 +511,8 @@ def _extract(archive_path, staging, scratch, guard):
                         size += len(chunk)
                         if size > info.file_size:
                             fail("archive_length_mismatch")
+                        if shutil.disk_usage(staging).free < guard.policy["min_disk_bytes"] + len(chunk):
+                            guard.check("extracting", reserve=len(chunk), force=True)
                         out.write(chunk)
                     out.flush()
                     os.fsync(out.fileno())
@@ -671,6 +684,8 @@ def worker(task_id):
                 with archive.open("rb") as inp, source.open("wb") as out:
                     while chunk := inp.read(CHUNK):
                         guard.check("extracting", reserve=len(chunk))
+                        if shutil.disk_usage(staging).free < guard.policy["min_disk_bytes"] + len(chunk):
+                            guard.check("extracting", reserve=len(chunk), force=True)
                         out.write(chunk)
                     out.flush()
                     os.fsync(out.fileno())
@@ -711,12 +726,33 @@ def tick():
                     if record.get("retry_at", 0) > time.time():
                         return {"enabled": True, "task_id": task_id, "dispatched": False, "reason": "retry_backoff"}
             # Release the worker lock before launch; keep registry lock and unit identity.
+            unit = "gway-background-" + task_id
+            env = systemd_user_environment()
+            live = subprocess.run(["systemctl", "--user", "show", "--property=ActiveState",
+                                   "--value", unit + ".service"], env=env,
+                                  capture_output=True, text=True, timeout=5)
+            if live.returncode == 0 and live.stdout.strip() in ("active", "activating", "deactivating", "reloading"):
+                return {"enabled": True, "task_id": task_id, "dispatched": False, "reason": "worker_active"}
+            # Persist a bounded launch count before I/O. Failed or killed workers
+            # can recover checkpoints; repeated crashes cannot loop forever.
+            with _lock(directory / "record.lock"):
+                record = _read(directory / "record.json")
+                if record["state"] in TERMINAL:
+                    return {"enabled": True, "task_id": task_id, "dispatched": False}
+                launches = record.get("launch_attempts", 0) + 1
+                if launches > 8:
+                    _save(directory, record, state="failed", error="worker_launch_retry_limit")
+                    return {"enabled": True, "task_id": task_id, "dispatched": False}
+                _save(directory, record, launch_attempts=launches)
             cmd = ["systemd-run", "--user", "--collect", "--quiet",
-                   "--unit=gway-background-" + task_id,
+                   "--unit=" + unit,
                    "--property=Nice=15", "--property=IOSchedulingClass=idle",
                    "--property=TasksMax=16", "--property=CPUWeight=10",
+                   "--property=MemoryMax=" + str(record["policy"].get("worker_memory_bytes", DEFAULTS["worker_memory_bytes"])),
+                   "--property=CPUQuota=" + str(record["policy"].get("worker_cpu_percent", DEFAULTS["worker_cpu_percent"])) + "%",
+                   "--property=RuntimeMaxSec=" + str(max(1, int(record["created_at"] + record["policy"]["deadline_seconds"] - time.time()))),
                    str(Path(sys.executable).absolute()), "-m", "gway_agent_ops.background", task_id]
-            result = subprocess.run(cmd, env=systemd_user_environment(), capture_output=True, timeout=10)
+            result = subprocess.run(cmd, env=env, capture_output=True, timeout=10)
             return {"enabled": True, "task_id": task_id, "dispatched": result.returncode == 0}
         except BlockingIOError:
             return {"enabled": True, "dispatched": False, "reason": "worker_busy"}
