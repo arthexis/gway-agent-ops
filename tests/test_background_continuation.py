@@ -1,7 +1,7 @@
 """Continuation acceptance using a fake Codex JSONL process and real journals."""
 import json
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 import pytest
 
@@ -75,7 +75,8 @@ def _yield(fixture, monkeypatch, *, complete=False, fabricate=False):
 def budgets():
     now = datetime.now(timezone.utc).isoformat()
     return {w: {"remaining_percent": 100, "observed_at": now,
-                "available": True, "source": "test"} for w in ("five_hour", "weekly")}
+                "available": True, "source": "test",
+                "resets_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()} for w in ("five_hour", "weekly")}
 
 
 @pytest.mark.parametrize("complete", [False, True])
