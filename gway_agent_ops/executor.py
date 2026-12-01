@@ -109,6 +109,30 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
     at = timestamp(at)
     prompt = build_self_select_prompt(issue) if self_selected else build_issue_prompt(issue)
     digest = hashlib.sha256((issue["title"] + "\n" + issue["body"]).encode()).hexdigest()
+    from . import continuation
+    prior = continuation.incoming(key, at, state_dir)
+    if prior is not None:
+        from .reporting import _key
+        from .dispatch import DEFAULT_STATE
+        marker = Path(state_dir or DEFAULT_STATE) / "requests" / (_key(key, at) + ".json")
+        if not marker.exists():
+            raise ExecutionError("continuation_request_missing")
+        from .background import _read
+        if _read(marker).get("source") != "continuation":
+            raise ExecutionError("continuation_request_invalid")
+        try:
+            receipt = continuation.validate(prior, issue, resolved, context["codex_home"])
+        except ValueError as exc:
+            raise ExecutionError("continuation_authorization_changed") from exc
+        prompt = continuation.prompt(receipt)
+    managed = prior is not None or (not self_selected and continuation.enabled()
+        and continuation.manual(key, at, state_dir) and continuation.eligible_issue(issue))
+    if managed and prior is None:
+        prompt += continuation.instruction()
+    command = [codex_executable, "exec", "-"]
+    if managed:
+        command = ([codex_executable, "exec", "resume", "--json", prior["thread"], "-"]
+                   if prior else [codex_executable, "exec", "--json", "-"])
     with admission(key, at, state_dir=state_dir, comment_baseline=issue['comments']) as accepted:
         # The lock is held while reconciling old crashes. Current dispatch
         # must never be interpreted as interrupted while still running.
@@ -122,7 +146,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                 process = runner(
                     # The adopted CODEX_HOME owns sandbox and approval policy.
                     # Do not override its existing configuration from AgentOps.
-                    [codex_executable, "exec", "-"],
+                    command,
                     input=prompt, cwd=resolved, env=context["environment"],
                     text=True, capture_output=True, timeout=timeout_seconds, check=False,
                 )
@@ -136,7 +160,23 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                 raise ExecutionError("codex_unavailable") from exc
             # A returned Codex process is not evidence about external effects.
             progress.mark("finalizing")
-            findings = parse_findings(process.stdout) if process.returncode == 0 else None
+            output = process.stdout
+            if managed and process.returncode == 0:
+                try:
+                    thread, output = continuation.parse_events(output)
+                    if not thread or (prior and thread != prior["thread"]):
+                        raise ValueError("invalid_codex_thread")
+                    yielded = continuation.YIELD.fullmatch(output.strip())
+                    if yielded:
+                        row = continuation.persist(key, accepted["at"], task_id=yielded[1],
+                            thread=thread, issue=issue, workspace=resolved,
+                            codex_home=context["codex_home"], root=state_dir)
+                        return {"issue": key, "at": accepted["at"], "url": issue["url"],
+                                "status": "yielded", "exit_code": 0, "task_id": row["task_id"],
+                                "continuation_at": row["next_at"]}
+                except (ValueError, OSError, TypeError, KeyError) as exc:
+                    raise ExecutionError("continuation_output_unconfirmed") from exc
+            findings = parse_findings(output) if process.returncode == 0 else None
             enqueue(key, accepted["at"], state_dir=state_dir,
                     status="finished" if process.returncode == 0 else "codex_failed",
                     exit_code=process.returncode, findings=findings,
