@@ -122,7 +122,9 @@ def _policy(overrides=None):
     if not CONFIG.exists():
         fail("background_not_configured")
     config = _read(CONFIG)
-    if type(config) is not dict or set(config) - {"roots", "hosts", "policy"}:
+    if type(config) is not dict or set(config) - {"roots", "hosts", "policy", "remote_enabled"}:
+        fail("invalid_task_policy")
+    if type(config.get("remote_enabled", False)) is not bool:
         fail("invalid_task_policy")
     roots, hosts = config.get("roots"), config.get("hosts", [])
     if not isinstance(roots, list) or not roots or not isinstance(hosts, list):
@@ -144,6 +146,12 @@ def _policy(overrides=None):
             fail("task_policy_exceeds_owner_limit")
         limits[key] = value
     return roots, hosts, limits
+
+
+def require_remote_enabled():
+    _policy()
+    if _read(CONFIG).get("remote_enabled") is not True:
+        fail("remote_background_disabled")
 
 
 def _valid_number(key, value):
@@ -244,7 +252,7 @@ def start(operation, source, target, *, task_id=None, policy=None, sha256=None, 
             request["source"] = str(_path(source, roots))
         request["target"] = str(target_path)
         # Protect the same target from competing requests, even queued.
-        for prior in list_tasks()["tasks"]:
+        for prior in _all_tasks():
             if prior["target"] == str(target_path) and prior["state"] not in TERMINAL:
                 fail("task_target_busy")
         pending = root / ("." + task_id + "-" + uuid.uuid4().hex)
@@ -261,13 +269,18 @@ def status(task_id):
     return _public(_read(_task_dir(task_id) / "record.json"))
 
 
-def list_tasks():
+def _all_tasks():
     rows = []
     for path in sorted(_root().iterdir()):
         if ID.fullmatch(path.name):
             _private_directory(path)
             rows.append(_public(_read(path / "record.json")))
-    return {"tasks": rows}
+    return rows
+
+
+def list_tasks():
+    rows = sorted(_all_tasks(), key=lambda row: row["created_at"], reverse=True)
+    return {"tasks": rows[:100], "truncated": len(rows) > 100}
 
 
 def cancel(task_id):
@@ -285,6 +298,8 @@ def wait(task_id):
         record = status(task_id)
         if record["state"] in TERMINAL:
             return record
+        if time.time() > record["created_at"] + record["policy"]["deadline_seconds"] + 60:
+            fail("task_scheduler_unavailable")
         time.sleep(2)
 
 
@@ -463,7 +478,9 @@ def _extract(archive_path, staging, scratch, guard):
         guard.progress(files_total=len(entries), expanded_bytes=total)
         # Existing private staged files are independently verified before reuse.
         for i, (info, rel) in enumerate(entries):
-            guard.check("extracting", reserve=info.file_size, force=True)
+            guard.check("extracting", reserve=info.file_size)
+            if shutil.disk_usage(staging).free < guard.policy["min_disk_bytes"] + info.file_size:
+                guard.check("extracting", reserve=info.file_size, force=True)
             target = staging.joinpath(*rel.parts)
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             if target.is_file() and _crc(target, guard) == (info.CRC, info.file_size):
@@ -520,11 +537,23 @@ def worker(task_id):
             _path(str(target), roots, target=True)
             if (directory / "cancel.json").exists():
                 fail("cancelled")
+            if record.get("retry_at", 0) > time.time():
+                return
             guard.check("verifying" if record["operation"] == "extract" else "downloading", force=True)
             if record["operation"] == "download":
                 archive = directory / "archive.part"
                 if not record.get("download_complete"):
-                    archive = _download(directory, record, guard, hosts)
+                    try:
+                        archive = _download(directory, record, guard, hosts)
+                    except (OSError, http.client.HTTPException) as exc:
+                        if isinstance(exc, ssl.SSLCertVerificationError):
+                            fail("download_tls_failed")
+                        attempts = record.get("transfer_attempts", 0) + 1
+                        if attempts >= 5:
+                            fail("download_retry_limit")
+                        _save(directory, record, state="retry_backoff", stage="downloading",
+                              transfer_attempts=attempts, retry_at=time.time() + min(300, 15*2**attempts))
+                        return
             else:
                 archive = _path(record["source"], roots)
             if archive.stat().st_size > guard.policy["max_archive_bytes"]:
@@ -573,11 +602,23 @@ def tick():
     with _lock(_root() / "registry.lock"):
         try:
             with _lock(_root() / "worker.lock", nonblocking=True):
-                candidates = sorted((r for r in list_tasks()["tasks"] if r["state"] not in TERMINAL),
+                candidates = sorted((r for r in _all_tasks() if r["state"] not in TERMINAL),
                                     key=lambda r: r["created_at"])
                 if not candidates:
                     return {"enabled": True, "dispatched": False}
-                task_id = candidates[0]["task_id"]
+                selected = candidates[0]
+                task_id = selected["task_id"]
+                directory = _task_dir(task_id)
+                with _lock(directory / "record.lock"):
+                    record = _read(directory / "record.json")
+                    if (directory / "cancel.json").exists():
+                        _save(directory, record, state="cancelled", error="cancelled")
+                        return {"enabled": True, "task_id": task_id, "dispatched": False}
+                    if time.time() >= record["created_at"] + record["policy"]["deadline_seconds"]:
+                        _save(directory, record, state="failed", error="deadline_exceeded")
+                        return {"enabled": True, "task_id": task_id, "dispatched": False}
+                    if record.get("retry_at", 0) > time.time():
+                        return {"enabled": True, "task_id": task_id, "dispatched": False, "reason": "retry_backoff"}
             # Release the worker lock before launch; keep registry lock and unit identity.
             cmd = ["systemd-run", "--user", "--collect", "--quiet",
                    "--unit=gway-background-" + task_id,
