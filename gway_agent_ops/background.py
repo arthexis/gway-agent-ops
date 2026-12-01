@@ -164,13 +164,15 @@ def _path(value, roots, *, target=False):
     if type(value) is not str or not value or len(value) > 4096:
         fail("invalid_task_path")
     path = Path(value).expanduser().absolute()
-    if ".." in path.parts or path.resolve() != path:
+    if (".." in path.parts or any(p.startswith(".agent-task-") for p in path.parts)
+            or path.resolve() != path):
         fail("unsafe_task_path")
     for root in roots:
         if type(root) is not str or not Path(root).is_absolute():
             fail("invalid_task_policy")
         base = Path(root)
-        if base.resolve() != base:
+        if (base.resolve() != base or STATE.is_relative_to(base) or base.is_relative_to(STATE)
+                or CONFIG.is_relative_to(base)) :
             fail("unsafe_task_path")
         _private_directory(base)
         if path != base and path.is_relative_to(base):
@@ -449,6 +451,8 @@ def _entries(archive, policy):
         if (not name or path.is_absolute() or ".." in path.parts or "\\" in name
                 or str(path) == "." or (mode and stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR))):
             fail("unsafe_archive_entry")
+        if len(seen) >= policy["max_files"]:
+            fail("archive_expansion_limit")
         if path in seen:
             fail("duplicate_archive_entry")
         seen.add(path)
@@ -506,6 +510,85 @@ def _extract(archive_path, staging, scratch, guard):
             finally:
                 temp.unlink(missing_ok=True)
             guard.progress(files_done=i+1)
+
+
+def _extract_native(archive_path, staging, scratch, guard):
+    from .background_archive import Archive, ArchiveError
+
+    seen = set()
+    expanded = files = 0
+    compressed = max(1, archive_path.stat().st_size)
+    with Archive(archive_path) as archive:
+        for name, is_dir, size in archive.entries():
+            guard.check("extracting")
+            rel = PurePosixPath(name)
+            if (not name or rel.is_absolute() or ".." in rel.parts or "\\" in name
+                    or str(rel) == "." or rel in seen):
+                fail("unsafe_archive_entry")
+            if len(seen) >= guard.policy["max_files"]:
+                fail("archive_expansion_limit")
+            seen.add(rel)
+            target = staging.joinpath(*rel.parts)
+            if is_dir:
+                target.mkdir(parents=True, exist_ok=True, mode=0o700)
+                continue
+            expanded += size
+            if expanded > guard.policy["max_output_bytes"] or expanded > compressed*guard.policy["max_ratio"]:
+                fail("archive_expansion_limit")
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            # A native reader must stream solid RAR entries in sequence, even
+            # when their previously verified outputs can be reused.
+            checkpoint = scratch / (hashlib.sha256(str(rel).encode()).hexdigest() + ".json")
+            reuse = False
+            if checkpoint.exists() and target.is_file():
+                prior = _read(checkpoint)
+                reuse = (prior.get("size") == size and target.stat().st_size == size
+                         and _hash_stage(target, guard) == prior.get("sha256"))
+            if not reuse:
+                guard.check("extracting", reserve=size, force=True)
+            temp = scratch / uuid.uuid4().hex
+            try:
+                digest = hashlib.sha256()
+                count = 0
+                with contextlib.nullcontext(None) if reuse else temp.open("xb") as out:
+                    for chunk in archive.chunks(CHUNK):
+                        guard.check("extracting")
+                        count += len(chunk)
+                        if count > size:
+                            fail("archive_length_mismatch")
+                        digest.update(chunk)
+                        if out is not None:
+                            if shutil.disk_usage(staging).free < guard.policy["min_disk_bytes"] + len(chunk):
+                                fail("extraction_disk_reserve")
+                            out.write(chunk)
+                    if out is not None:
+                        out.flush()
+                        os.fsync(out.fileno())
+                if count != size:
+                    fail("archive_length_mismatch")
+                if reuse:
+                    if digest.hexdigest() != prior["sha256"]:
+                        fail("archive_checkpoint_mismatch")
+                else:
+                    os.replace(temp, target)
+                    _sync_dir(target.parent)
+                    _atomic(checkpoint, {"size": size, "sha256": digest.hexdigest()})
+            finally:
+                temp.unlink(missing_ok=True)
+            files += 1
+            guard.progress(files_done=files, expanded_bytes=expanded)
+        if archive.format is None:
+            fail("archive_format_unconfirmed")
+        guard.progress(files_total=files, archive_format=archive.format.decode("ascii", "replace"))
+
+
+def _hash_stage(path, guard):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(CHUNK):
+            guard.check("extracting")
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _publish(source, target):
@@ -570,7 +653,15 @@ def worker(task_id):
             if record["extract"]:
                 scratch = target.parent / (".agent-task-tmp-" + task_id)
                 _private_directory(scratch)
-                _extract(archive, staging, scratch, guard)
+                if zipfile.is_zipfile(archive):
+                    _extract(archive, staging, scratch, guard)
+                    guard.progress(archive_format="ZIP")
+                else:
+                    from .background_archive import ArchiveError
+                    try:
+                        _extract_native(archive, staging, scratch, guard)
+                    except ArchiveError as exc:
+                        fail(str(exc))
                 guard.check("verifying", force=True)
                 if _hash(archive, guard) != digest:
                     fail("archive_changed")
