@@ -129,8 +129,13 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
         and continuation.manual(key, at, state_dir) and continuation.eligible_issue(issue))
     if managed and prior is None:
         prompt += continuation.instruction()
+    environment = context["environment"]
+    token = None
     command = [codex_executable, "exec", "-"]
     if managed:
+        import secrets
+        token = secrets.token_hex(16)
+        environment = {**environment, "GWAY_AGENT_YIELD_CONTEXT": token}
         command = ([codex_executable, "exec", "resume", "--json", prior["thread"], "-"]
                    if prior else [codex_executable, "exec", "--json", "-"])
     with admission(key, at, state_dir=state_dir, comment_baseline=issue['comments']) as accepted:
@@ -147,7 +152,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                     # The adopted CODEX_HOME owns sandbox and approval policy.
                     # Do not override its existing configuration from AgentOps.
                     command,
-                    input=prompt, cwd=resolved, env=context["environment"],
+                    input=prompt, cwd=resolved, env=environment,
                     text=True, capture_output=True, timeout=timeout_seconds, check=False,
                 )
             except subprocess.TimeoutExpired as exc:
@@ -170,7 +175,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                     if yielded:
                         row = continuation.persist(key, accepted["at"], task_id=yielded[1],
                             thread=thread, issue=issue, workspace=resolved,
-                            codex_home=context["codex_home"], root=state_dir)
+                            codex_home=context["codex_home"], token=token, root=state_dir)
                         return {"issue": key, "at": accepted["at"], "url": issue["url"],
                                 "status": "yielded", "exit_code": 0, "task_id": row["task_id"],
                                 "continuation_at": row["next_at"]}
