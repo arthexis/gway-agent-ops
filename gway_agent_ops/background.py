@@ -122,9 +122,9 @@ def _policy(overrides=None):
     if not CONFIG.exists():
         fail("background_not_configured")
     config = _read(CONFIG)
-    if type(config) is not dict or set(config) - {"roots", "hosts", "policy", "remote_enabled"}:
+    if type(config) is not dict or set(config) - {"roots", "hosts", "policy", "remote_enabled", "continuations_enabled"}:
         fail("invalid_task_policy")
-    if type(config.get("remote_enabled", False)) is not bool:
+    if any(type(config.get(flag, False)) is not bool for flag in ("remote_enabled", "continuations_enabled")):
         fail("invalid_task_policy")
     roots, hosts = config.get("roots"), config.get("hosts", [])
     if not isinstance(roots, list) or not roots or not isinstance(hosts, list):
