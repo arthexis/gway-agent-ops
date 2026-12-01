@@ -139,9 +139,54 @@ def test_scheduler_uses_stable_unit_without_holding_worker_lock(setup, monkeypat
     task = start_extract(output, zip_fixture(output / "a.zip"))
     monkeypatch.setattr(b, "systemd_user_environment", lambda: {})
     def launch(cmd, **kwargs):
+        if cmd[0] == "systemctl":
+            return type("Process", (), {"returncode": 1, "stdout": ""})()
         assert "--unit=gway-background-" + task["task_id"] in cmd
+        assert "--property=CPUQuota=75%" in cmd
+        assert "--property=MemoryMax=536870912" in cmd
         with b._lock(b.STATE / "worker.lock", nonblocking=True):
             pass
         return type("Process", (), {"returncode": 0})()
     monkeypatch.setattr(b.subprocess, "run", launch)
     assert b.tick()["dispatched"]
+
+
+def test_partial_download_resumes_verified_range(setup, monkeypatch):
+    output, _ = setup
+    data = b"abcdef"
+    requests = []
+    class Response:
+        def __init__(self, status, headers, content):
+            self.status, self.headers, self.content = status, headers, content
+        def getheader(self, key, default=None):
+            return self.headers.get(key, default)
+        def read(self, size):
+            chunk, self.content = self.content[:size], self.content[size:]
+            return chunk
+    responses = iter([
+        Response(200, {"Content-Length": "6", "ETag": '"stable"'}, b"abc"),
+        Response(206, {"Content-Range": "bytes 3-5/6", "ETag": '"stable"'}, b"def"),
+    ])
+    class Connection:
+        def __init__(self, *args, **kwargs):
+            pass
+        def request(self, method, path, headers):
+            requests.append(headers)
+        def getresponse(self):
+            return next(responses)
+        def close(self):
+            pass
+    monkeypatch.setattr(b, "_PinnedHTTPS", Connection)
+    task = b.start("download", "https://example.org/archive", str(output / "result"),
+                   extract=False, sha256=hashlib.sha256(data).hexdigest())
+    task_id = task["task_id"]
+    b.worker(task_id)
+    assert b.status(task_id)["state"] == "retry_backoff"
+    directory = b._task_dir(task_id)
+    record = b._read(directory / "record.json")
+    b._save(directory, record, retry_at=0)
+    b.worker(task_id)
+    assert b.status(task_id)["state"] == "succeeded"
+    assert requests[1]["Range"] == "bytes=3-"
+    assert requests[1]["If-Range"] == '"stable"'
+    assert (output / "result").read_bytes() == data
