@@ -19,7 +19,7 @@ from .observation import observe
 from .runtime import systemd_user_environment
 
 INVOCATION = re.compile(r"[0-9a-f]{32}\Z")
-TERMINAL = frozenset(("finished", "codex_failed", "interrupted", "released"))
+TERMINAL = frozenset(("finished", "codex_failed", "interrupted", "released", "yielded"))
 
 
 def direct_unit(issue: str, at: str) -> str:
