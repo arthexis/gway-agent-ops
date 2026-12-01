@@ -22,7 +22,7 @@ from .observation import observe
 from .runtime import _same_user_runtime_dir, systemd_user_environment
 
 
-_TERMINAL = frozenset({"finished", "codex_failed", "interrupted", "released", "preacceptance_failed"})
+_TERMINAL = frozenset({"finished", "codex_failed", "interrupted", "released", "preacceptance_failed", "yielded"})
 
 def _launch_prerequisites() -> str:
     """Validate stable launch inputs *before* a durable request is recorded.
@@ -129,6 +129,11 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
         if locked(root / "execution.lock"):
             return {"issue": ref, "at": at, "state": "busy",
                     "reason": "legacy_executor_active"}
+        from .continuation import pending_repo, incoming
+        if pending_repo(ref, at, root) or (incoming(ref, at, root) is not None and source != "continuation"):
+            return {"issue": ref, "at": at, "state": "busy", "reason": "suspended_continuation"}
+        if source == "continuation" and incoming(ref, at, root) is None:
+            raise ValueError("invalid_continuation")
         active = unresolved(root)
         if len(active) >= capacity():
             return {"issue": ref, "at": at, "state": "busy",

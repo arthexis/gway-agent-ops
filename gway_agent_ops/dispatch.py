@@ -91,6 +91,9 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
         from .observation import observe
         if observe(issue, at, state_dir=directory)["state"] in ("released", "preacceptance_failed"):
             raise Duplicate("request already terminal")
+        from .continuation import pending_repo
+        if pending_repo(issue, at, directory):
+            raise Busy("repository has a suspended continuation")
         active = [row for row in unresolved(directory)
                   if (row[0].casefold(), row[1]) != (issue.casefold(), at)]
         if len(active) >= capacity():
@@ -108,7 +111,7 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
                 raise PermissionError("unsafe dispatch journal")
             with os.fdopen(fd, "r+", encoding="utf-8") as handle:
                 from .observation import observe
-                terminal = {"finished", "codex_failed", "interrupted", "released"}
+                terminal = {"finished", "codex_failed", "interrupted", "released", "yielded"}
                 for line in handle:
                     row = json.loads(line)
                     if row["issue"].casefold() == issue.casefold() and row["at"] == at:
@@ -153,7 +156,7 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
         if claim is not None:
             try:
                 terminal = observe(issue, at, state_dir=directory)
-                if terminal.get("state") in ("finished", "codex_failed") and type(terminal.get("exit_code")) is int:
+                if terminal.get("state") in ("finished", "codex_failed", "yielded") and type(terminal.get("exit_code")) is int:
                     from .coordination import release_if_configured
                     release_if_configured(issue, at, claim, root=directory)
             except (OSError, ValueError, RuntimeError, KeyError, TypeError):

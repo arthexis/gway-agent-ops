@@ -87,6 +87,26 @@ TOOLS += tuple({"name": "daily_health_"+op,
     "description": "Daily health "+op+("; requires gway:execute" if op != "status" else "; read-only"),
     "inputSchema": {"type":"object","properties":{},"additionalProperties":False},
     "annotations":{"readOnlyHint":op == "status"}} for op in ("create","status","pause","resume","cancel"))
+# Background mutation remains opt-in at the node until gateway scope acceptance.
+TOOLS += (
+    {"name": "task_start", "description": "Queue an approved typed background task; requires gway:execute.",
+     "inputSchema": {"type": "object", "properties": {
+         "operation": {"type": "string", "enum": ["download", "extract"]},
+         "source": {"type": "string"}, "target": {"type": "string"},
+         "task_id": {"type": "string"}, "policy": {"type": "object"},
+         "sha256": {"type": "string"}, "extract": {"type": "boolean"}},
+         "required": ["operation", "source", "target", "task_id"], "additionalProperties": False},
+     "annotations": {"readOnlyHint": False}},
+    {"name": "task_status", "description": "Read a background task receipt.",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}},
+         "required": ["task_id"], "additionalProperties": False}, "annotations": {"readOnlyHint": True}},
+    {"name": "task_list", "description": "List recent background task receipts.",
+     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+     "annotations": {"readOnlyHint": True}},
+    {"name": "task_cancel", "description": "Request background task cancellation; requires gway:execute.",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}},
+         "required": ["task_id"], "additionalProperties": False}, "annotations": {"readOnlyHint": False}},
+)
 SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 
 
@@ -100,6 +120,22 @@ def call_tool(name, args, *, trace_id=None):
         raise ValueError("invalid_arguments")
     if "ref" in args and (type(args["ref"]) is not str or not REF.fullmatch(args["ref"])):
         raise ValueError("invalid_issue_ref")
+    if name.startswith("task_"):
+        from . import background
+        from pathlib import Path
+        if name in ("task_start", "task_cancel"):
+            background.require_remote_enabled()
+        if name == "task_start":
+            if (type(args["target"]) is not str or not Path(args["target"]).is_absolute()
+                    or (args["operation"] == "extract" and
+                        (type(args["source"]) is not str or not Path(args["source"]).is_absolute()))):
+                raise ValueError("invalid_arguments")
+            return background.start(**args)
+        if name == "task_list":
+            return background.list_tasks()
+        if name == "task_status":
+            return background.status(args["task_id"])
+        return background.cancel(args["task_id"])
     if name == "issues":
         return {"issues": list_issues()}
     if name == "status":
@@ -192,6 +228,11 @@ _SAFE_CODES = frozenset({
 def _safe_error(exc):
     """Stable machine-readable error without exception text or credentials."""
     code = getattr(exc, "code", None)
+    from .background import TaskError
+    if type(exc) is TaskError:
+        code = str(exc)
+        # TaskError is raised only with fixed internal codes, not remote text.
+        return {"content": [{"type": "text", "text": json.dumps({"error": code})}], "isError": True}
     if code is None and type(exc) is ValueError:
         code = str(exc)
     if code not in _SAFE_CODES:

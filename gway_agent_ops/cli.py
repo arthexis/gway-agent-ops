@@ -36,6 +36,9 @@ def build_parser():
     parser.add_argument("--version", action="version", version=f"agent {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("voice", help="Controlar la conversación de voz de Codex")
+    task = sub.add_parser("task", help="Deterministic background operations")
+    from .background_cli import add_arguments
+    add_arguments(task)
     issue = sub.add_parser("issue", help="Invoke an agent for a GitHub issue")
     issue.add_argument("ref")
     issue.add_argument("--repo")
@@ -183,6 +186,9 @@ def main(argv=None):
         else:
             print("agent: runtime configuration is unavailable", file=sys.stderr)
         return 1
+    if args.command == "task":
+        from .background_cli import run
+        return run(args)
     if args.command == "readiness":
         from .readiness import check
         data = check()
@@ -262,6 +268,20 @@ def main(argv=None):
                 data = scheduler.cancel(args.schedule_id)
             else:
                 data = scheduler.tick()
+                try:
+                    from .background import tick as background_tick
+                    background = background_tick()
+                    if background["enabled"]:
+                        data["background"] = background
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError):
+                    data["background_error"] = "background_tick_failed"
+                try:
+                    from .continuation import tick as continuation_tick
+                    continued = continuation_tick()
+                    if continued["enabled"]:
+                        data["continuation"] = continued
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError):
+                    data["continuation_error"] = "continuation_tick_failed"
                 from .daily_health_runtime import tick as daily_tick
                 from .recurring_runtime import tick as recurring_tick
                 recurring = recurring_tick()
@@ -675,7 +695,7 @@ def main(argv=None):
             data = execute(args.ref, repo=args.repo, at=args.at,
                            workspace_root=Path(workspace))
             status = data["status"]
-            code = 0 if status == "finished" else 1
+            code = 0 if status in ("finished", "yielded") else 1
             error = None if code == 0 else {"code": "codex_failed", "message": "Codex returned nonzero"}
         except (Busy, Duplicate, IssueRejected, ExecutionError, OSError, ValueError) as exc:
             status = ("busy" if isinstance(exc, Busy) else
