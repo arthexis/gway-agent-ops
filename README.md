@@ -255,6 +255,9 @@ separate follow-up work.
 
 ## S4 — Supported Codex sound notification adoption
 
+For Codex `/voice` device-stage failures on the affected ALSA PulseAudio
+plugin, see the [local workaround and removal procedure](docs/codex-voice-alsa.md).
+
 Use `agent adopt --with-sound` to add an opt-in, copied root-level
 `notify = ["agent", "notify"]` setting to the **agent-owned** Codex
 configuration, while preserving the existing allowlisted preferences.
@@ -382,6 +385,11 @@ agent schedule-cancel SCHEDULE_ID --json
 # Explicit opt-in scheduler pass only (not run by discovery):
 agent schedule-tick --json
 ```
+
+Schedule list and detail include a read-only `execution_state` projection for
+submitted schedules when execution evidence is available. The original schedule
+state remains unchanged; `unavailable` means the evidence could not be verified.
+An execution state does not by itself establish issue completion.
 
 The dedicated MCP tools are `schedule` and `schedule_cancel` (execute scope),
 and `scheduled_list` and `scheduled_get` (read scope).
@@ -817,3 +825,13 @@ starts a new session. An RFID service normally has no current thread context.
 An existing dedicated session is reused; the helper will not inject a slash
 command into a nonempty composer. Bind a card to `agent voice toggle` only after
 manual acceptance using the local RFID command queue.
+### Readiness in a worker context
+
+Run `agent readiness --json` as the intended worker identity in its actual
+execution environment. It checks launch prerequisites, private Codex
+configuration and authentication presence, executable availability, GitHub CLI
+authentication status, and the local registry's freshness without dispatching
+an issue or creating a ledger. It reports the calling process context only;
+running it from an interactive shell does not establish the environment or
+success of a separate transient worker. GitHub authentication status is not a
+repository access check, and this command never runs Codex or tests a checkout.
