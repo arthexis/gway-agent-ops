@@ -294,7 +294,7 @@ def reconcile_terminal(ref,at,*,root=None):
             # Unknown plus no request/acceptance under both locks proves
             # no launch occurred; pending (ungranted) intents cannot retire.
             require(state.get("state") in ("unknown","released","preacceptance_failed") or
-                    (state.get("state") in ("finished","codex_failed")
+                    (state.get("state") in ("finished","codex_failed","yielded")
                      and type(state.get("exit_code")) is int))
             repo,identity=keys(ref,at)
             with box.tx() as db:
