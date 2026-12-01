@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from datetime import datetime, timezone
@@ -22,7 +23,9 @@ MANUAL = {"direct-cli", "remote-api", "continuation"}
 
 
 def enabled():
-    return background.CONFIG.exists() and background._read(background.CONFIG).get("continuations_enabled") is True
+    if not background.CONFIG.exists():
+        return False
+    return background._read(background.CONFIG).get("continuations_enabled") is True
 
 
 def _dir(root):
@@ -110,7 +113,11 @@ def instruction():
 def yield_marker(task_id):
     if not enabled():
         background.fail("continuations_disabled")
-    background.status(task_id)
+    token = os.environ.get("GWAY_AGENT_YIELD_CONTEXT", "")
+    if not background.ID.fullmatch(token):
+        background.fail("managed_yield_context_required")
+    directory = background._task_dir(task_id)
+    background._atomic(directory / ("yield-" + token + ".json"), {"task_id": task_id})
     return "AGENT_OPS_YIELD: " + task_id
 
 
@@ -131,9 +138,14 @@ def parse_events(stdout):
     return thread, final
 
 
-def persist(ref, at, *, task_id, thread, issue, workspace, codex_home, root=None):
+def persist(ref, at, *, task_id, thread, issue, workspace, codex_home, token, root=None):
     if not THREAD.fullmatch(thread or ""):
         raise ValueError("codex_thread_unavailable")
+    if not background.ID.fullmatch(token):
+        raise ValueError("invalid_yield_context")
+    intent = background._task_dir(task_id) / ("yield-" + token + ".json")
+    if not intent.exists() or background._read(intent) != {"task_id": task_id}:
+        raise ValueError("yield_intent_missing")
     background.status(task_id)
     folder = _dir(root)
     _private_directory(folder)
@@ -181,6 +193,9 @@ def tick(root=None, *, submitter=None, resolver=None, budget_reader=None, mainte
     from .pickup_runtime import _maintenance
     from .pickup_budget import read_live_budgets
     from .pickup_policy import budget_decision
+    from .capacity import locked, repo_lock
+    from .coordination import configured, reconcile_terminal
+    base = Path(root or DEFAULT_STATE)
     folder = _dir(root)
     _private_directory(folder)
     with background._lock(folder / "wake.lock", nonblocking=True):
@@ -190,6 +205,11 @@ def tick(root=None, *, submitter=None, resolver=None, budget_reader=None, mainte
                 continue
             if background.status(row["task_id"])["state"] not in background.TERMINAL:
                 continue
+            if locked(repo_lock(base, ref)):
+                continue
+            # Recover a crash between durable yield and shared slot release.
+            if configured(base) is not None:
+                reconcile_terminal(ref, row["at"], root=base)
             if (maintenance or _maintenance)():
                 return {"enabled": True, "state": "maintenance"}
             if budget_decision((budget_reader or read_live_budgets)(),
