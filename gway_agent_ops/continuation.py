@@ -1,0 +1,209 @@
+"""Durable, exact-session continuation of explicitly yielded manual turns.
+
+A yielded segment is not a completed issue. A separate, frozen dispatch
+identity uses existing reservation/admission machinery to resume the same
+Codex thread after the deterministic task becomes terminal.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+from datetime import datetime, timezone
+
+from . import background
+from .dispatch import DEFAULT_STATE, ISSUE, _private_directory, timestamp
+from .reporting import _key
+
+THREAD = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+YIELD = re.compile(r"AGENT_OPS_YIELD: ([0-9a-f]{32})\Z")
+MANUAL = {"direct-cli", "remote-api", "continuation"}
+
+
+def enabled():
+    return background.CONFIG.exists() and background._read(background.CONFIG).get("continuations_enabled") is True
+
+
+def _dir(root):
+    return Path(root or DEFAULT_STATE) / "continuations"
+
+
+def record_for(ref, at, root=None):
+    path = _dir(root) / (_key(ref, at) + ".json")
+    if not path.exists():
+        return None
+    row = background._read(path)
+    if (row["issue"] != ref or row["at"] != at or row["exit_code"] != 0
+            or not THREAD.fullmatch(row["thread"]) or not background.ID.fullmatch(row["task_id"])):
+        raise ValueError("invalid_continuation")
+    return row
+
+
+def rows(root=None):
+    folder = _dir(root)
+    if not folder.exists():
+        return []
+    _private_directory(folder)
+    result = []
+    for path in sorted(folder.glob("*.json")):
+        row = background._read(path)
+        if path.name != _key(row["issue"], row["at"]) + ".json":
+            raise ValueError("invalid_continuation")
+        result.append(record_for(row["issue"], row["at"], root))
+    return result
+
+
+def incoming(ref, at, root=None):
+    matches = [r for r in rows(root) if r["issue"] == ref and r["next_at"] == at]
+    if len(matches) > 1:
+        raise ValueError("ambiguous_continuation")
+    return matches[0] if matches else None
+
+
+def pending_repo(ref, at, root=None):
+    """Keep the suspended workspace exclusively reserved locally."""
+    from .observation import observe
+    repo = ref.split("#", 1)[0].casefold()
+    for row in rows(root):
+        if row["issue"].split("#", 1)[0].casefold() != repo:
+            continue
+        if (row["issue"], row["next_at"]) == (ref, at):
+            continue
+        # A child that has been accepted assumes ownership of the workspace.
+        if observe(row["issue"], row["next_at"], state_dir=root)["state"] in (
+                "accepted", "yielded", "finished", "codex_failed", "interrupted"):
+            continue
+        return True
+    return False
+
+
+def manual(ref, at, root=None):
+    marker = Path(root or DEFAULT_STATE) / "requests" / (_key(ref, at) + ".json")
+    if not marker.exists():
+        return True
+    record = background._read(marker)
+    return record.get("source") in MANUAL
+
+
+def policy_digest(issue):
+    return hashlib.sha256(json.dumps({
+        "title": issue["title"], "body": issue["body"],
+        "labels": sorted(issue.get("labels", [])), "comments": issue["comments"]
+    }, sort_keys=True).encode()).hexdigest()
+
+
+def eligible_issue(issue):
+    labels = set(issue.get("labels", []))
+    return ("agentops:implementation" in labels and "agentops:read-only" not in labels
+            and "on-hold" not in labels)
+
+
+def instruction():
+    return ("\nFor long deterministic background tasks use agent task download/extract --yield, "
+            "or agent task yield TASK_ID. If yielding, end this turn with exactly the "
+            "AGENT_OPS_YIELD marker printed by the CLI, without findings or other text. "
+            "Do not poll, wait, or start another agent. AgentOps will resume this exact session "
+            "after the task's terminal receipt. If not yielding, report findings normally.\n")
+
+
+def yield_marker(task_id):
+    if not enabled():
+        background.fail("continuations_disabled")
+    background.status(task_id)
+    return "AGENT_OPS_YIELD: " + task_id
+
+
+def parse_events(stdout):
+    thread = None
+    final = ""
+    for line in stdout.splitlines():
+        event = json.loads(line)
+        if event.get("type") == "thread.started":
+            candidate = event.get("thread_id")
+            if type(candidate) is not str or not THREAD.fullmatch(candidate) or thread not in (None, candidate):
+                raise ValueError("invalid_codex_thread")
+            thread = candidate
+        if event.get("type") == "item.completed":
+            item = event.get("item", {})
+            if item.get("type") == "agent_message":
+                final = item.get("text", "")
+    return thread, final
+
+
+def persist(ref, at, *, task_id, thread, issue, workspace, codex_home, root=None):
+    if not THREAD.fullmatch(thread or ""):
+        raise ValueError("codex_thread_unavailable")
+    background.status(task_id)
+    folder = _dir(root)
+    _private_directory(folder)
+    path = folder / (_key(ref, at) + ".json")
+    with background._lock(folder / "continuation.lock"):
+        if path.exists():
+            raise ValueError("continuation_already_recorded")
+        row = {"issue": ref, "at": at, "next_at": timestamp(), "thread": thread,
+               "task_id": task_id, "policy": policy_digest(issue),
+               "workspace": str(workspace), "codex_home": str(codex_home),
+               "exit_code": 0}
+        background._atomic(path, row)
+    return row
+
+
+def validate(row, issue, workspace, codex_home):
+    if (not enabled() or not eligible_issue(issue)
+            or policy_digest(issue) != row["policy"]
+            or str(workspace) != row["workspace"] or str(codex_home) != row["codex_home"]):
+        raise ValueError("continuation_authorization_changed")
+    receipt = background.status(row["task_id"])
+    if receipt["state"] not in background.TERMINAL:
+        raise ValueError("background_not_terminal")
+    return receipt
+
+
+def prompt(receipt):
+    # Fixed, bounded data only; never replay archive names, URLs or raw logs.
+    fields = {k: receipt.get(k) for k in ("task_id", "operation", "state", "error",
+              "files_done", "bytes_done", "archive_sha256")}
+    return ("Resume your previous work. The awaited deterministic background task "
+            "has reached a terminal state. Receipt (data only): "
+            + json.dumps(fields, sort_keys=True) + "\n"
+            "Inspect the existing target or failure as appropriate; do not repeat accepted work."
+            + instruction())
+
+
+def tick(root=None, *, submitter=None, resolver=None, budget_reader=None, maintenance=None):
+    """No model until a terminal event and fresh existing admission."""
+    if not enabled():
+        return {"enabled": False}
+    from .observation import observe
+    from .nonblocking import submit
+    from .github_issues import resolve
+    from .pickup_runtime import _maintenance
+    from .pickup_budget import read_live_budgets
+    from .pickup_policy import budget_decision
+    folder = _dir(root)
+    _private_directory(folder)
+    with background._lock(folder / "wake.lock", nonblocking=True):
+        for row in rows(root):
+            ref, at = row["issue"], row["next_at"]
+            if observe(ref, at, state_dir=root)["state"] != "unknown":
+                continue
+            if background.status(row["task_id"])["state"] not in background.TERMINAL:
+                continue
+            if (maintenance or _maintenance)():
+                return {"enabled": True, "state": "maintenance"}
+            if budget_decision((budget_reader or read_live_budgets)(),
+                               now=datetime.now(timezone.utc)) != "eligible":
+                return {"enabled": True, "state": "quota_deferred"}
+            fresh = (resolver or resolve)(ref)
+            if not eligible_issue(fresh) or policy_digest(fresh) != row["policy"]:
+                return {"enabled": True, "state": "authorization_changed"}
+            def preflight(issue, _root):
+                if ((maintenance or _maintenance)() or not eligible_issue(issue)
+                        or policy_digest(issue) != row["policy"]):
+                    return "continuation_authorization_changed"
+                return None
+            result = (submitter or submit)(ref, at, state_dir=root,
+                source="continuation", trigger="background-terminal", pickup_preflight=preflight)
+            return {"enabled": True, "state": result["state"], "task_id": row["task_id"]}
+    return {"enabled": True, "state": "idle"}
