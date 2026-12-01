@@ -275,6 +275,13 @@ def main(argv=None):
                         data["background"] = background
                 except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError):
                     data["background_error"] = "background_tick_failed"
+                try:
+                    from .continuation import tick as continuation_tick
+                    continued = continuation_tick()
+                    if continued["enabled"]:
+                        data["continuation"] = continued
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError):
+                    data["continuation_error"] = "continuation_tick_failed"
                 from .daily_health_runtime import tick as daily_tick
                 from .recurring_runtime import tick as recurring_tick
                 recurring = recurring_tick()
@@ -688,7 +695,7 @@ def main(argv=None):
             data = execute(args.ref, repo=args.repo, at=args.at,
                            workspace_root=Path(workspace))
             status = data["status"]
-            code = 0 if status == "finished" else 1
+            code = 0 if status in ("finished", "yielded") else 1
             error = None if code == 0 else {"code": "codex_failed", "message": "Codex returned nonzero"}
         except (Busy, Duplicate, IssueRejected, ExecutionError, OSError, ValueError) as exc:
             status = ("busy" if isinstance(exc, Busy) else
