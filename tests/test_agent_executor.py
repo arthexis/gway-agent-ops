@@ -204,7 +204,8 @@ class ExecutionTests(unittest.TestCase):
         result, seen = self.call()
         self.assertEqual(result["status"], "finished")
         self.assertEqual(len(seen), 1)
-        self.assertIn("READ-ONLY DEFAULT", seen[0][1]["input"])
+        self.assertIn("IMPLEMENTATION:", seen[0][1]["input"])
+        self.assertIn("within the approved scope", seen[0][1]["input"])
 
     def test_issue_resolution_failure_prevents_dispatch(self):
         def blocked(*args, **kwargs):
