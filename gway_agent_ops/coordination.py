@@ -1,7 +1,7 @@
 """Node-local durable mailbox for Watchtower's pinned internal pull protocol.
 
 No GitHub API, network listener or credential. A granted reservation remains
-exclusive at Watchtower until exact local terminal evidence is committed.
+exclusive for its invocation identity until exact local terminal evidence is committed.
 """
 from __future__ import annotations
 
@@ -103,7 +103,6 @@ class Mailbox:
                         node TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN
                           ('pending','reserved','terminal','released','replayed')),
                         ref TEXT NOT NULL, at TEXT NOT NULL)""")
-            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS active_repo ON intents(repo) WHERE state IN ('pending','reserved','terminal')")
             meta=(self.config["epoch"],self.node,json.dumps(sorted(self.config["members"])))
             rows=[tuple(r) for r in db.execute("SELECT epoch,node,members FROM meta")]
             if not rows:
@@ -111,6 +110,9 @@ class Mailbox:
                 db.execute("INSERT INTO meta VALUES (?,?,?)",meta)
             else:
                 require(rows==[meta])
+            # Legacy per-repo index is no longer an admission authority.
+            # Keep all rows and exact invocation identity constraints.
+            db.execute("DROP INDEX IF EXISTS active_repo")
             yield db
             db.commit()
         except BaseException:
@@ -130,7 +132,7 @@ class Mailbox:
                     return _claim(row)
                 if row["state"] in ("released","replayed","terminal"):
                     return None
-            elif not db.execute("SELECT 1 FROM intents WHERE repo=? AND state IN ('pending','reserved','terminal')",(repo,)).fetchone():
+            else:
                 require(db.execute("SELECT count(*) FROM intents").fetchone()[0]<MAX_HISTORY)
                 db.execute("INSERT INTO intents VALUES (?,?,?,?,'pending',?,?)",
                            (identity,repo,secrets.token_hex(16),self.node,ref,at))
