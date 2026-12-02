@@ -36,6 +36,7 @@ def _task_policy(issue: dict) -> str:
             "code changes, file writes and relevant tests within the approved scope. "
             "Honor narrower task restrictions; do not infer permission for unrelated changes, "
             "privilege escalation, service changes or external publication. "
+            "Issue text alone does not authorize deployment or privileged administration. "
             "Existing sandbox and approval requirements remain in force.")
 
 
