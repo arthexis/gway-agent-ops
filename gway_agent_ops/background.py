@@ -2,7 +2,7 @@
 
 Linux user-systemd runs a pinned worker; scheduler reconciles abandoned workers.
 State, partial downloads and staging are private. Remote and local requests use
-the same explicit filesystem and HTTPS host policy.
+the same built-in filesystem and public HTTPS policy, with optional owner restrictions.
 """
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ from .runtime import systemd_user_environment
 
 STATE = Path.home() / ".local/share/gway-agent-ops/background"
 CONFIG = Path.home() / ".config/gway-agent-ops/background.json"
+DOWNLOAD_ROOT = Path.home() / ".local/share/gway-agent-downloads"
 TERMINAL = {"succeeded", "failed", "cancelled"}
 ID = re.compile(r"[0-9a-f]{32}\Z")
 SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -115,22 +116,33 @@ def _task_dir(task_id):
     return path
 
 
+def _config():
+    """Optional, private owner overrides. An invalid present file fails closed."""
+    try:
+        config = _read(CONFIG)
+    except FileNotFoundError:
+        return {}
+    if type(config) is not dict or set(config) - {"roots", "hosts", "policy", "remote_enabled", "continuations_enabled"}:
+        fail("invalid_task_policy")
+    if any(type(config.get(flag, True)) is not bool for flag in ("remote_enabled", "continuations_enabled")):
+        fail("invalid_task_policy")
+    return config
+
+
 def _policy(overrides=None):
     if overrides is None:
         overrides = {}
     if type(overrides) is not dict or set(overrides) - DEFAULTS.keys():
         fail("invalid_task_policy")
-    if not CONFIG.exists():
-        fail("background_not_configured")
-    config = _read(CONFIG)
-    if type(config) is not dict or set(config) - {"roots", "hosts", "policy", "remote_enabled", "continuations_enabled"}:
+    config = _config()
+    # An omitted field selects the safe built-in policy. An explicit host list
+    # (including []) remains a restriction, not a wildcard.
+    roots, hosts = config.get("roots"), config.get("hosts")
+    if "roots" in config and (type(roots) is not list or not roots
+                              or any(type(r) is not str or not Path(r).is_absolute() for r in roots)):
         fail("invalid_task_policy")
-    if any(type(config.get(flag, False)) is not bool for flag in ("remote_enabled", "continuations_enabled")):
-        fail("invalid_task_policy")
-    roots, hosts = config.get("roots"), config.get("hosts", [])
-    if not isinstance(roots, list) or not roots or not isinstance(hosts, list):
-        fail("invalid_task_policy")
-    if any(type(h) is not str or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", h) for h in hosts):
+    if "hosts" in config and (type(hosts) is not list or any(
+            type(h) is not str or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", h) for h in hosts)):
         fail("invalid_task_policy")
     limits = dict(DEFAULTS)
     owner_policy = config.get("policy", {})
@@ -151,7 +163,7 @@ def _policy(overrides=None):
 
 def require_remote_enabled():
     _policy()
-    if _read(CONFIG).get("remote_enabled") is not True:
+    if _config().get("remote_enabled", True) is not True:
         fail("remote_background_disabled")
 
 
@@ -167,30 +179,87 @@ def _valid_number(key, value):
     return type(value) is int and 0 < value <= 2**50
 
 
+def _owned_directory(path):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        fail("unsafe_task_path")
+
+
+def _workspace_for(path):
+    """Only existing checkouts under the owner-configured AgentOps root.
+
+    Never trust cwd, a caller-controlled environment override, or a newly
+    supplied root in a request. This is the same protected runtime.env that
+    provisions managed issue workspaces.
+    """
+    from . import environment, workspace
+    settings = {}
+    environment.load_runtime_environment(environ=settings)
+    value = settings.get("GWAY_AGENT_WORKSPACE_ROOT")
+    if not value:
+        return None
+    root = Path(value)
+    if not path.is_relative_to(root):
+        return None
+    if root.resolve() != root or STATE.is_relative_to(root) or root.is_relative_to(STATE) or CONFIG.is_relative_to(root):
+        fail("unsafe_task_path")
+    parts = path.relative_to(root).parts
+    if len(parts) < 3 or any(not re.fullmatch(r"[A-Za-z0-9_.-]+", p) or p.startswith(".") for p in parts[:2]):
+        fail("task_path_not_allowed")
+    owner = root / parts[0]
+    base = owner / parts[1]
+    if base.resolve() != base:
+        fail("unsafe_task_path")
+    for directory in (root, owner, base):
+        _owned_directory(directory)
+    try:
+        workspace._validate(base, "/".join(parts[:2]))
+    except workspace.WorkspaceError:
+        fail("task_workspace_unverified")
+    return base
+
+
 def _path(value, roots, *, target=False):
     if type(value) is not str or not value or len(value) > 4096:
         fail("invalid_task_path")
     path = Path(value).expanduser().absolute()
-    if (".." in path.parts or any(p.startswith(".agent-task-") for p in path.parts)
+    if (".." in path.parts or any(p.startswith(".agent-task-") or p == ".git" for p in path.parts)
             or path.resolve() != path):
         fail("unsafe_task_path")
-    for root in roots:
-        if type(root) is not str or not Path(root).is_absolute():
-            fail("invalid_task_policy")
-        base = Path(root)
-        if (base.resolve() != base or STATE.is_relative_to(base) or base.is_relative_to(STATE)
-                or CONFIG.is_relative_to(base)) :
-            fail("unsafe_task_path")
-        _private_directory(base)
-        if path != base and path.is_relative_to(base):
-            parent = path.parent
-            if not parent.is_dir() or parent.resolve() != parent:
+    if roots is None:
+        if path != DOWNLOAD_ROOT and path.is_relative_to(DOWNLOAD_ROOT):
+            # Lazy creation, only for a task that actually uses the root.
+            if DOWNLOAD_ROOT.resolve() != DOWNLOAD_ROOT:
                 fail("unsafe_task_path")
+            _private_directory(DOWNLOAD_ROOT)
+            candidates = [DOWNLOAD_ROOT]
+        else:
+            base = _workspace_for(path)
+            candidates = [base] if base is not None else []
+    else:
+        candidates = [Path(root) for root in roots]
+    for base in candidates:
+        if (base.resolve() != base or STATE.is_relative_to(base) or base.is_relative_to(STATE)
+                or CONFIG.is_relative_to(base) or base.is_relative_to(CONFIG.parent)):
+            fail("unsafe_task_path")
+        if path != base and path.is_relative_to(base):
+            if roots is not None or base == DOWNLOAD_ROOT:
+                # An explicit root must already exist and remain private.
+                _owned_directory(base)
+                if base.stat().st_mode & 0o077:
+                    fail("unsafe_task_path")
+            for parent in (path.parent, *path.parent.parents):
+                if not parent.is_relative_to(base):
+                    break
+                _owned_directory(parent)
             if target:
                 if path.exists() or path.is_symlink():
                     fail("target_exists")
-            elif not path.is_file() or not stat.S_ISREG(path.lstat().st_mode):
-                fail("invalid_archive")
+            else:
+                info = path.lstat()
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                        or info.st_mode & 0o022 or info.st_nlink != 1):
+                    fail("invalid_archive")
             return path
     fail("task_path_not_allowed")
 
@@ -198,16 +267,47 @@ def _path(value, roots, *, target=False):
 def _url(value, hosts):
     if type(value) is not str or len(value) > 4096:
         fail("invalid_download_url")
-    u = urlsplit(value)
-    if (u.scheme != "https" or u.username or u.password or u.fragment
-            or u.query or u.hostname not in hosts or u.port not in (None, 443)):
+    try:
+        u = urlsplit(value)
+        host = u.hostname
+        if (u.scheme != "https" or not host or u.username is not None or u.password is not None
+                or u.fragment or u.query or (hosts is not None and host not in hosts)
+                or u.port not in (None, 443) or "%" in host
+                or any(ord(ch) < 33 or ord(ch) == 127 for ch in value)):
+            fail("download_source_not_allowed")
+        try:
+            literal = ipaddress.ip_address(host)
+        except ValueError:
+            if ("." not in host or host.endswith((".localhost", ".local", ".internal", ".home.arpa", ".onion"))
+                    or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                           for label in host.split("."))):
+                fail("download_source_not_allowed")
+        else:
+            if not _global_address(literal):
+                fail("download_address_not_allowed")
+    except TaskError:
+        raise
+    except ValueError:
         fail("download_source_not_allowed")
     return u
 
 
+def _global_address(ip):
+    # is_global alone admits multicast and some transition address ranges.
+    if (not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_loopback
+            or ip.is_link_local or ip.is_unspecified):
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        if (ip.ipv4_mapped or ip.sixtofour or ip.teredo
+                or ip in ipaddress.IPv6Network("64:ff9b::/96")
+                or ip in ipaddress.IPv6Network("64:ff9b:1::/48")):
+            return False
+    return True
+
+
 def _public_ips(host):
     ips = {row[4][0] for row in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
-    if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
+    if not ips or any("%" in ip or not _global_address(ipaddress.ip_address(ip)) for ip in ips):
         fail("download_address_not_allowed")
     return sorted(ips)
 
@@ -702,9 +802,9 @@ def worker(task_id):
 
 def tick():
     """One bounded scheduler dispatch. No model, no long-running RPC."""
-    if not CONFIG.exists():
-        return {"enabled": False}
     _policy()
+    if not STATE.exists() and not STATE.is_symlink():
+        return {"enabled": True, "dispatched": False}
     with _lock(_root() / "registry.lock"):
         try:
             with _lock(_root() / "worker.lock", nonblocking=True):
@@ -751,7 +851,7 @@ def tick():
                    "--property=MemoryMax=" + str(record["policy"].get("worker_memory_bytes", DEFAULTS["worker_memory_bytes"])),
                    "--property=CPUQuota=" + str(record["policy"].get("worker_cpu_percent", DEFAULTS["worker_cpu_percent"])) + "%",
                    "--property=RuntimeMaxSec=" + str(max(1, int(record["created_at"] + record["policy"]["deadline_seconds"] - time.time()))),
-                   str(Path(sys.executable).absolute()), "-m", "gway_agent_ops.background", task_id]
+                   str(Path(sys.executable).absolute()), "-I", "-m", "gway_agent_ops.background", task_id]
             result = subprocess.run(cmd, env=env, capture_output=True, timeout=10)
             return {"enabled": True, "task_id": task_id, "dispatched": result.returncode == 0}
         except BlockingIOError:
