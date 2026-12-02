@@ -87,7 +87,7 @@ TOOLS += tuple({"name": "daily_health_"+op,
     "description": "Daily health "+op+("; requires gway:execute" if op != "status" else "; read-only"),
     "inputSchema": {"type":"object","properties":{},"additionalProperties":False},
     "annotations":{"readOnlyHint":op == "status"}} for op in ("create","status","pause","resume","cancel"))
-# Background mutation remains opt-in at the node until gateway scope acceptance.
+# Existing trusted federation enforces execute scope; owner overrides may restrict it.
 TOOLS += (
     {"name": "task_start", "description": "Queue an approved typed background task; requires gway:execute.",
      "inputSchema": {"type": "object", "properties": {
@@ -126,7 +126,8 @@ def call_tool(name, args, *, trace_id=None):
         if name in ("task_start", "task_cancel"):
             background.require_remote_enabled()
         if name == "task_start":
-            if (type(args["target"]) is not str or not Path(args["target"]).is_absolute()
+            if (type(args["task_id"]) is not str or not background.ID.fullmatch(args["task_id"])
+                    or type(args["target"]) is not str or not Path(args["target"]).is_absolute()
                     or (args["operation"] == "extract" and
                         (type(args["source"]) is not str or not Path(args["source"]).is_absolute()))):
                 raise ValueError("invalid_arguments")
