@@ -2,7 +2,7 @@
 
 Linux user-systemd runs a pinned worker; scheduler reconciles abandoned workers.
 State, partial downloads and staging are private. Remote and local requests use
-the same explicit filesystem and HTTPS host policy.
+the same private filesystem and public HTTPS policy, with optional owner overrides.
 """
 from __future__ import annotations
 
@@ -115,22 +115,35 @@ def _task_dir(task_id):
     return path
 
 
+def _configuration():
+    # Optional owner overrides; never trust a caller-supplied workspace root.
+    config = _read(CONFIG) if CONFIG.exists() or CONFIG.is_symlink() else {}
+    if type(config) is not dict or set(config) - {"roots", "hosts", "policy", "remote_enabled", "continuations_enabled"}:
+        fail("invalid_task_policy")
+    if any(type(config.get(flag, True)) is not bool for flag in ("remote_enabled", "continuations_enabled")):
+        fail("invalid_task_policy")
+    return config
+
+
+def _default_roots():
+    from .environment import load_runtime_environment
+    environment = {}
+    load_runtime_environment(environ=environment)
+    return [str(STATE.parent / "background-data"),
+            environment.get("GWAY_AGENT_WORKSPACE_ROOT", str(STATE.parent / "workspaces"))]
+
+
 def _policy(overrides=None):
     if overrides is None:
         overrides = {}
     if type(overrides) is not dict or set(overrides) - DEFAULTS.keys():
         fail("invalid_task_policy")
-    if not CONFIG.exists():
-        fail("background_not_configured")
-    config = _read(CONFIG)
-    if type(config) is not dict or set(config) - {"roots", "hosts", "policy", "remote_enabled", "continuations_enabled"}:
+    config = _configuration()
+    roots = config["roots"] if "roots" in config else _default_roots()
+    hosts = config.get("hosts")
+    if not isinstance(roots, list) or not roots or ("hosts" in config and not isinstance(hosts, list)):
         fail("invalid_task_policy")
-    if any(type(config.get(flag, False)) is not bool for flag in ("remote_enabled", "continuations_enabled")):
-        fail("invalid_task_policy")
-    roots, hosts = config.get("roots"), config.get("hosts", [])
-    if not isinstance(roots, list) or not roots or not isinstance(hosts, list):
-        fail("invalid_task_policy")
-    if any(type(h) is not str or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", h) for h in hosts):
+    if hosts is not None and any(type(h) is not str or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", h) for h in hosts):
         fail("invalid_task_policy")
     limits = dict(DEFAULTS)
     owner_policy = config.get("policy", {})
@@ -151,7 +164,7 @@ def _policy(overrides=None):
 
 def require_remote_enabled():
     _policy()
-    if _read(CONFIG).get("remote_enabled") is not True:
+    if _configuration().get("remote_enabled", True) is not True:
         fail("remote_background_disabled")
 
 
@@ -200,14 +213,21 @@ def _url(value, hosts):
         fail("invalid_download_url")
     u = urlsplit(value)
     if (u.scheme != "https" or u.username or u.password or u.fragment
-            or u.query or u.hostname not in hosts or u.port not in (None, 443)):
+            or u.query or not u.hostname
+            or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", u.hostname)
+            or (hosts is not None and u.hostname not in hosts)
+            or u.port not in (None, 443)):
         fail("download_source_not_allowed")
     return u
 
 
 def _public_ips(host):
     ips = {row[4][0] for row in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
-    if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
+    def public(ip):
+        address = ipaddress.ip_address(ip)
+        return (address.is_global and not address.is_multicast
+                and not address.is_reserved and not address.is_link_local)
+    if not ips or any(not public(ip) for ip in ips):
         fail("download_address_not_allowed")
     return sorted(ips)
 
@@ -702,8 +722,6 @@ def worker(task_id):
 
 def tick():
     """One bounded scheduler dispatch. No model, no long-running RPC."""
-    if not CONFIG.exists():
-        return {"enabled": False}
     _policy()
     with _lock(_root() / "registry.lock"):
         try:

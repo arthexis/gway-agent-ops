@@ -126,6 +126,8 @@ def call_tool(name, args, *, trace_id=None):
         if name in ("task_start", "task_cancel"):
             background.require_remote_enabled()
         if name == "task_start":
+            if type(args.get("task_id")) is not str:
+                raise ValueError("invalid_arguments")
             if (type(args["target"]) is not str or not Path(args["target"]).is_absolute()
                     or (args["operation"] == "extract" and
                         (type(args["source"]) is not str or not Path(args["source"]).is_absolute()))):

@@ -17,7 +17,7 @@ from gway_agent_ops import mcp_stdio
 def setup(tmp_path, monkeypatch):
     state, config, output = tmp_path / "state", tmp_path / "config.json", tmp_path / "output"
     output.mkdir(mode=0o700)
-    config.write_text(json.dumps({"roots": [str(output)], "hosts": ["example.org"]}))
+    config.write_text(json.dumps({"roots": [str(output)], "hosts": ["example.org"], "remote_enabled": False}))
     config.chmod(0o600)
     monkeypatch.setattr(b, "STATE", state)
     monkeypatch.setattr(b, "CONFIG", config)
@@ -190,3 +190,56 @@ def test_partial_download_resumes_verified_range(setup, monkeypatch):
     assert requests[1]["Range"] == "bytes=3-"
     assert requests[1]["If-Range"] == '"stable"'
     assert (output / "result").read_bytes() == data
+
+
+def test_zero_configuration_uses_private_data_and_managed_workspaces(setup, monkeypatch):
+    output, config = setup
+    from gway_agent_ops import environment, continuation
+    config.unlink()
+    runtime = config.with_name("runtime.env")
+    runtime.write_text("GWAY_AGENT_WORKSPACE_ROOT=" + str(output) + "\n")
+    runtime.chmod(0o600)
+    monkeypatch.setattr(environment, "CONFIGURATION", runtime)
+    monkeypatch.setenv("GWAY_AGENT_WORKSPACE_ROOT", str(output.parent))
+    roots, hosts, limits = b._policy()
+    assert roots == [str(b.STATE.parent / "background-data"), str(output)]
+    assert hosts is None and limits == b.DEFAULTS
+    assert continuation.enabled()
+    b.require_remote_enabled()
+    archive = zip_fixture(output / "default.zip")
+    task = mcp_stdio.call_tool("task_start", {
+        "operation": "extract", "source": str(archive),
+        "target": str(output / "result"), "task_id": "d"*32})
+    b.worker(task["task_id"])
+    assert b.status(task["task_id"])["state"] == "succeeded"
+    assert (output / "result/one.txt").read_bytes() == b"hello"
+    assert b._url("https://unlisted.example/archive.zip", hosts).hostname == "unlisted.example"
+    with pytest.raises(b.TaskError, match="task_path_not_allowed"):
+        b.start("download", "https://example.org/a", str(output.parent / "outside"))
+    for url in ("http://example.org/a", "https://example.org:444/a",
+                "https://example.org/a?token=x", "https://user@example.org/a"):
+        with pytest.raises(b.TaskError, match="download_source_not_allowed"):
+            b._url(url, hosts)
+    for ip in ("127.0.0.1", "192.168.1.1", "169.254.169.254", "224.0.0.1"):
+        monkeypatch.setattr(b.socket, "getaddrinfo", lambda *a, **kw: [(0,0,0,"",(ip,443))])
+        with pytest.raises(b.TaskError, match="download_address_not_allowed"):
+            b._public_ips("unlisted.example")
+    assert b.tick() == {"enabled": True, "dispatched": False}
+    with pytest.raises(ValueError, match="invalid_arguments"):
+        mcp_stdio.call_tool("task_start", {"operation": "extract", "source": str(archive),
+                           "target": str(output / "other"), "task_id": None})
+
+
+def test_explicit_owner_restrictions_preserved(setup):
+    output, config = setup
+    from gway_agent_ops import continuation
+    config.write_text(json.dumps({"roots": [str(output)], "hosts": [],
+                                  "remote_enabled": False, "continuations_enabled": False}))
+    assert not continuation.enabled()
+    with pytest.raises(b.TaskError, match="remote_background_disabled"):
+        b.require_remote_enabled()
+    with pytest.raises(b.TaskError, match="download_source_not_allowed"):
+        b.start("download", "https://example.org/a", str(output / "result"))
+    config.chmod(0o644)
+    with pytest.raises(b.TaskError, match="unsafe_task_file"):
+        b._policy()

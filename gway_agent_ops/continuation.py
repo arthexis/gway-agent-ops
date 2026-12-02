@@ -23,9 +23,7 @@ MANUAL = {"direct-cli", "remote-api", "continuation"}
 
 
 def enabled():
-    if not background.CONFIG.exists():
-        return False
-    return background._read(background.CONFIG).get("continuations_enabled") is True
+    return background._configuration().get("continuations_enabled", True) is True
 
 
 def _dir(root):
