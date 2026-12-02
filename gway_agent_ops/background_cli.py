@@ -1,4 +1,5 @@
 """CLI surface for deterministic background tasks."""
+import argparse
 import json
 import sys
 
@@ -22,6 +23,10 @@ def add_arguments(parser):
         modes.add_argument("--wait", action="store_true")
         modes.add_argument("--yield", dest="yield_task", action="store_true")
         command.add_argument("--json", action="store_true")
+    slow = sub.add_parser("slow-run", help="Run a trusted local command under a hard CPU cap")
+    slow.add_argument("--cpu-percent", type=int)
+    slow.add_argument("--wait-resources", type=int, default=0)
+    slow.add_argument("argv", nargs=argparse.REMAINDER)
     for name in ("status", "cancel", "wait", "list", "yield"):
         command = sub.add_parser(name)
         if name != "list":
@@ -31,6 +36,15 @@ def add_arguments(parser):
 
 def run(args):
     action = args.task_action
+    if action == "slow-run":
+        from .slow_mode import run_local
+        command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+        try:
+            return run_local(command, cpu_percent=args.cpu_percent,
+                             wait_resources=args.wait_resources)
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"slow-mode: {exc}", file=sys.stderr)
+            return 1
     try:
         if action == "yield":
             from .continuation import yield_marker

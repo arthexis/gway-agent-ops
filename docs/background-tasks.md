@@ -64,7 +64,8 @@ work.
 Download defaults to extraction; --extract none publishes a single file.
 --sha256 pins the complete archive digest. --policy accepts a JSON object
 whose values may only tighten owner limits. Slow defaults: 1,000,000 bytes/s,
-nice +15, idle I/O class, one concurrent worker, CPUWeight=10, CPUQuota=75%,
+nice +19, idle I/O class, one concurrent worker, CPUWeight=10, IOWeight=10
+(best effort; requires delegation), CPUQuota=75%,
 MemoryMax=512 MiB, TasksMax=16,
 load <=3, I/O wait <=15%, 768 MiB available memory, 8 GiB disk reserve,
 24-hour total deadline (maximum seven days). Owners may customize limits where necessary. Size/count/expansion limits are also enforced. Unit resource properties require user-systemd support. Launches are bounded;
@@ -82,6 +83,33 @@ reused. Output stays in private sibling staging until atomic no-replace
 publication. Archive, partial and scratch/checkpoint data are retained for
 recovery; no automatic cleanup. An uncertain publish after a crash requires
 independent reconciliation and is not represented as success.
+
+## Local compute slow-mode
+
+For trusted local commands (e.g. rendering, compression or analysis), use:
+
+    agent task slow-run -- ffmpeg -threads 1 -filter_threads 1 -filter_complex_threads 1 -i input.wav -c:a flac -threads 1 output.flac
+    agent task slow-run --cpu-percent 35 --wait-resources 120 -- python3 analysis.py
+
+The default compute quota is 50% of one core (12.5% of a four-core node),
+or the stricter owner CPU policy. Explicit percentages cannot exceed owner
+limits. Before launch the existing load, memory, disk and I/O safeguards
+are checked. The optional resource wait is bounded to 3600 seconds and
+defaults to fail-fast. A user-systemd transient scope sets CPUQuota,
+CPUWeight=10 and best-effort IOWeight=10. The payload checks actual cgroup
+CPU quota and weight before executing, at nice +19 and idle I/O class.
+If CPU controls cannot be verified the command is not started. On gway-001
+the I/O controller is not delegated, so IOWeight is not effective; idle
+I/O class still applies. No system-wide controller changes are made.
+
+This is a synchronous, local-only resource wrapper, not a sandbox, durable
+background task, managed-yield continuation, or arbitrary-command MCP tool.
+It preserves the command's own output and exit status. It does not
+automatically rewrite command-specific threading options or continuously
+pause a running arbitrary process. Select single-threaded options explicitly
+where appropriate. Existing archive jobs retain their 75% default CPU quota
+and durable identity; pass --policy '{"worker_cpu_percent":50}' to tighten
+a new job, or configure the existing owner policy when appropriate.
 
 ## MCP
 
