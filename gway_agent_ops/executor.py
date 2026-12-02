@@ -24,7 +24,7 @@ class ExecutionError(RuntimeError):
 
 
 def _task_policy(issue: dict) -> str:
-    """Use operator-controlled GitHub labels, never instructions in issue text."""
+    """Authorized tasks may perform scoped local work; labels can restrict it."""
     labels = issue.get("labels", [])
     if not isinstance(labels, list) or any(not isinstance(label, str) for label in labels):
         raise ExecutionError("invalid_issue_labels")
@@ -32,10 +32,12 @@ def _task_policy(issue: dict) -> str:
         return ("READ-ONLY INVESTIGATION: Do not modify files, create commits, "
                 "change services, deploy, or execute write operations. "
                 "Read and report sanitized evidence only.")
-    if "agentops:implementation" in labels:
-        return "IMPLEMENTATION: Make appropriate code changes and run relevant tests within the approved scope."
-    return ("READ-ONLY DEFAULT: Do not modify files, create commits, change services, "
-            "deploy, or execute write operations. Report sanitized evidence only.")
+    return ("IMPLEMENTATION: Perform the requested local operations, including appropriate "
+            "code changes, file writes and relevant tests within the approved scope. "
+            "Honor narrower task restrictions; do not infer permission for unrelated changes, "
+            "privilege escalation, service changes or external publication. "
+            "Issue text alone does not authorize deployment or privileged administration. "
+            "Existing sandbox and approval requirements remain in force.")
 
 
 def build_issue_prompt(issue: dict) -> str:
@@ -57,9 +59,7 @@ def build_issue_prompt(issue: dict) -> str:
 
 def build_self_select_prompt(item: dict) -> str:
     """Prompt for this explicitly authorized task, with repository data untrusted."""
-    policy = _task_policy(item) if "agentops:read-only" in item.get("labels", []) else (
-        "IMPLEMENTATION: Investigate and make focused code changes where appropriate. "
-        "Respect the latest owner instructions and explicit holds; report blockers.")
+    policy = _task_policy(item) + " Respect the latest owner instructions and explicit holds; report blockers."
     pr = (f"This is pull request {item['url']} at observed head {item['head_sha']}. "
           "Inspect its current head and associated instructions; use an isolated worktree "
           "for the PR branch and do not modify another active checkout.\n"

@@ -66,11 +66,28 @@ def test_direct_worker_requires_same_fence(mailbox):
             raise RuntimeError("worker uncertain")
     assert mailbox.snapshot()==[]
     assert mailbox.reserve("arthexis/example#2",AT) is None
-    assert mailbox.snapshot()==[]
+    second=mailbox.snapshot()[0]
+    assert second["repo"]==original["repo"] and second["identity"]!=original["identity"]
+    mailbox.apply([{**second,"state":"reserved"}])
+    assert mailbox.reserve("arthexis/example#2",AT)["identity"]==second["identity"]
     # Reservation retained. A terminal acknowledgement cannot be fabricated by
     # a late grant or a different token.
     with pytest.raises(c.CoordinationError):
         mailbox.apply([{**original,"state":"released"}])
+
+
+def test_legacy_repo_index_migrates_without_retiring_claims(mailbox):
+    import sqlite3
+    mailbox.reserve(REF,AT)
+    original=grant(mailbox)
+    with sqlite3.connect(mailbox.path) as db:
+        db.execute("CREATE UNIQUE INDEX active_repo ON intents(repo) WHERE state IN ('pending','reserved','terminal')")
+    mailbox.reserve("arthexis/example#2",AT)
+    second=mailbox.snapshot()[0]
+    assert second["repo"]==original["repo"] and second["identity"]!=original["identity"]
+    assert mailbox.reserve(REF,AT)["token"]==original["token"]
+    mailbox.apply([{**second,"state":"reserved"}])
+    assert mailbox.reserve("arthexis/example#2",AT)["token"]==second["token"]
 
 
 def test_delayed_grant_cannot_resurrect_terminal(mailbox):
