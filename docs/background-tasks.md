@@ -1,41 +1,61 @@
 # Deterministic background tasks and managed continuation (#146)
 
-This is an opt-in node-local worker, not an LLM agent or a separate daemon.
+This is a default-enabled node-local worker, not an LLM agent or a separate daemon.
 The existing AgentOps schedule tick launches a stable user-systemd unit with
 one independent background execution slot. Job identity is a 32-digit lowercase
 hex key; a retry must reuse the same ID and exactly the same request. An
 existing target is never overwritten. The scheduler must be installed and
 running; submission only queues work. No model calls are made by the worker.
 
-## Owner configuration
+## Zero-configuration operation
 
-Create an owner-private existing output/source root (0700), separate from
-AgentOps state and configuration. Create the following owner-owned 0600 file
-at ~/.config/gway-agent-ops/background.json, replacing the illustrative root
-and hostname with the reviewed values:
+No additional setup or authorization is required on an existing AgentOps
+installation with its scheduler running. Default destinations and archive
+sources are the verified checkouts under the existing protected runtime.env
+workspace root and the owner-private ~/.local/share/gway-agent-downloads
+directory (created automatically on first use). Relative CLI paths resolve
+against the caller's directory; MCP paths must be absolute. The target must
+not exist and its parent must exist, except for the default download root
+itself, which is created lazily. Arbitrary home paths, .git metadata, symlinks,
+non-owner-writable/shared directories and unverified checkouts are not granted.
+The protected runtime configuration, not an ambient environment variable or
+a request-provided workspace root, establishes workspace authority.
+
+Public HTTPS on port 443 is allowed without a host registration. DNS results
+must all be globally routable unicast addresses; the connection pins a
+validated public IP while verifying TLS against the original hostname.
+Private, loopback, link-local, multicast and IPv6 transition addresses are
+denied. Redirects, credentials and URL queries remain unsupported.
+The trusted MCP gateway already enforces execute scope for task_start/cancel;
+read-only callers can inspect receipts. Existing trusted managed implementation
+issues are eligible for continuation without a new owner switch.
+
+## Optional owner overrides
+
+Only create ~/.config/gway-agent-ops/background.json (owner-owned, mode 0600)
+if the built-in policy needs adjustment. Missing fields inherit defaults.
+Explicit roots replace the built-in destinations and must be existing private
+directories separate from the background state and configuration. Explicit
+hosts restrict public HTTPS to those names; an empty host list denies downloads.
+Existing explicit false switches continue to disable their respective features.
+For example:
 
     {
       "roots": ["/home/ubuntu/background-data"],
       "hosts": ["example.org"],
       "remote_enabled": false,
       "continuations_enabled": false,
-      "policy": {}
+      "policy": {"bytes_per_second": 500000}
     }
 
-No automatic creation of broad workspace permissions or network allowlists.
-Only HTTPS on approved hostnames/port 443, public DNS addresses pinned to the
-connection and validated TLS; redirects, credentials and URL queries are
-not supported. Relative local paths are resolved in the caller's
-directory; MCP paths must be absolute. The target parent must exist. The
-configured root must be private and not overlap AgentOps state or config.
-Remote mutations and managed continuation are explicitly owner-enabled.
-Federation uses the existing trusted provider annotations and execute scope;
-never enable a node until its protected release and field checks pass.
+No config file is created automatically. Malformed or unsafe overrides fail
+closed. All workers recheck the current policy before starting or recovering
+work.
 
 ## CLI
 
-    agent task download https://example.org/library.rar --target /home/ubuntu/background-data/library --profile slow --task-id 0123456789abcdef0123456789abcdef --json
-    agent task extract /home/ubuntu/background-data/library.rar --target /home/ubuntu/background-data/library --json
+    agent task download https://example.org/library.rar --target $HOME/.local/share/gway-agent-downloads/library --profile slow --task-id 0123456789abcdef0123456789abcdef --json
+    agent task extract $HOME/.local/share/gway-agent-downloads/library.rar --target $HOME/.local/share/gway-agent-downloads/library --json
     agent task status 0123456789abcdef0123456789abcdef --json
     agent task wait 0123456789abcdef0123456789abcdef --json
     agent task cancel 0123456789abcdef0123456789abcdef --json
@@ -47,8 +67,7 @@ whose values may only tighten owner limits. Slow defaults: 1,000,000 bytes/s,
 nice +15, idle I/O class, one concurrent worker, CPUWeight=10, CPUQuota=75%,
 MemoryMax=512 MiB, TasksMax=16,
 load <=3, I/O wait <=15%, 768 MiB available memory, 8 GiB disk reserve,
-24-hour total deadline (maximum seven days). Owner must calibrate host-specific limits before
-enablement. Size/count/expansion limits are also enforced. Unit resource properties require user-systemd support. Launches are bounded;
+24-hour total deadline (maximum seven days). Owners may customize limits where necessary. Size/count/expansion limits are also enforced. Unit resource properties require user-systemd support. Launches are bounded;
 failed/crashed workers retry checkpoints up to the documented launch limit.
 
 Receipts are stored in ~/.local/share/gway-agent-ops/background. Partial
@@ -68,16 +87,17 @@ independent reconciliation and is not represented as success.
 
 task_start (operation, source, target, task_id, optional sha256/policy/extract),
 task_status, task_list and task_cancel. Mutations require the existing
-GWay Remote execute scope and node-local explicit enablement. The task list
+GWay Remote execute scope; no separate enablement is needed unless an owner
+has explicitly disabled remote mutations. The task list
 is bounded to the latest 100 records. No logs or source URLs are returned.
 
 ## Managed yield and continuation
 
-For an explicitly dispatched trusted implementation issue, with owner setting
-continuations_enabled=true, the managed runner uses Codex JSONL events and
+For an explicitly dispatched trusted implementation issue, unless explicitly
+disabled by an owner override, the managed runner uses Codex JSONL events and
 a random per-turn context. The agent can run:
 
-    agent task download https://example.org/library.rar --target /home/ubuntu/background-data/library --yield --json
+    agent task download https://example.org/library.rar --target $HOME/.local/share/gway-agent-downloads/library --yield --json
     agent task yield TASK_ID --json
 
 The CLI writes a durable intent tied to the runner context and prints a yield

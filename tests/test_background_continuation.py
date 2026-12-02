@@ -25,10 +25,10 @@ def events(message, thread=THREAD):
 
 @pytest.fixture
 def fixture(tmp_path, monkeypatch):
-    state, config, data = tmp_path / "state", tmp_path / "config.json", tmp_path / "data"
+    state, config, data = tmp_path / "state", tmp_path / "config" / "background.json", tmp_path / "data"
     data.mkdir(mode=0o700)
-    config.write_text(json.dumps({"roots": [str(data)], "hosts": [], "continuations_enabled": True}))
-    config.chmod(0o600)
+    # No background.json: continuation and private downloads are default-on.
+    monkeypatch.setattr(b, "DOWNLOAD_ROOT", data)
     monkeypatch.setattr(b, "STATE", tmp_path / "background")
     monkeypatch.setattr(b, "CONFIG", config)
     monkeypatch.setattr(b, "_pressure", lambda *args: None)

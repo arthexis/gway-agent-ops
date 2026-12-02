@@ -23,9 +23,7 @@ MANUAL = {"direct-cli", "remote-api", "continuation"}
 
 
 def enabled():
-    if not background.CONFIG.exists():
-        return False
-    return background._read(background.CONFIG).get("continuations_enabled") is True
+    return background._config().get("continuations_enabled", True) is True
 
 
 def _dir(root):
@@ -104,18 +102,25 @@ def eligible_issue(issue):
 
 def instruction():
     return ("\nFor long deterministic background tasks use agent task download/extract --yield, "
-            "or agent task yield TASK_ID. If yielding, end this turn with exactly the "
+            "or agent task yield TASK_ID. No extra configuration is needed. Use the current "
+            "authorized checkout or ~/.local/share/gway-agent-downloads for targets. "
+            "If yielding, end this turn with exactly the "
             "AGENT_OPS_YIELD marker printed by the CLI, without findings or other text. "
             "Do not poll, wait, or start another agent. AgentOps will resume this exact session "
             "after the task's terminal receipt. If not yielding, report findings normally.\n")
 
 
-def yield_marker(task_id):
+def require_yield_context():
     if not enabled():
         background.fail("continuations_disabled")
     token = os.environ.get("GWAY_AGENT_YIELD_CONTEXT", "")
     if not background.ID.fullmatch(token):
         background.fail("managed_yield_context_required")
+    return token
+
+
+def yield_marker(task_id):
+    token = require_yield_context()
     directory = background._task_dir(task_id)
     background._atomic(directory / ("yield-" + token + ".json"), {"task_id": task_id})
     return "AGENT_OPS_YIELD: " + task_id
@@ -197,6 +202,8 @@ def tick(root=None, *, submitter=None, resolver=None, budget_reader=None, mainte
     from .coordination import configured, reconcile_terminal
     base = Path(root or DEFAULT_STATE)
     folder = _dir(root)
+    if not folder.exists() and not folder.is_symlink():
+        return {"enabled": True, "state": "idle"}
     _private_directory(folder)
     with background._lock(folder / "wake.lock", nonblocking=True):
         for row in rows(root):

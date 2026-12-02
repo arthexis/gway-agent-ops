@@ -15,8 +15,9 @@ from gway_agent_ops import mcp_stdio
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    state, config, output = tmp_path / "state", tmp_path / "config.json", tmp_path / "output"
+    state, config, output = tmp_path / "state", tmp_path / "config" / "background.json", tmp_path / "output"
     output.mkdir(mode=0o700)
+    config.parent.mkdir(mode=0o700)
     config.write_text(json.dumps({"roots": [str(output)], "hosts": ["example.org"]}))
     config.chmod(0o600)
     monkeypatch.setattr(b, "STATE", state)
@@ -84,6 +85,9 @@ def test_owner_caps_and_scope(setup):
     archive = zip_fixture(output / "a.zip")
     with pytest.raises(b.TaskError, match="exceeds_owner_limit"):
         start_extract(output, archive, policy={"bytes_per_second": 2_000_000})
+    data = json.loads(config.read_text())
+    data["remote_enabled"] = False
+    config.write_text(json.dumps(data))
     with pytest.raises(b.TaskError, match="remote_background_disabled"):
         mcp_stdio.call_tool("task_start", {"operation": "extract", "source": str(archive),
                            "target": str(output / "result"), "task_id": "b"*32})
@@ -190,3 +194,127 @@ def test_partial_download_resumes_verified_range(setup, monkeypatch):
     assert requests[1]["Range"] == "bytes=3-"
     assert requests[1]["If-Range"] == '"stable"'
     assert (output / "result").read_bytes() == data
+
+
+def test_zero_config_cli_mcp_and_tick(setup, monkeypatch, capsys):
+    from gway_agent_ops.background_cli import add_arguments, run
+    from gway_agent_ops import continuation as c
+    import argparse
+    output, config = setup
+    config.unlink()
+    root = output / "downloads"
+    monkeypatch.setattr(b, "DOWNLOAD_ROOT", root)
+    assert b.tick() == {"enabled": True, "dispatched": False}
+    assert c.enabled()
+    assert not root.exists() and not b.STATE.exists()
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+    args = parser.parse_args(["download", "https://cdn.example.net/a.zip",
+                              "--target", str(root / "download"), "--json"])
+    assert run(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["data"]["state"] == "queued"
+    assert root.stat().st_mode & 0o777 == 0o700
+    archive = zip_fixture(root / "input.zip")
+    task = mcp_stdio.call_tool("task_start", dict(operation="extract", source=str(archive),
+        target=str(root / "extracted"), task_id="e"*32))
+    assert task["state"] == "queued"
+    assert mcp_stdio.call_tool("task_status", {"task_id": "e"*32})["state"] == "queued"
+    b.worker("e"*32)
+    assert b.status("e"*32)["state"] == "succeeded"
+    assert (root / "extracted/one.txt").read_bytes() == b"hello"
+    assert not config.exists()
+    with pytest.raises(ValueError, match="invalid_arguments"):
+        mcp_stdio.call_tool("task_start", dict(operation="extract", source=str(archive),
+            target=str(root / "another"), task_id=None))
+    mcp_stdio.call_tool("task_cancel", {"task_id": result["data"]["task_id"]})
+    assert b.tick()["dispatched"] is False
+
+
+def test_workspace_from_protected_runtime_not_ambient(setup, monkeypatch, tmp_path):
+    from gway_agent_ops import environment
+    import subprocess
+    output, config = setup
+    config.unlink()
+    monkeypatch.setattr(b, "DOWNLOAD_ROOT", output / "downloads")
+    workspace = tmp_path / "workspaces"
+    repo = workspace / "arthexis" / "aeon-score"
+    repo.mkdir(parents=True, mode=0o700)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                    "https://github.com/arthexis/aeon-score.git"], check=True)
+    runtime = tmp_path / "runtime.env"
+    runtime.write_text("GWAY_AGENT_WORKSPACE_ROOT=" + str(workspace) + "\n")
+    runtime.chmod(0o600)
+    monkeypatch.setattr(environment, "CONFIGURATION", runtime)
+    monkeypatch.setenv("GWAY_AGENT_WORKSPACE_ROOT", str(output))
+    archive = zip_fixture(repo / "input.zip")
+    monkeypatch.chdir(repo)
+    job = b.start("extract", "input.zip", "instruments")
+    b.worker(job["task_id"])
+    assert b.status(job["task_id"])["state"] == "succeeded"
+    for unsafe in (output / "unapproved", repo / ".git" / "malicious",
+                   workspace / "arthexis" / "not-a-checkout" / "bad"):
+        with pytest.raises((b.TaskError, OSError)):
+            b.start("download", "https://example.org/a.zip", str(unsafe))
+    exposed = repo / "shared"
+    exposed.mkdir(mode=0o777)
+    exposed.chmod(0o777)
+    with pytest.raises(b.TaskError, match="unsafe_task_path"):
+        b.start("download", "https://example.org/a.zip", str(exposed / "bad"))
+    link = repo / "escape"
+    link.symlink_to(output, target_is_directory=True)
+    with pytest.raises(b.TaskError, match="unsafe_task_path"):
+        b.start("download", "https://example.org/a.zip", str(link / "bad"))
+    runtime.chmod(0o644)
+    with pytest.raises(ValueError):
+        b.start("download", "https://example.org/a.zip", str(repo / "rejected"))
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "10.1.2.3", "169.254.169.254",
+    "100.64.0.1", "224.0.0.1", "::1", "::ffff:127.0.0.1", "ff02::1",
+    "64:ff9b::a00:1", "fe80::1"])
+def test_zero_config_public_https_denies_nonpublic_resolution(monkeypatch, address):
+    monkeypatch.setattr(b.socket, "getaddrinfo", lambda *a, **kw: [
+        (0,0,0,"",("8.8.8.8",443)), (0,0,0,"",(address,443))])
+    with pytest.raises(b.TaskError, match="download_address_not_allowed"):
+        b._public_ips("public.example")
+
+
+def test_zero_config_url_and_optional_restrictions(setup, monkeypatch):
+    from gway_agent_ops import continuation as c
+    output, config = setup
+    config.unlink()
+    monkeypatch.setattr(b, "DOWNLOAD_ROOT", output / "downloads")
+    assert b._url("https://cdn.example.net/archive.zip", None).hostname == "cdn.example.net"
+    for source in ("https://127.0.0.1/a", "https://[::1]/a", "https://localhost/a",
+                   "https://host.local/a", "https://user@example.org/a",
+                   "http://example.org/a", "https://example.org:8443/a"):
+        with pytest.raises(b.TaskError):
+            b._url(source, None)
+    config.write_text(json.dumps({"hosts": [], "remote_enabled": False, "continuations_enabled": False}))
+    config.chmod(0o600)
+    assert not c.enabled()
+    with pytest.raises(b.TaskError, match="remote_background_disabled"):
+        b.require_remote_enabled()
+    with pytest.raises(b.TaskError, match="download_source_not_allowed"):
+        b.start("download", "https://example.org/a", str(b.DOWNLOAD_ROOT / "bad"))
+    config.chmod(0o644)
+    with pytest.raises(b.TaskError, match="unsafe_task_file"):
+        b._policy()
+
+
+def test_unmanaged_yield_does_not_queue(setup, monkeypatch, capsys):
+    import argparse
+    from gway_agent_ops.background_cli import add_arguments, run
+    output, config = setup
+    config.unlink()
+    monkeypatch.setattr(b, "DOWNLOAD_ROOT", output / "downloads")
+    monkeypatch.delenv("GWAY_AGENT_YIELD_CONTEXT", raising=False)
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+    args = parser.parse_args(["download", "https://cdn.example.net/a.zip", "--target",
+                              str(b.DOWNLOAD_ROOT / "bad"), "--yield", "--json"])
+    assert run(args) == 1
+    assert "managed_yield_context_required" in capsys.readouterr().out
+    assert not b.STATE.exists()
