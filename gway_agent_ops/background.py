@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 
 from .dispatch import _private_directory
 from .runtime import systemd_user_environment
+from .slow_mode import resource_properties
 
 STATE = Path.home() / ".local/share/gway-agent-ops/background"
 CONFIG = Path.home() / ".config/gway-agent-ops/background.json"
@@ -850,10 +851,9 @@ def tick():
                 _save(directory, record, launch_attempts=launches)
             cmd = ["systemd-run", "--user", "--collect", "--quiet",
                    "--unit=" + unit,
-                   "--property=Nice=15", "--property=IOSchedulingClass=idle",
-                   "--property=TasksMax=16", "--property=CPUWeight=10",
+                   *resource_properties(record["policy"].get("worker_cpu_percent", DEFAULTS["worker_cpu_percent"]), service=True),
+                   "--property=TasksMax=16",
                    "--property=MemoryMax=" + str(record["policy"].get("worker_memory_bytes", DEFAULTS["worker_memory_bytes"])),
-                   "--property=CPUQuota=" + str(record["policy"].get("worker_cpu_percent", DEFAULTS["worker_cpu_percent"])) + "%",
                    "--property=RuntimeMaxSec=" + str(max(1, int(record["created_at"] + record["policy"]["deadline_seconds"] - time.time()))),
                    str(Path(sys.executable).absolute()), "-I", "-m", "gway_agent_ops.background", task_id]
             result = subprocess.run(cmd, env=env, capture_output=True, timeout=10)
