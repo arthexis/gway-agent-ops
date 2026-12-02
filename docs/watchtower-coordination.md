@@ -34,3 +34,12 @@ A separately provisioned root-owned /etc/gway-agent-ops/coordination-canary.json
 with a different epoch and false acceptance uses the fixed private
 coordination-canary mailbox, never an actual dispatch path. This permits
 two-node transport acceptance without Codex or production reservations.
+
+## Identity-only migration
+The validated mailbox transaction drops the legacy active_repo index and
+preserves existing pending, reserved and terminal rows. The exact invocation
+remains the primary key. Different invocation identities may coexist in the
+mailbox even when the repository is identical. Local repository/workspace
+admission locks are deliberately unchanged until independent invocation
+workspaces are implemented and accepted. A legacy central coordinator can
+still defer distinct identities, so coordinate rollout with Watchtower.
