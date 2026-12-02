@@ -15,8 +15,9 @@ from gway_agent_ops import mcp_stdio
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    state, config, output = tmp_path / "state", tmp_path / "config.json", tmp_path / "output"
+    state, config, output = tmp_path / "state", tmp_path / "config" / "background.json", tmp_path / "output"
     output.mkdir(mode=0o700)
+    config.parent.mkdir(mode=0o700)
     config.write_text(json.dumps({"roots": [str(output)], "hosts": ["example.org"]}))
     config.chmod(0o600)
     monkeypatch.setattr(b, "STATE", state)
