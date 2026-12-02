@@ -210,8 +210,12 @@ def _workspace_for(path):
     base = owner / parts[1]
     if base.resolve() != base:
         fail("unsafe_task_path")
-    for directory in (root, owner, base):
+    for directory in (root, owner, base, base / ".git"):
         _owned_directory(directory)
+    origin_config = (base / ".git/config").lstat()
+    if (not stat.S_ISREG(origin_config.st_mode) or origin_config.st_uid != os.getuid()
+            or origin_config.st_mode & 0o022 or origin_config.st_nlink != 1):
+        fail("unsafe_task_path")
     try:
         workspace._validate(base, "/".join(parts[:2]))
     except workspace.WorkspaceError:
