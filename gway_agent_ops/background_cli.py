@@ -37,9 +37,8 @@ def run(args):
             data = {"yield_marker": yield_marker(args.task_id), "task_id": args.task_id}
         elif action in ("download", "extract"):
             if args.yield_task:
-                from .continuation import enabled
-                if not enabled():
-                    background.fail("continuations_disabled")
+                from .continuation import require_yield_context
+                require_yield_context()
             data = background.start(action, args.source, args.target, task_id=args.task_id,
                                     policy=args.policy, sha256=args.sha256,
                                     extract=getattr(args, "extract", "auto") != "none")
