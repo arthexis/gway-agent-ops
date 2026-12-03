@@ -1,6 +1,7 @@
 from copy import deepcopy
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, call
+import pytest
 
 from gway_agent_ops import app_server_recovery as r
 from gway_agent_ops.app_server_journal import Journal
@@ -94,15 +95,80 @@ def test_racing_transition_is_not_authoritative(tmp_path):
     assert data["state"] == "journal_changed"
 
 
+def metadata(tmp_path, updated=100):
+    h = history(tmp_path)
+    h["thread"].update(turns=[], updatedAt=updated)
+    return h
+
+
+def page(tmp_path, indices=(0, 1), cursor=None):
+    turns = history(tmp_path)["thread"]["turns"]
+    return {"data": [{**turns[i], "itemsView": "notLoaded"} for i in indices],
+            "nextCursor": cursor}
+
+
 def test_only_read_rpc_and_bounded_cleanup(tmp_path):
     row = journal(tmp_path).read()
     child = Mock()
+    wire = Mock()
     with patch.object(r, "resolve_codex_binary", return_value="codex"), \
          patch.object(r, "verify_version"), patch.object(r.subprocess, "Popen", return_value=child), \
-         patch.object(r, "Wire"), patch.object(r, "initialize"), \
-         patch.object(r, "_rpc", return_value=history(tmp_path)) as call, \
+         patch.object(r, "Wire", return_value=wire), patch.object(r, "initialize"), \
+         patch.object(r, "_rpc", side_effect=[metadata(tmp_path),
+             page(tmp_path, (0,), "next"), page(tmp_path, (1,)), metadata(tmp_path)]) as rpc, \
          patch.object(r, "_stop") as stop:
         data = r._read_history(row, context(tmp_path))
     assert data["state"] == "terminal_evidence"
-    assert call.call_args.args[2:] == ("thread/read", {"threadId": THREAD, "includeTurns": True})
+    read = {"threadId": THREAD, "includeTurns": False}
+    params = {"threadId": THREAD, "limit": r.PAGE_SIZE,
+              "sortDirection": "desc", "itemsView": "notLoaded"}
+    assert rpc.call_args_list == [
+        call(wire, 2, "thread/read", read),
+        call(wire, 3, "thread/turns/list", params),
+        call(wire, 4, "thread/turns/list", {**params, "cursor": "next"}),
+        call(wire, 3 + r.MAX_PAGES, "thread/read", read)]
     stop.assert_called_once_with(child)
+
+
+def test_duplicate_target_across_pages_is_rejected(tmp_path):
+    row = journal(tmp_path).read()
+    with patch.object(r, "_rpc", side_effect=[metadata(tmp_path),
+            page(tmp_path, (1,), "next"), page(tmp_path, (1,))]):
+        assert r._paged_history(Mock(), row)["state"] == "turn_missing_or_ambiguous"
+
+
+def test_cursor_loop_and_page_limit_even_if_target_found(tmp_path, monkeypatch):
+    row = journal(tmp_path).read()
+    with patch.object(r, "_rpc", side_effect=[metadata(tmp_path),
+            page(tmp_path, (1,), "next"), page(tmp_path, (0,), "next")]):
+        assert r._paged_history(Mock(), row)["state"] == "pagination_invalid"
+    monkeypatch.setattr(r, "MAX_PAGES", 1)
+    with patch.object(r, "_rpc", side_effect=[metadata(tmp_path),
+            page(tmp_path, (1,), "next")]):
+        assert r._paged_history(Mock(), row)["state"] == "pagination_limit"
+
+
+def test_metadata_change_after_pagination_is_rejected(tmp_path):
+    row = journal(tmp_path).read()
+    with patch.object(r, "_rpc", side_effect=[metadata(tmp_path),
+            page(tmp_path), metadata(tmp_path, updated=101)]):
+        assert r._paged_history(Mock(), row)["state"] == "history_changed"
+
+
+@pytest.mark.parametrize("mutation", [
+    {"items": [{"type": "agentMessage", "text": "PRIVATE"}]},
+    {"itemsView": "full"}, {"id": "not-a-uuid"},
+])
+def test_unexpected_history_payload_is_rejected(tmp_path, mutation):
+    row = journal(tmp_path).read()
+    data = page(tmp_path, (1,))
+    data["data"][0].update(mutation)
+    with patch.object(r, "_rpc", side_effect=[metadata(tmp_path), data]):
+        assert r._paged_history(Mock(), row)["state"] == "turn_history_unavailable"
+
+
+def test_inspection_does_not_hydrate_items_or_guess_missing_turn(tmp_path):
+    row = journal(tmp_path).read()
+    with patch.object(r, "_rpc", side_effect=[metadata(tmp_path),
+            page(tmp_path, (0,)), metadata(tmp_path)]):
+        assert r._paged_history(Mock(), row)["state"] == "turn_missing_or_ambiguous"

@@ -9,7 +9,7 @@ import subprocess
 import time
 
 from .adaptive_budget import context_id
-from .app_server_journal import Journal, TERMINAL
+from .app_server_journal import Journal, TERMINAL, _uuid
 from .app_server_events import lifecycle_event
 from .app_server_transport import Wire, _rpc, initialize, verify_version
 from .managed_app_server import _stop
@@ -17,19 +17,30 @@ from .runtime import runtime_context, resolve_codex_binary
 
 MAX_HISTORY_BYTES = 4 * 1024 * 1024
 TIMEOUT_SECONDS = 15
+PAGE_SIZE = 32
+MAX_PAGES = 8
+MAX_CURSOR_BYTES = 4096
+
+
+def _thread_metadata(row, reply):
+    """Validate the exact thread and canonical workspace, without reading items."""
+    thread = reply.get("thread") if type(reply) is dict else None
+    if type(thread) is not dict or thread.get("id") != row["thread_id"] or thread.get("ephemeral") is not False:
+        return None, "thread_mismatch"
+    try:
+        cwd = Path(thread["cwd"])
+        if not cwd.is_absolute() or str(cwd.resolve(strict=True)) != row["workspace"]:
+            return None, "workspace_mismatch"
+    except (OSError, ValueError, TypeError, KeyError):
+        return None, "workspace_mismatch"
+    return thread, None
 
 
 def project(row, reply):
     """Return a fixed, redacted outcome for the exact persisted turn only."""
-    thread = reply.get("thread") if type(reply) is dict else None
-    if type(thread) is not dict or thread.get("id") != row["thread_id"] or thread.get("ephemeral") is not False:
-        return {"state": "thread_mismatch"}
-    try:
-        cwd = Path(thread["cwd"])
-        if not cwd.is_absolute() or str(cwd.resolve(strict=True)) != row["workspace"]:
-            return {"state": "workspace_mismatch"}
-    except (OSError, ValueError, TypeError, KeyError):
-        return {"state": "workspace_mismatch"}
+    thread, reason = _thread_metadata(row, reply)
+    if reason is not None:
+        return {"state": reason}
     turns = thread.get("turns")
     if type(turns) is not list or any(type(t) is not dict for t in turns):
         return {"state": "turn_history_unavailable"}
@@ -53,6 +64,74 @@ def project(row, reply):
             "error_code": event.error_code}
 
 
+def _metadata_snapshot(row, reply):
+    thread, reason = _thread_metadata(row, reply)
+    if reason is not None:
+        return None, reason
+    updated = thread.get("updatedAt")
+    status = thread.get("status")
+    if (type(updated) is not int or updated < 0 or type(status) is not dict
+            or status.get("type") not in ("notLoaded", "idle", "active", "systemError")
+            or thread.get("turns") != []):
+        return None, "thread_metadata_unavailable"
+    return (updated, status), None
+
+
+def _paged_history(wire, row):
+    """Scan bounded metadata-only pages, rejecting duplicates and moving history.
+
+    Even a found target is not unique until pagination is exhausted. The
+    before/after metadata comparison catches observable changes, not every
+    possible concurrent mutation; results remain read-only evidence.
+    """
+    params = {"threadId": row["thread_id"], "includeTurns": False}
+    initial = _rpc(wire, 2, "thread/read", params)
+    snapshot, reason = _metadata_snapshot(row, initial)
+    if reason is not None:
+        return {"state": reason}
+    seen_ids = set()
+    seen_cursors = set()
+    cursor = None
+    matched = None
+    for index in range(MAX_PAGES):
+        request = {"threadId": row["thread_id"], "limit": PAGE_SIZE,
+                   "sortDirection": "desc", "itemsView": "notLoaded"}
+        if cursor is not None:
+            request["cursor"] = cursor
+        page = _rpc(wire, 3 + index, "thread/turns/list", request)
+        data = page.get("data")
+        if type(data) is not list or len(data) > PAGE_SIZE:
+            return {"state": "turn_history_unavailable"}
+        for turn in data:
+            if (type(turn) is not dict or not _uuid(turn.get("id"))
+                    or turn.get("items") != [] or turn.get("itemsView", "full") != "notLoaded"):
+                return {"state": "turn_history_unavailable"}
+            identity = turn["id"]
+            if identity in seen_ids:
+                return {"state": "turn_missing_or_ambiguous"}
+            seen_ids.add(identity)
+            if identity == row["turn_id"]:
+                matched = turn
+        cursor = page.get("nextCursor")
+        if cursor is None:
+            break
+        if (not data or type(cursor) is not str or not cursor
+                or len(cursor.encode("utf-8")) > MAX_CURSOR_BYTES or cursor in seen_cursors):
+            return {"state": "pagination_invalid"}
+        seen_cursors.add(cursor)
+    else:
+        return {"state": "pagination_limit"}
+    final = _rpc(wire, 3 + MAX_PAGES, "thread/read", params)
+    final_snapshot, reason = _metadata_snapshot(row, final)
+    if reason is not None:
+        return {"state": reason}
+    if final_snapshot != snapshot:
+        return {"state": "history_changed"}
+    # Retain only the exact target, never item data or unrelated turns.
+    return project(row, {"thread": {**final["thread"],
+        "turns": [matched] if matched is not None else []}})
+
+
 def _read_history(row, context):
     executable = resolve_codex_binary(environment=context["environment"])
     verify_version(executable, context["environment"])
@@ -62,8 +141,7 @@ def _read_history(row, context):
     try:
         wire = Wire(child, time.monotonic() + TIMEOUT_SECONDS, max_total=MAX_HISTORY_BYTES)
         initialize(wire)
-        return project(row, _rpc(wire, 2, "thread/read", {
-            "threadId": row["thread_id"], "includeTurns": True}))
+        return _paged_history(wire, row)
     finally:
         try:
             _stop(child)
