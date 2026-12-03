@@ -308,7 +308,10 @@ def main(argv=None):
             else:
                 data = scheduler.tick()
                 try:
-                    from .stale_recovery import reconcile_orphan_grants
+                    from .stale_recovery import reconcile_orphan_grants, reconcile_pending
+                    local_recovered = reconcile_pending(max_candidates=1)
+                    if local_recovered["recovered"] or local_recovered["unresolved"]:
+                        data["stale_local_reservations"] = local_recovered
                     recovered = reconcile_orphan_grants()
                     if recovered["recovered"] or recovered["unresolved"]:
                         data["stale_grants"] = recovered

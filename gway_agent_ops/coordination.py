@@ -293,7 +293,7 @@ def exchange(request,*,root=DEFAULT_STATE):
     return result
 
 
-def reconcile_terminal(ref,at,*,root=None,orphan_only=False):
+def reconcile_terminal(ref,at,*,root=None,orphan_only=False,orphan_first_seen=None):
     """Owner-only reconciliation of a settled or never-launched exact claim."""
     import fcntl
     from .capacity import repo_lock
@@ -329,6 +329,8 @@ def reconcile_terminal(ref,at,*,root=None,orphan_only=False):
                 require(row is not None and row["repo"]==repo and row["state"] in ("reserved","terminal","released"))
                 if orphan_only:
                     require(row["ref"] == ref and row["at"] == at and row["state"] == "reserved")
+                    seen=db.execute("SELECT first_seen FROM orphan_observations WHERE identity=?", (identity,)).fetchone()
+                    require(orphan_first_seen is not None and seen is not None and seen["first_seen"] == orphan_first_seen)
                 claim=_claim(row)
             box.terminal(ref,at,claim)
             return {"issue":ref,"at":at,"state":"coordination_release_recorded"}

@@ -65,10 +65,26 @@ class StaleRecoveryTests(unittest.TestCase):
         outcome = reconcile_pending(state_dir=self.root, now=NOW, runner=run)
         self.assertEqual(outcome["recovered"], [REF])
         self.assertEqual(observe(REF, AT, state_dir=self.root)["state"], "released")
-        self.assertEqual(len([x for x in calls if x[2] == "stop"]), 1)
+        self.assertEqual(len([x for x in calls if x[2] == "stop"]), 0)
+        self.assertEqual(len([x for x in calls if x[2] == "show"]), 2)
         self.assertEqual(reconcile_pending(state_dir=self.root, now=NOW, runner=run)
                          ["recovered"], [])
         self.assertEqual(unresolved(self.root), [])
+
+    def test_unit_appearing_between_probes_is_not_stopped(self):
+        self.seed()
+        probes = iter([ABSENT, ACTIVE])
+        calls = []
+        def run(argv, **kwargs):
+            calls.append(argv)
+            if argv[2] != "show":
+                raise AssertionError(argv)
+            return Mock(returncode=0, stdout=next(probes))
+        result = reconcile_pending(state_dir=self.root, now=NOW, runner=run)
+        self.assertEqual(result["recovered"], [])
+        self.assertEqual(result["unresolved"], [REF])
+        self.assertEqual(observe(REF, AT, state_dir=self.root)["state"], "requested")
+        self.assertEqual(len(calls), 2)
 
     def test_running_or_ambiguous_workers_never_released(self):
         for state in (ACTIVE, "LoadState=not-found\nActiveState=inactive\n",

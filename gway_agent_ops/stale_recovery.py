@@ -51,7 +51,7 @@ def _absent_unit(ref: str, at: str, *, runner) -> bool:
 
 def reconcile_pending(*, state_dir: Path | None = None,
                       now: datetime | None = None,
-                      runner=subprocess.run) -> dict:
+                      runner=subprocess.run, max_candidates=None) -> dict:
     """Retire stale systemd requests only after proven supervisor absence.
 
     Unfinished accepted jobs require a matching request marker and a longer
@@ -65,6 +65,8 @@ def reconcile_pending(*, state_dir: Path | None = None,
     retired = []
     unresolved_pending = []
     for ref, at, state in unresolved(root):
+        if max_candidates is not None and len(retired) + len(unresolved_pending) >= max_candidates:
+            break
         if state not in ("requested", "launch_unconfirmed", "provisioning", "accepted"):
             continue
         from .reporting import _key
@@ -108,7 +110,8 @@ def reconcile_pending(*, state_dir: Path | None = None,
         # If a race makes the unit active, release fails closed.
         from .nonblocking import release
         try:
-            outcome = release(ref, at, state_dir=root, runner=runner)
+            outcome = release(ref, at, state_dir=root, runner=runner,
+                              pending_only=state != "accepted", automatic_absent=True)
         except (ValueError, OSError, subprocess.TimeoutExpired):
             unresolved_pending.append(ref)
             continue
@@ -170,7 +173,7 @@ def reconcile_orphan_grants(*, state_dir=None, now=None, exclude=None):
         try:
             # A caller actively retrying the same frozen identity gets its
             # grant, even if an earlier observer considered it abandoned.
-            if (ref, at) == exclude or (observe(ref, at, state_dir=root)["state"] != "unknown"
+            if (exclude is not None and (ref.casefold(), at) == (exclude[0].casefold(), exclude[1])) or (observe(ref, at, state_dir=root)["state"] != "unknown"
                     or incoming(ref, at, root) is not None):
                 with box.tx() as db:
                     db.execute("DELETE FROM orphan_observations WHERE identity=?", (item["identity"],))
@@ -182,7 +185,8 @@ def reconcile_orphan_grants(*, state_dir=None, now=None, exclude=None):
                 continue
             if item["first_seen"] is None or item["first_seen"] > mature:
                 continue
-            reconcile_terminal(ref, at, root=root, orphan_only=True)
+            reconcile_terminal(ref, at, root=root, orphan_only=True,
+                               orphan_first_seen=item["first_seen"])
             result["recovered"].append(ref)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
             result["unresolved"].append(ref)

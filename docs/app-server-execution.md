@@ -130,3 +130,10 @@ owned local checkout, while accepted work may have independent jobs or
 uncommitted changes. Workspace checkpoint/isolation before new work on an
 abandoned accepted checkout needs separate ownership and background-writer
 evidence; do not mutate a shared/user checkout on elapsed time alone.
+
+Local stale systemd recovery now rechecks full absence under submission and
+repository locks rather than automatically calling systemctl stop. Scheduler
+passes inspect at most one stale local candidate, in addition to the bounded
+orphan grant sweep. A unit appearing between observations is never stopped.
+The existing pending/accepted grace periods remain 5/65 minutes; an accepted
+execution must have a bound request marker and no active supervisor evidence.
