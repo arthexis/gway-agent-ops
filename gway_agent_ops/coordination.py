@@ -59,9 +59,9 @@ def load_config(path=CONFIG,*,node=None):
         require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022
                 and info.st_nlink==1 and info.st_size<=4096)
         data=json.loads(stream.read(4097))
-    require(type(data) is dict and set(data) in ({"schema","epoch","members","general_pickup_accepted"},
-                             {"schema","epoch","members","general_pickup_accepted","external_repository_leases"})
+    require(type(data) is dict and {"schema","epoch","members","general_pickup_accepted"} <= set(data) <= {"schema","epoch","members","general_pickup_accepted","external_repository_leases","quota_probe_coordination"}
             and type(data.get("external_repository_leases", False)) is bool
+            and type(data.get("quota_probe_coordination", False)) is bool
             and data["schema"]==1 and matches(TOKEN,data["epoch"])
             and type(data["members"]) is list and 1<=len(data["members"])<=32
             and all(matches(NODE,n) for n in data["members"])
@@ -77,6 +77,12 @@ def external_keys(repository, nonce):
     require(matches(HEX, nonce))
     hash_ = lambda s: hashlib.sha256(s.encode()).hexdigest()
     return hash_(repository), hash_("gway-external-repository-v1\n"+repository+"\n"+nonce)
+
+
+def quota_keys(account,nonce):
+    require(matches(HEX,account) and matches(HEX,nonce))
+    hash_ = lambda value: hashlib.sha256(value.encode()).hexdigest()
+    return hash_("gway-quota-probe-account-v1\n"+account),hash_("gway-quota-probe-v1\n"+account+"\n"+nonce)
 
 
 def _claim(row):
@@ -131,6 +137,11 @@ class Mailbox:
                         node TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN
                           ('pending','reserved','terminal','released','replayed')),
                         repository TEXT NOT NULL, nonce TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS quota_intents(
+                identity TEXT PRIMARY KEY, repo TEXT NOT NULL, token TEXT NOT NULL,
+                node TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN
+                ('pending','reserved','terminal','released','replayed')),
+                outcome TEXT)""")
             yield db
             db.commit()
         except BaseException:
@@ -232,13 +243,48 @@ class Mailbox:
             if row["state"] == "reserved":
                 db.execute("UPDATE external_intents SET state='terminal' WHERE identity=?", (identity,))
 
+    def quota_submission(self,account,nonce,*,create=True):
+        repo,ident=quota_keys(account,nonce)
+        with self.tx() as db:
+            row=db.execute("SELECT * FROM quota_intents WHERE identity=?",(ident,)).fetchone()
+            if row:
+                require(row["repo"]==repo and row["node"]==self.node)
+                if row["state"]=="reserved":
+                    return "reserved",{**_claim(row),"kind":"quota_probe"}
+                if row["state"]=="pending":
+                    busy=db.execute("SELECT 1 FROM intent_contention WHERE identity=?",(ident,)).fetchone()
+                    return ("contended" if busy else "pending"),None
+                return row["state"],None
+            if not create:
+                return "absent",None
+            require(self.config.get("quota_probe_coordination") is True)
+            require(db.execute("SELECT count(*) FROM quota_intents").fetchone()[0]<MAX_HISTORY)
+            require(not any(db.execute("SELECT 1 FROM "+table+" WHERE identity=?",(ident,)).fetchone()
+                            for table in ("intents","external_intents")))
+            db.execute("INSERT INTO quota_intents VALUES (?,?,?,?,'pending',NULL)",
+                       (ident,repo,secrets.token_hex(16),self.node))
+            return "pending",None
+
+    def quota_terminal(self,account,nonce,claim,outcome):
+        repo,ident=quota_keys(account,nonce)
+        require(outcome in ("eligible","denied","unknown"))
+        with self.tx() as db:
+            row=db.execute("SELECT * FROM quota_intents WHERE identity=?",(ident,)).fetchone()
+            require(row is not None and row["repo"]==repo and row["node"]==self.node
+                    and {**_claim(row),"kind":"quota_probe"}==claim)
+            if row["state"]=="reserved":
+                db.execute("UPDATE quota_intents SET state='terminal',outcome=? WHERE identity=?",(outcome,ident))
+            else:
+                require(row["state"] in ("terminal","released") and row["outcome"]==outcome)
+
     def snapshot(self):
         with self.tx() as db:
             # Terminal releases first, then pending requests. Reserved rows
             # need no refresh; there is no lease and no expiry.
-            rows=db.execute("""SELECT repo,identity,token,state,kind FROM (
-                SELECT repo,identity,token,state,'issue' AS kind,rowid AS seq FROM intents
-                UNION ALL SELECT repo,identity,token,state,'external_repository' AS kind,rowid AS seq FROM external_intents
+            rows=db.execute("""SELECT repo,identity,token,state,kind,outcome FROM (
+                SELECT repo,identity,token,state,'issue' AS kind,rowid AS seq,NULL AS outcome FROM intents
+                UNION ALL SELECT repo,identity,token,state,'external_repository' AS kind,rowid AS seq,NULL AS outcome FROM external_intents
+                UNION ALL SELECT repo,identity,token,state,'quota_probe' AS kind,rowid AS seq,outcome FROM quota_intents
                 ) WHERE state IN ('pending','terminal')
                 ORDER BY CASE state WHEN 'terminal' THEN 0 ELSE 1 END,seq,kind LIMIT ?""",(MAX_BATCH,)).fetchall()
             result=[]
@@ -246,26 +292,32 @@ class Mailbox:
                 item=dict(row)
                 if item["kind"]=="issue":
                     del item["kind"]
+                if item.get("kind")!="quota_probe" or item["state"]!="terminal":
+                    del item["outcome"]
                 result.append(item)
             return result
 
     def apply(self,rows):
         require(type(rows) is list and len(rows)<=MAX_BATCH)
         require(all(type(r) is dict and (set(r)=={"repo","identity","token","state"}
-                    or (set(r)=={"repo","identity","token","state","kind"} and r["kind"]=="external_repository"))
+                    or (set(r)=={"repo","identity","token","state","kind"} and r["kind"]=="external_repository")
+                    or (r.get("kind")=="quota_probe" and set(r)=={"repo","identity","token","state","kind"} | ({"outcome"} if r.get("state")=="released" else set())
+                        and (r.get("state")!="released" or r["outcome"] in ("eligible","denied","unknown"))))
                     and matches(HEX,r["repo"]) and matches(HEX,r["identity"])
                     and matches(TOKEN,r["token"]) and r["state"] in
                     ("reserved","busy","replayed","released") for r in rows))
         require(len({r["identity"] for r in rows})==len(rows))
         with self.tx() as db:
             for decision in rows:
-                table = "external_intents" if decision.get("kind") == "external_repository" else "intents"
+                table = {"external_repository":"external_intents","quota_probe":"quota_intents"}.get(decision.get("kind"),"intents")
                 row=db.execute(f"SELECT * FROM {table} WHERE identity=?",(decision["identity"],)).fetchone()
                 require(row is not None and row["repo"]==decision["repo"] and row["token"]==decision["token"])
                 state=decision["state"]
                 # Delayed grant or busy response cannot resurrect terminal work.
                 if state=="released":
                     require(row["state"] in ("terminal","released"))
+                    if table=="quota_intents":
+                        require(row["outcome"]==decision["outcome"])
                     db.execute(f"UPDATE {table} SET state='released' WHERE identity=?",(row["identity"],))
                 elif row["state"]=="pending" and state in ("reserved","replayed"):
                     db.execute(f"UPDATE {table} SET state=? WHERE identity=?",(state,row["identity"]))

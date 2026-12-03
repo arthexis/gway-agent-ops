@@ -64,7 +64,7 @@ def _stop_child(process):
         return False
 
 
-def read_live_budgets_diagnostic():
+def read_live_budgets_diagnostic(*, context=None):
     """Return normalized budgets and a fixed, non-sensitive diagnostic stage.
 
     Never include exception text, provider payloads, paths or credentials.
@@ -77,7 +77,7 @@ def read_live_budgets_diagnostic():
     authority = None
     observed_budgets = _unavailable()
     try:
-        context = runtime_context()
+        context = runtime_context() if context is None else context
         stage = "resolve_executable"
         executable = resolve_codex_binary(environment=context["environment"])
         stage = "protocol_version"

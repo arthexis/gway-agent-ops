@@ -356,3 +356,18 @@ Status and retirement remain possible after disablement. Do not enable before
 all writer entrypoints and members are migrated. No config or rollout here.
 
 Session journals also pin the Watchtower epoch; changes fail closed. The scheduler separately rotates up to four session records per pass to finish durable close intents or mark acknowledged sessions closed, without granting or renewing work. Closed session references are retained as tombstones.
+
+
+### P3.3b.3 — account-scoped coordinated recovery probe
+
+Separate quota_probe mailbox kind, account key domain-separated from the
+private account digest and independent of repository reservations. One
+active claim per account at Watchtower; terminal outcome is eligible,
+denied or unknown, no raw account ID or quota percentages on the wire.
+A terminal result is evidence only and cannot authorize a new Codex turn.
+The node must verify the local runtime account before and after the read,
+both fresh windows and explicit ordinary usage permission. A durable
+started probe without a cleanup receipt remains fenced; never infer
+termination from elapsed time, node loss or a restarted process.
+New claims require explicit quota_probe_coordination configuration.
+No activation, resume or deployment.
