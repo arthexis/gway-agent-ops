@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 
 from .observation import observe
+from .submission_states import DEFERRED
 
 TERMINAL = frozenset({"finished", "codex_failed", "interrupted", "released", "preacceptance_failed", "yielded"})
 
@@ -66,7 +67,7 @@ def unresolved(root: Path) -> list[tuple[str, str, str]]:
             if not isinstance(ref, str) or not isinstance(at, str):
                 raise ValueError("invalid request journal")
             state = observe(ref, at, state_dir=root)["state"]
-            if state not in TERMINAL:
+            if state not in TERMINAL and state not in DEFERRED:
                 identities[(ref, at)] = state
     journal = root / "accepted.jsonl"
     if journal.is_symlink():
@@ -78,6 +79,6 @@ def unresolved(root: Path) -> list[tuple[str, str, str]]:
             if not isinstance(ref, str) or not isinstance(at, str):
                 raise ValueError("invalid acceptance journal")
             state = observe(ref, at, state_dir=root)["state"]
-            if state not in TERMINAL:
+            if state not in TERMINAL and state not in DEFERRED:
                 identities[(ref, at)] = state
     return [(ref, at, state) for (ref, at), state in sorted(identities.items())]

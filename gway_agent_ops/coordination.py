@@ -17,6 +17,7 @@ import sqlite3
 import stat
 
 from .dispatch import DEFAULT_STATE, ISSUE, Busy, timestamp, _private_directory
+from .submission_states import DEFERRED
 
 CONFIG = Path("/etc/gway-agent-ops/coordination.json")
 CANARY_CONFIG = Path("/etc/gway-agent-ops/coordination-canary.json")
@@ -113,6 +114,8 @@ class Mailbox:
             # Legacy per-repo index is no longer an admission authority.
             # Keep all rows and exact invocation identity constraints.
             db.execute("DROP INDEX IF EXISTS active_repo")
+            db.execute("""CREATE TABLE IF NOT EXISTS intent_contention(
+                        identity TEXT PRIMARY KEY)""")
             yield db
             db.commit()
         except BaseException:
@@ -122,21 +125,32 @@ class Mailbox:
             db.close()
 
     def reserve(self,ref,at):
+        _, claim = self.submission(ref,at)
+        return claim
+
+    def submission(self,ref,at,*,create=True,exact_ref=False):
+        """Status and private claim, atomically bound to this mailbox identity."""
         at=timestamp(at)
         repo,identity=keys(ref,at)
         with self.tx() as db:
             row=db.execute("SELECT * FROM intents WHERE identity=?",(identity,)).fetchone()
             if row is not None:
                 require((row["repo"],row["node"])==(repo,self.node))
+                if exact_ref and row["ref"]!=ref:
+                    return "identity_owned", None
                 if row["state"]=="reserved":
-                    return _claim(row)
-                if row["state"] in ("released","replayed","terminal"):
-                    return None
-            else:
-                require(db.execute("SELECT count(*) FROM intents").fetchone()[0]<MAX_HISTORY)
-                db.execute("INSERT INTO intents VALUES (?,?,?,?,'pending',?,?)",
-                           (identity,repo,secrets.token_hex(16),self.node,ref,at))
-        return None
+                    return "reserved", _claim(row)
+                if row["state"]!="pending":
+                    return row["state"], None
+                busy=db.execute("SELECT 1 FROM intent_contention WHERE identity=?",
+                                (identity,)).fetchone()
+                return ("contended" if busy else "pending"), None
+            if not create:
+                return "absent", None
+            require(db.execute("SELECT count(*) FROM intents").fetchone()[0]<MAX_HISTORY)
+            db.execute("INSERT INTO intents VALUES (?,?,?,?,'pending',?,?)",
+                       (identity,repo,secrets.token_hex(16),self.node,ref,at))
+        return "pending", None
 
     def verify(self,ref,at,claim):
         repo,identity=keys(ref,at)
@@ -182,6 +196,9 @@ class Mailbox:
                     db.execute("UPDATE intents SET state='released' WHERE identity=?",(row["identity"],))
                 elif row["state"]=="pending" and state in ("reserved","replayed"):
                     db.execute("UPDATE intents SET state=? WHERE identity=?",(state,row["identity"]))
+                    db.execute("DELETE FROM intent_contention WHERE identity=?",(row["identity"],))
+                elif row["state"]=="pending" and state=="busy":
+                    db.execute("INSERT OR IGNORE INTO intent_contention VALUES (?)",(row["identity"],))
                 elif row["state"]=="reserved" and state=="replayed":
                     # Contradictory central result blocks, rather than guessing.
                     raise CoordinationError("coordination_unavailable")
@@ -214,6 +231,8 @@ def reserve_admission(ref,at,*,marker):
     if marker.exists():
         record=json.loads(marker.read_text())
         require(record.get("issue")==ref and record.get("at")==at)
+        require(record.get("state") not in DEFERRED
+                and record.get("state") not in ("released", "preacceptance_failed"))
         claim=record.get("coordination_claim")
         if box is None:
             require(claim is None)

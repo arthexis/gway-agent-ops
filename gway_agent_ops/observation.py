@@ -8,6 +8,7 @@ from pathlib import Path
 from .dispatch import DEFAULT_STATE, ISSUE, timestamp
 from .reporting import _key, _validate_report
 from .progress import read_progress
+from .submission_states import DEFERRED, REASONS
 
 
 def observe(ref: str, at: str, *, state_dir: Path | None = None) -> dict:
@@ -126,11 +127,20 @@ def _pending_request(root: Path, ref: str, at: str) -> dict:
     if request.get("issue") != ref or request.get("at") != at:
         raise ValueError("invalid request journal")
     state = request.get("state", "requested")
-    if state not in ("requested", "launch_unconfirmed", "provisioning", "preacceptance_failed"):
+    if state not in (*DEFERRED, "requested", "launch_unconfirmed", "provisioning",
+                     "preacceptance_failed", "released"):
         raise ValueError("invalid request state")
+    pending_cleanup = state == "cancelled_unsettled"
+    if pending_cleanup:
+        state = "released"
+    reason = request.get("submission_reason")
     return {"issue": ref, "at": at, "state": state,
+            **({"reason": reason} if reason in REASONS else {}),
+            **({"coordination_release_pending": True} if pending_cleanup else {}),
             **({"failure_code": request.get("failure_code"), "request_terminal": True}
-               if state == "preacceptance_failed" else {}), **_provenance(root, ref, at)}
+               if state == "preacceptance_failed" else {}),
+            **({"request_terminal": True} if state == "released" else {}),
+            **_provenance(root, ref, at)}
 
 
 def _provenance(root: Path, ref: str, at: str) -> dict:

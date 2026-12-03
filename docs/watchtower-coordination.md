@@ -7,11 +7,34 @@ pinned relay to fetch/apply bounded data. See GWay Remote #786.
 
 Before any local systemd launch or direct/audit acceptance, the same
 repository/issue/frozen UTC identity must have an exact acknowledged grant.
-A first call without a grant is safely busy; the one-shot scheduler's
-existing bounded busy retry preserves the original timestamp. Direct
-operators must retry using the same explicit --at identity, never create
-a replacement merely because a grant is pending. No autonomous execution
-is performed by the mailbox or Watchtower poller.
+For explicit MCP `submit`, the node first durably records the authenticated
+execute entry point, its local node execution account, the issue, original
+frozen timestamp, workspace, and provider trace when present. The existing
+`schedule-tick` then reconciles that exact request without another submit.
+The gateway does not currently delegate a distinct end-user principal to
+AgentOps; the node account and trace are provenance, not a reconstructed
+OAuth identity. Tokens and mailbox epochs are not returned by status/observe.
+
+`awaiting_grant` indicates no grant; reason `coordination_contention`
+indicates a Watchtower busy decision. `coordination_unavailable` reports
+a local inability to verify the mailbox. `awaiting_dispatch` means the
+grant is present but a local gate or quota may still defer launch. These
+states do not occupy a worker slot. Replays with the original issue and
+timestamp report the existing state and keep the original provenance.
+Existing mailbox-only rows do not grant permission to resume. Direct
+operators still use the legacy explicit same-identity retry.
+
+The native scheduler timer must already be enabled to make progress; this
+change does not enable it or automatic GitHub pickup. A tick attempts at
+most one launch from at most 32 queued/settling requests and rechecks
+existing trust, maintenance, local repository/capacity and live quota. An
+unstarted request's launch authorization expires after 24 hours. Cancelled
+or expired work cannot start, but a late exact grant is reconciled to a
+terminal receipt before Watchtower acknowledges release. This is not a
+lease timeout and never releases an ambiguous or started worker. Once the
+durable launch fence is written, an uncertain systemd result is not retried;
+observe the original invocation and use existing operator reconciliation if
+needed.
 
 After definitive terminal evidence, the worker records a terminal intent
 under the local gate; central release is later acknowledged through the
