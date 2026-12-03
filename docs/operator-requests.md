@@ -122,10 +122,8 @@ so this path does not release a managed execution slot like P3. Local
 stdio and owner identity are the trust boundary.
 
 The ordinary managed `codex exec` runner cannot intercept a native
-app-server RPC. Migrating that runner to an app-server client requires
-separate admission, thread lifecycle, approval-routing, and recovery
-validation (P4b); do not replace it silently. P4a therefore adds native
-interception for app-server clients, not for all existing AgentOps jobs.
+app-server RPC. P4b below supplies a separate opt-in managed app-server execution path.
+P4a itself adds native interception for local app-server clients.
 No real question, production credential, task, or model turn was used
 in validation.
 
@@ -133,3 +131,61 @@ Validation:
 `python3 -m pytest -q tests/test_codex_native_bridge.py tests/test_operator_request_continuation.py tests/test_background_continuation.py`.
 The real installed app-server initialization was also exercised through
 the proxy with a temporary HOME/CODEX_HOME and no inference.
+
+
+## P4b — opt-in managed execution
+
+Once P0–P4a are deployed, tested together and approved for the installation
+account, enable the owner-private `managed-app-server.enabled` flag in
+`~/.config/gway-agent-ops/` (0600, contents `enabled`) in addition to the
+two earlier operator-request flags. With any flag absent or invalid, the
+existing CLI runner is selected. The new runner is restricted to the same
+eligible manually managed implementation/continuation path used by P3;
+ordinary read-only and self-selected execution are unchanged. The
+installed Codex version must match 0.173.0 before admission. No flag is
+installed or enabled automatically.
+
+The existing admission journal, shared reservation, per-repository lock,
+adopted CODEX_HOME, workspace provisioning, model timeout, final report
+and explicit P3 yield/continuation path remain authoritative. The managed
+app-server client negotiates the experimental API over private stdio,
+starts a non-ephemeral thread (or resumes the exact durable thread ID),
+checks the returned idle state and absolute workspace, and starts one
+turn with the existing task prompt. It does not set a sandbox, approval
+policy, permissions, model or developer-instruction override.
+
+Only the supported blocking non-secret native question RPC for that
+exact thread and turn is bridged. The fresh trusted issue policy and
+activation flags are checked before turn start, before relaying a question
+and before replying. The client drains queued server lifecycle notifications
+after the latter check. Native question waits expose the private progress
+phase `waiting_for_operator`; execution capacity remains reserved while
+the live turn waits. There are no additional model calls merely to check
+the status of an answer. P3 is still the way to release the execution slot.
+
+There is no local interactive approval reviewer in this managed runner.
+Command, file, permission and other unsupported server requests therefore
+stop execution with uncertain status, rather than being approved or routed
+to the ordinary operator question API. Secret questions never leave the
+server connection. Request expiry, cancellation, loss of the connection,
+unexpected identity or changed policy also stop the runner. The existing
+accepted identity and uncertainty/recovery rules remain in force; never
+retry a possibly executed turn via the legacy CLI.
+
+Only the exact turn's terminal notification can produce a legacy-compatible
+JSONL result for the existing findings and continuation handlers. A failed
+or interrupted terminal turn produces a nonzero result; commentary and
+messages from other turns do not become final findings. The stdio reader,
+writer, frame sizes, total output, question count and turn duration are
+bounded; the runner attempts to reap its app-server child before reporting
+terminal evidence. Pending card cancellation is best effort and the
+server-side expiry remains authoritative.
+
+Validation uses synthetic protocol fixtures and the existing admission and
+continuation journals. A real isolated Codex 0.173.0 initialization and
+thread/start probe verifies the workspace and identity contract without
+sending turn/start. Native questions, real turn completion, production
+credentials, physical Android replies and cross-process thread resumption
+still require an integrated canary. P4b does not promise recoverability of
+a lost live native RPC, nor does it suspend a live native turn across
+process restart.
