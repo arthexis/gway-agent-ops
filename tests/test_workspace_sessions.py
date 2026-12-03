@@ -131,3 +131,14 @@ def test_sweep_completes_interrupted_close_and_fences_successor(enabled,monkeypa
     assert s.sweep(root)["closed"]==[SID]
     assert s.close(SID,root=root)["state"]=="closed"
     assert s.status(sid2,root=root)["state"]=="pending"
+
+
+def test_session_epoch_fences_reconnect(enabled):
+    _,root,box=enabled
+    open_(root)
+    box.config["epoch"]="f"*32
+    for action in (lambda:open_(root),lambda:s.status(SID,root=root),
+                   lambda:s.close(SID,root=root)):
+        with pytest.raises(ValueError,match="epoch"):
+            action()
+    assert d.present(root,REPO)

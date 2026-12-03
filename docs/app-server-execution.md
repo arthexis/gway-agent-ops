@@ -354,3 +354,5 @@ repositories list of exact normalized names; distributed activation and
 root-managed Watchtower flag are additionally required for open/renew/run.
 Status and retirement remain possible after disablement. Do not enable before
 all writer entrypoints and members are migrated. No config or rollout here.
+
+Session journals also pin the Watchtower epoch; changes fail closed. The scheduler separately rotates up to four session records per pass to finish durable close intents or mark acknowledged sessions closed, without granting or renewing work. Closed session references are retained as tombstones.

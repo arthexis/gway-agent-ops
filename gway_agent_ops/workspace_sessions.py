@@ -38,7 +38,7 @@ def _enabled(root, repository):
             or any(_repo(x)!=x for x in config["repositories"])
             or repository not in config["repositories"]):
         raise ValueError("workspace_session_not_enabled")
-    d._box(root,create=True)
+    return d._box(root,create=True)
 
 
 @contextmanager
@@ -57,6 +57,7 @@ def _read(path):
     row=background._read(path)
     if (type(row) is not dict or row.get("schema")!=1
             or row.get("id")!=path.stem or _repo(row.get("repository"))!=row["repository"]
+            or type(row.get("epoch")) is not str or not ID.fullmatch(row["epoch"])
             or type(row.get("token")) is not str or not TOKEN.fullmatch(row["token"])
             or type(row.get("ttl")) is not int or not 1<=row["ttl"]<=86400
             or row.get("phase") not in ("opening","attached","closing","closed")):
@@ -70,8 +71,9 @@ def _view(row,state):
 
 
 def _journal(root,row):
+    d._box(root,row)
     journal=d._load(root,row["repository"])
-    if journal is not None and not hmac.compare_digest(journal["digest"],d._digest(row["token"])):
+    if journal is not None and (journal["epoch"]!=row["epoch"] or not hmac.compare_digest(journal["digest"],d._digest(row["token"]))):
         if _retired(root,row):
             return None  # never touch a successor journal
         raise ValueError("workspace_session_identity_conflict")
@@ -79,7 +81,7 @@ def _journal(root,row):
 
 
 def _retired(root,row):
-    box=d._box(root)
+    box=d._box(root,row)
     state,_=box.external_submission(row["repository"],d._digest(row["token"]),create=False)
     return state in ("released","replayed")
 
@@ -90,7 +92,7 @@ def open_session(session_id,repository,*,ttl=1800,root=None):
     if type(ttl) is not int or not 1<=ttl<=86400:
         raise ValueError("workspace_session_ttl_invalid")
     with _gate(root,session_id) as path:
-        _enabled(root,repo)
+        box=_enabled(root,repo)
         if path.exists() or path.is_symlink():
             row=_read(path)
             if (row["repository"],row["ttl"])!=(repo,ttl):
@@ -101,7 +103,7 @@ def open_session(session_id,repository,*,ttl=1800,root=None):
             if sum(1 for _ in path.parent.glob("*.json"))>=MAX_SESSIONS:
                 raise ValueError("workspace_session_history_full")
             row={"schema":1,"id":session_id,"repository":repo,"ttl":ttl,
-                 "token":secrets.token_hex(32),"phase":"opening"}
+                 "token":secrets.token_hex(32),"phase":"opening","epoch":box.config["epoch"]}
             background._atomic(path,row)
         journal=_journal(root,row)
         if journal is None and (row["phase"]=="attached" or _retired(root,row)):
@@ -123,6 +125,8 @@ def status(session_id,*,root=None):
         if journal is None:
             state="closed" if row["phase"] in ("attached","closing") or _retired(root,row) else "opening"
             return _view(row,state)
+        if row["phase"]=="closing":
+            return _view(row,"release_pending")
         return _view(row,d.project(root,row["repository"])["state"])
 
 
@@ -150,7 +154,7 @@ def close(session_id,*,root=None):
             state=d.retire(root,row["repository"],token=row["token"])["state"]
             if state not in ("released","absent"):
                 return _view(row,state)
-        elif not _retired(root,row) and d._box(root).external_submission(
+        elif not _retired(root,row) and d._box(root,row).external_submission(
                 row["repository"],d._digest(row["token"]),create=False)[0]!="absent":
             raise ValueError("workspace_session_release_unconfirmed")
         background._atomic(path,{**row,"phase":"closed"})
