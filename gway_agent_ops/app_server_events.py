@@ -7,12 +7,22 @@ from dataclasses import dataclass
 import re
 
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
-ERROR_CODES = frozenset({
-    "usageLimitExceeded", "rateLimitExceeded", "sessionBudgetExceeded",
+# Exact known variants from Codex 0.173.0's generated CodexErrorInfo.
+# The schema also permits future strings/objects; never expose those verbatim.
+STRING_CODES = frozenset({
+    "contextWindowExceeded", "sessionBudgetExceeded", "usageLimitExceeded",
     "apiKeySpendLimitExceeded", "projectSpendLimitExceeded",
-    "organizationSpendLimitExceeded", "contextWindowExceeded",
-    "serverOverloaded", "unauthorized", "sandboxError", "other",
+    "organizationSpendLimitExceeded", "rateLimitExceeded", "flexUnavailable",
+    "serverOverloaded", "modelNotFound", "policyCapacityUnavailable",
+    "cyberPolicy", "bioPolicy", "misalignmentPolicyViolation", "tooManyDenials",
+    "internalServerError", "unauthorized", "badRequest", "threadRollbackFailed",
+    "sandboxError", "other", "inferenceHookDenied",
 })
+HTTP_CODES = frozenset({
+    "httpConnectionFailed", "responseStreamConnectionFailed",
+    "responseStreamDisconnected", "responseTooManyFailedAttempts",
+})
+ERROR_CODES = STRING_CODES | HTTP_CODES | {"activeTurnNotSteerable"}
 
 
 @dataclass(frozen=True)
@@ -38,7 +48,22 @@ def _error(value):
     if type(value) is not dict or type(value.get("message")) is not str:
         return None
     code = value.get("codexErrorInfo")
-    return code if type(code) is str and code in ERROR_CODES else None
+    if type(code) is str:
+        return code if code in STRING_CODES else None
+    if type(code) is not dict or len(code) != 1:
+        return None
+    name, detail = next(iter(code.items()))
+    if type(detail) is not dict:
+        return None
+    if name in HTTP_CODES:
+        status = detail.get("httpStatusCode")
+        # Discard upstream status and all other provider fields; 429 alone
+        # does not mean the included account quota was exhausted.
+        if status is None or (type(status) is int and 0 <= status <= 65535):
+            return name
+    if name == "activeTurnNotSteerable" and type(detail.get("turnKind")) is str:
+        return name
+    return None
 
 
 def lifecycle_event(message):

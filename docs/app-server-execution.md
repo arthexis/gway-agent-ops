@@ -79,3 +79,28 @@ Pinned pagination schema evidence on gway-001 (receipt
 2a8b93d7d4437cc25e16a1dde16d8db3c338d39e16c5eece2a56e943a21577d7;
 ThreadTurnsListResponse SHA-256
 9c06257271b91acdc0805efb6b57bea138d9854d7e26a26df6fbc44a6fb770de.
+
+
+## P3.1 — structured terminal outcome
+
+The exact known CodexErrorInfo variants are derived from the generated stable
+0.173.0 ErrorNotification and TurnCompletedNotification schemas (receipt
+4fadda91806e0adc07cf1e4a944a1232; unchanged pinned SHA-256 fingerprints).
+Object variants are projected to their allowlisted variant names, with HTTP
+status and provider detail discarded; a 429 is not proof of included quota
+exhaustion. Unknown/future variants remain unknown. No output-text matching.
+
+quota_outcome distinguishes included quota, rate limiting, session/context
+budget, spending controls, service capacity, policy, authentication,
+configuration, sandbox, transport, execution conflict and unknown errors.
+Only the exact failed terminal turn with usageLimitExceeded, reaped process,
+and no interrupt request is a candidate for later quota recovery. Earlier
+error notifications (even willRetry=false) never replace terminal evidence.
+Journal.classify derives this from the existing private durable journal;
+app-server-inspect reports recorded_outcome and, when available, the separate
+history_category. History alone is never a recovery authorization.
+
+P3.1 does not change admission, reporting, capacity or continuation behavior.
+P3.2 must persist the suspended record before releasing any slot, and P3.3/4
+must verify current policy, binding, authoritative ordinaryUsageAllowed,
+both fresh quota windows and coordination before resuming.

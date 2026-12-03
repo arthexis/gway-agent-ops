@@ -158,6 +158,8 @@ def inspect(ref, at, *, root=None, runtime=runtime_context, reader=_read_history
         row = journal.read()
         result["journal_phase"] = row["phase"]
         result["original_process_reaped"] = row["phase"] == "process_reaped"
+        from .quota_outcome import classify_record
+        result["recorded_outcome"] = classify_record(row)
         if row["phase"] == "prepared":
             result["state"] = "turn_not_requested"
             return result
@@ -182,6 +184,9 @@ def inspect(ref, at, *, root=None, runtime=runtime_context, reader=_read_history
             result["state"] = "journal_changed"
             return result
         result.update(evidence)
+        if evidence.get("state") == "terminal_evidence":
+            from .quota_outcome import terminal_category
+            result["history_category"] = terminal_category(evidence.get("terminal_status"), evidence.get("error_code"))
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, RecursionError, subprocess.SubprocessError):
         pass
     return result
