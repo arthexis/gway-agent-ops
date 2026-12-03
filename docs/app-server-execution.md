@@ -323,3 +323,34 @@ releases even when no local lease exists. It never publishes a granted lease
 without a caller retry. No TTL-only remote takeover or automatic restore.
 The bundle pin includes upstream gway-reserve d5959e3b33699bd0c94f947f73c6236300f4ab16.
 No deployment or configuration changes.
+
+
+### P3.3b.2 — persistent owner-local MCP workspace sessions
+
+The existing federated AgentOps provider exposes workspace_session_open,
+status, renew and close. Mutations require the existing gway:execute scope.
+Caller supplies a fresh stable 32-hex session ID (not a secret), repository,
+and TTL for open; retries use exactly the same parameters. A private owner
+journal retains the generated reservation secret, never returned in MCP or
+put in command arguments. The node's existing distributed lease adapter is
+the only authority; no extra coordinator or inference slot. Pending grants
+cannot execute. Use the same target node across calls. After grant, existing
+authorized node_exec can run:
+
+    agent workspace-session-run SESSION_ID -- git status
+
+This wrapper uses the bound managed checkout and passes the private token
+directly to the local writer guard. No new arbitrary-command MCP method.
+Close preserves the checkout via distributed retirement and may return
+release_pending; retry/status after the existing scheduler acknowledges.
+The distributed sweep recovers expired work independently of MCP connection.
+Session records are bounded to 4096; no reuse or automatic deletion. Session
+IDs are owner-local references, not per-principal ACLs; anyone with the
+existing trusted execute authority on that node can act on a session. Raw
+node_exec and direct GitHub mutations remain outside cooperative fencing.
+
+Separate private workspace-sessions-enabled.json requires schema=1 and
+repositories list of exact normalized names; distributed activation and
+root-managed Watchtower flag are additionally required for open/renew/run.
+Status and retirement remain possible after disablement. Do not enable before
+all writer entrypoints and members are migrated. No config or rollout here.

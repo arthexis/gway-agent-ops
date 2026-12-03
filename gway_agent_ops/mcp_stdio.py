@@ -107,6 +107,18 @@ TOOLS += (
      "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}},
          "required": ["task_id"], "additionalProperties": False}, "annotations": {"readOnlyHint": False}},
 )
+# Session identifiers are correlation IDs, not additional credentials.
+TOOLS += tuple({
+    "name": "workspace_session_"+op,
+    "description": "Persistent repository session "+op+"; requires gway:execute for changes.",
+    "inputSchema": {"type":"object","properties":{
+        "session_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
+        **({"repository":{"type":"string"}} if op=="open" else {}),
+        **({"ttl":{"type":"integer","minimum":1,"maximum":86400}} if op in ("open","renew") else {})},
+        "required":["session_id"]+(["repository"] if op=="open" else []),
+        "additionalProperties":False},
+    "annotations":{"readOnlyHint":op=="status"}
+} for op in ("open","status","renew","close"))
 SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 
 
@@ -120,6 +132,14 @@ def call_tool(name, args, *, trace_id=None):
         raise ValueError("invalid_arguments")
     if "ref" in args and (type(args["ref"]) is not str or not REF.fullmatch(args["ref"])):
         raise ValueError("invalid_issue_ref")
+    if name.startswith("workspace_session_"):
+        from . import workspace_sessions as sessions
+        op=name.removeprefix("workspace_session_")
+        if op=="open":
+            return sessions.open_session(args["session_id"],args["repository"],ttl=args.get("ttl",1800))
+        if op=="renew":
+            return sessions.renew(args["session_id"],ttl=args.get("ttl",1800))
+        return (sessions.status if op=="status" else sessions.close)(args["session_id"])
     if name.startswith("task_"):
         from . import background
         from pathlib import Path
