@@ -111,7 +111,7 @@ def _systemd_inactive(supervisor, *, runner):
 
 
 def recover_direct(ref: str, at: str, *, state_dir: Path | None = None,
-                   runner=subprocess.run) -> dict:
+                   runner=subprocess.run, park_workspace=False) -> dict:
     """Explicitly reconcile stopped direct Codex, not external admin work."""
     if type(ref) is not str or not ISSUE.fullmatch(ref) or type(at) is not str:
         raise ValueError("invalid_issue_identity")
@@ -125,6 +125,7 @@ def recover_direct(ref: str, at: str, *, state_dir: Path | None = None,
     if marker.exists() or marker.is_symlink():
         raise ValueError("systemd_submitted_request_use_release")
     gate = _trusted_descriptor(requests / "submission.lock")
+    repo_fd = None
     try:
         try:
             fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -136,6 +137,18 @@ def recover_direct(ref: str, at: str, *, state_dir: Path | None = None,
                 fcntl.flock(execution, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise ValueError("execution_active") from exc
+            from .capacity import repo_lock
+            repo_fd = _trusted_descriptor(repo_lock(root, ref))
+            try:
+                fcntl.flock(repo_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                os.close(repo_fd)
+                repo_fd = None
+                raise ValueError("execution_active") from exc
+            except BaseException:
+                os.close(repo_fd)
+                repo_fd = None
+                raise
             journal = root / "accepted.jsonl"
             if journal.is_symlink() or not journal.is_file():
                 raise ValueError("acceptance_journal_unavailable")
@@ -153,7 +166,7 @@ def recover_direct(ref: str, at: str, *, state_dir: Path | None = None,
             retry_shared_release = state == "interrupted" and claim is not None
             if state in TERMINAL and not retry_shared_release:
                 return {"issue": ref, "at": at, "state": "already_terminal"}
-            if state != "accepted" and not retry_shared_release:
+            if state not in ("accepted", "quota_suspended") and not retry_shared_release:
                 raise ValueError("direct_execution_state_unverified")
             supervisor = accepted[0].get("direct_supervisor")
             if type(supervisor) is not dict or set(supervisor) != {
@@ -167,6 +180,10 @@ def recover_direct(ref: str, at: str, *, state_dir: Path | None = None,
             if validated != supervisor or supervisor["unit"] != direct_unit(ref, at):
                 raise ValueError("invalid_direct_supervisor")
             _systemd_inactive(supervisor, runner=runner)
+            parked = None
+            if park_workspace and not retry_shared_release:
+                from .workspace_parking import park
+                parked = park(ref, at, root=root)
             # Explicit operator reconciliation of an inactive identity-bound
             # Codex unit, NOT a claim that separate administrative jobs ended.
             # Journal uncertainty before opening the next admission.
@@ -174,11 +191,15 @@ def recover_direct(ref: str, at: str, *, state_dir: Path | None = None,
             if not retry_shared_release:
                 enqueue(ref, at, state_dir=root, status="interrupted")
             result = {"issue": ref, "at": at, "state": "interrupted"}
+            if parked is not None:
+                result["workspace"] = parked
             if claim is not None:
                 from .coordination import release_if_configured
                 result["coordination_release_recorded"] = release_if_configured(ref, at, claim, root=root)
             return result
         finally:
+            if repo_fd is not None:
+                os.close(repo_fd)
             os.close(execution)
     finally:
         os.close(gate)

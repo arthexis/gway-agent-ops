@@ -25,6 +25,14 @@ def status(*, state_dir: Path | None = None) -> dict:
             deferred.append({key: outcome[key] for key in ("issue", "at", "state", "reason",
                              "coordination_release_pending") if key in outcome})
     pending = {"explicit_submissions": deferred} if deferred else {}
+    from .repository_leases import inventory
+    leases = inventory(root)
+    if leases:
+        pending["repository_leases"] = leases
+    from .workspace_access import active as active_writers
+    writers = active_writers(root)
+    if writers:
+        pending["external_writers"] = writers
     from .quota_suspension import public_status
     suspended = public_status(root)
     if suspended:
@@ -36,7 +44,8 @@ def status(*, state_dir: Path | None = None) -> dict:
     repo_busy = [row for row in active if locked(repo_lock(root, row[0]))]
     orphan_locks = False
     for path in root.glob("execution-repo-*.lock"):
-        if locked(path) and not any(repo_lock(root, row[0]) == path for row in active):
+        if (locked(path) and not any(repo_lock(root, row[0]) == path for row in active)
+                and not any(repo_lock(root, row["repository"]) == path for row in writers)):
             orphan_locks = True
     limit = capacity()
     count = len(active)

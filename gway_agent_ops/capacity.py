@@ -24,8 +24,23 @@ def capacity() -> int:
 
 
 def repo_lock(root: Path, issue: str) -> Path:
+    """Stable gway-reserve v0.1 compatibility contract; do not rename locks.
+
+    If the independently installed library is present, verify parity and use
+    its resource path. Old deployments need no new private-repo dependency.
+    """
     repo = issue.split("#", 1)[0].casefold()
-    return root / ("execution-repo-" + hashlib.sha256(repo.encode()).hexdigest()[:24] + ".lock")
+    legacy = root / ("execution-repo-" + hashlib.sha256(repo.encode()).hexdigest()[:24] + ".lock")
+    try:
+        from gway_reserve.core import repo_lock as shared_repo_lock
+    except ModuleNotFoundError as exc:
+        if exc.name != "gway_reserve":
+            raise
+        return legacy
+    shared = shared_repo_lock(root, repo)
+    if shared != legacy:
+        raise ValueError("reservation_lock_contract_mismatch")
+    return shared
 
 
 def locked(path: Path) -> bool:

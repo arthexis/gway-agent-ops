@@ -105,6 +105,8 @@ def provision(root: Path, repository: str) -> Path:
                 try:
                     _git(["clone", "--no-recurse-submodules", "--", f"https://github.com/{repository}.git", str(tmp)])
                     _validate(tmp, repository)
+                    from .workspace_parking import mark_created
+                    mark_created(tmp, repository)
                     # Lock protects AgentOps writers; never replace another path.
                     if _match(parent, name) is not None:
                         raise WorkspaceError("workspace_collision")

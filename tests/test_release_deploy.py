@@ -134,6 +134,17 @@ class CanonicalDeployTests(unittest.TestCase):
         self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
         self.assertFalse((self.root / "current").exists())
 
+    def test_invalid_reservation_bundle_leaves_old_release_active(self):
+        def run(argv, **kwargs):
+            if argv[-1] == "gway_agent_ops.reservation_bundle":
+                raise subprocess.CalledProcessError(1, argv)
+            return subprocess.CompletedProcess(argv, 0)
+        with patch.object(deployment.subprocess, "check_output", return_value=self.sha+"\n"):
+            with self.assertRaises(subprocess.CalledProcessError):
+                deployment.install(self.source, expected_sha=self.sha, home=self.home, run=run)
+        self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
+        self.assertFalse((self.root / "current").exists())
+
     def test_failed_installed_probe_restores_prior_link(self):
         with self.assertRaises(subprocess.CalledProcessError):
             self.install(failing="--version")

@@ -1,0 +1,120 @@
+"""Cooperative local writer access for terminal Codex and Remote commands.
+
+Reuse the exact per-repository dispatch lock, not a new inference slot.
+No new remote execution API, no arbitrary shell evaluation, no TTL takeover.
+A caller using raw shell/Git without this wrapper is not fenced by it.
+"""
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import subprocess
+
+from . import background, capacity, workspace
+from .dispatch import DEFAULT_STATE, _private_directory, timestamp
+from .github_issues import REPOSITORY
+
+ACTORS = ("terminal", "remote")
+
+
+def _repo(repository):
+    if (type(repository) is not str or not REPOSITORY.fullmatch(repository)
+            or any(part in (".", "..") for part in repository.split("/"))):
+        raise ValueError("workspace_repository_invalid")
+    return repository.casefold()
+
+
+def _same_repo(ref, repository):
+    return ref.split("#", 1)[0].casefold() == repository
+
+
+def _available(root, repository):
+    from .continuation import pending_repo
+    from .quota_suspension import pending_repo as quota_pending
+    if capacity.locked(root / "execution.lock"):
+        raise ValueError("workspace_legacy_execution_active")
+    if any(_same_repo(ref, repository) for ref, _, _ in capacity.unresolved(root)):
+        raise ValueError("workspace_dispatch_reserved")
+    probe = repository + "#1"
+    if pending_repo(probe, timestamp(), root) or quota_pending(probe, root):
+        raise ValueError("workspace_suspended")
+
+
+@contextmanager
+def writer(repository, *, actor, root=None, token=None):
+    repository = _repo(repository)
+    if actor not in ACTORS:
+        raise ValueError("workspace_actor_invalid")
+    root = Path(root or DEFAULT_STATE)
+    _private_directory(root)
+    requests = root / "requests"
+    _private_directory(requests)
+    lock = capacity.repo_lock(root, repository)
+    records = root / "workspace-writers"
+    _private_directory(records)
+    record = records / (lock.stem + ".json")
+    # Same ordering as admission/parking. No waiting on a busy repository.
+    with background._lock(requests / "submission.lock", nonblocking=True):
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            import fcntl
+            background._private_file(lock)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _available(root, repository)
+            from .repository_leases import authorize_writer
+            authorize_writer(root, repository, token)
+            background._atomic(record, {"schema": 1, "repository": repository,
+                "actor": actor, "started_at": timestamp(), "pid": os.getpid()})
+        except BaseException:
+            os.close(fd)
+            raise
+    try:
+        yield fd
+    finally:
+        try:
+            record.unlink(missing_ok=True)
+            background._sync_dir(records)
+        finally:
+            os.close(fd)
+
+
+def run(repository, command, *, actor, cwd=None, root=None, runner=subprocess.run, token=None):
+    repository = _repo(repository)
+    if not command or any(type(arg) is not str or not arg or "\x00" in arg for arg in command):
+        raise ValueError("workspace_command_invalid")
+    path = Path(cwd or Path.cwd()).resolve(strict=True)
+    # Explicit local checkout, never infer a repository from user text.
+    workspace._validate(path, repository)
+    with writer(repository, actor=actor, root=root, token=token) as fd:
+        workspace._validate(path, repository)
+        # Keep the descriptor in the immediate child as well as the wrapper.
+        # An abrupt wrapper exit must not instantly unlock a live child.
+        kwargs = {"cwd": path, "pass_fds": (fd,), "check": False}
+        if token is not None or "GWAY_RESERVATION" in os.environ:
+            kwargs["env"] = {k: v for k,v in os.environ.items() if k != "GWAY_RESERVATION"}
+        result = runner(command, **kwargs)
+        return result.returncode if result.returncode >= 0 else 128 - result.returncode
+
+
+def active(root=None):
+    """Sanitized best-effort projection; kernel lock remains authority."""
+    root = Path(root or DEFAULT_STATE)
+    folder = root / "workspace-writers"
+    if not folder.exists() and not folder.is_symlink():
+        return []
+    _private_directory(folder)
+    output = []
+    accepted_repos = {ref.split("#", 1)[0].casefold() for ref, _, _ in capacity.unresolved(root)}
+    for path in sorted(folder.glob("*.json")):
+        try:
+            record = background._read(path)
+        except FileNotFoundError:
+            continue
+        repo = _repo(record["repository"])
+        lock = capacity.repo_lock(root, repo)
+        if (record.get("schema") != 1 or record.get("actor") not in ACTORS
+                or path.name != lock.stem + ".json"):
+            raise ValueError("workspace_writer_record_invalid")
+        if repo not in accepted_repos and capacity.locked(lock):
+            output.append({"repository": repo, "actor": record["actor"],
+                           "started_at": record["started_at"], "state": "locked"})
+    return output

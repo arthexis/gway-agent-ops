@@ -137,3 +137,101 @@ passes inspect at most one stale local candidate, in addition to the bounded
 orphan grant sweep. A unit appearing between observations is never stopped.
 The existing pending/accepted grace periods remain 5/65 minutes; an accepted
 execution must have a bound request marker and no active supervisor evidence.
+
+
+## P3.3a — managed checkout preservation
+
+Newly provisioned checkouts receive creation provenance bound to repository,
+device and inode. Accepted execution binds this identity and refuses a changed
+checkout before execution. Existing unmarked checkouts are not moved.
+Stale submitted accepted executions with verified absence and a bound clone
+are parked before release. Explicit same-owner release --park also supports
+quota-suspended submitted work. Background task registry and workspace locks
+are held during parking; nonterminal overlapping tasks and visible same-UID
+cwd/open-fd users block it. Independent external writers cannot be proven
+absent by these checks alone. The entire clone is atomically renamed without
+replacement to a hidden sibling .parked-<dispatch key>, after a durable intent.
+A crash after rename is reconciled by inode, never by overwriting a successor.
+Normal provision creates the next clean clone. No stash/reset/clean, deletion
+or automatic restoration. Legacy enrollment, direct-worker parking and
+long-suspension expiry policy remain follow-up work.
+
+
+### Cooperative external writers and legacy enrollment
+
+Three writer types share the local repository lock: AgentOps dispatches,
+interactive Codex sessions and direct GWay Remote commands. The latter two
+use an owner-local wrapper, which does not consume an inference slot:
+
+    agent workspace-run --actor terminal OWNER/REPO -- codex
+    agent workspace-run --actor remote --cwd /absolute/checkout OWNER/REPO -- git status
+
+Run the first command from a verified standalone checkout root; it holds the
+lock for the child session. For remote multi-step work, use one bounded
+command/session or a separate checkout; per-call locks do not reserve time
+between calls. GWay Remote must still authorize the existing execution
+surface; this is not a new MCP tool or a cross-node claim. Raw terminal
+commands that bypass the wrapper are not fenced; parking still checks
+visible same-UID processes. No automatic expiry while a kernel lock is held.
+
+Explicit enrollment of an existing, idle checkout under the protected
+workspace root uses agent workspace-enroll OWNER/REPO --json. It verifies
+origin, absence of local reservations, background tasks and visible writers
+and records provenance only for future dispatches, never an old identity.
+Direct systemd recovery also acquires the repository lock and supports
+recover-direct --park for an exact attested stopped worker. No automatic
+enrollment, restoration, or forced takeovers.
+
+
+### Independent reservation infrastructure
+
+The generic reservation library lives in arthexis/gway-reserve (PR #1).
+It uses the exact existing repository flock path. AgentOps optionally
+uses the installed library's path helper and fails closed if its result
+differs from the compatibility path. No mandatory private Git dependency
+or runtime installation is introduced in this increment.
+
+During migration, gway-reserve run repo:OWNER/REPO -- COMMAND delegates
+to the existing AgentOps workspace-run adapter, preserving durable
+accepted/suspended admission checks. Generic device/audio/service leases
+are independent of AgentOps. Persistent repository leases remain disabled
+until every admission path respects the shared lease state. Do not
+introduce a second authority or bypass the adapter. Next: pinned release
+installation and migration of repository leases, remote multi-call
+sessions and eventual Watchtower federation.
+
+
+### Staged persistent local repository leases
+
+gway-reserve's trusted adapter writes to dispatch/repository-leases under
+the existing repo flock, with acquisition also holding submission.lock and
+checking accepted/suspended dispatches. Both direct admission and nonblocking
+submission refuse any existing lease file, regardless of TTL or optional
+library availability. A token-bound writer uses the same flock; the token
+is removed from its command environment. Lease inventory is separate from
+inference capacity. Repository lease creation/renewal is disabled until a
+private migration marker attests all local admission consumers are migrated.
+Nodes with Watchtower coordination refuse creation/renewal until federation
+is implemented. This increment does not create the marker or install the
+library into AgentOps. Explicit owner release remains possible; expired
+repository leases remain reconciliation-required until safe workspace
+preservation is implemented, rather than blindly freeing a dirty checkout.
+
+### Immutable bundled reservation adapter
+
+The AgentOps wheel includes an exact reviewed snapshot of the independent
+arthexis/gway-reserve Python package (revision 1c3bcaf3ba6db6184f292766ad869e8527b06946).
+PIN.json records the upstream Git blob identities; the canonical immutable
+installer verifies the installed snapshot with isolated Python and probes the
+bundled CLI before switching the AgentOps link. No private-repository fetch or
+credential is required at deployment. Update the snapshot and pin together
+from an approved upstream revision; do not independently edit the copy.
+The independent Ansible installer remains usable for other systems.
+
+Repository status, list --repositories and remote run now route to the same
+adapter; the bundled CLI chooses its own release's agent executable. Status
+is a local projection, not a Watchtower grant. Generic inventory is separate.
+Persistent local leases remain gated; no migration marker is provisioned.
+Do not roll back to an admission-unaware release while any repository lease
+exists or lease creation is enabled. Coordinated multi-call leases require
+Watchtower protocol support and are not activated by this change.

@@ -61,11 +61,26 @@ def build_parser():
     release_parser.add_argument("ref")
     release_parser.add_argument("--at", required=True)
     release_parser.add_argument("--json", action="store_true")
+    release_parser.add_argument("--park", action="store_true", help="Preserve an AgentOps-created checkout before release")
     recover_parser = sub.add_parser("recover-direct",
                                    help="Reconcile a crashed CLI worker only with verified systemd evidence")
     recover_parser.add_argument("ref")
     recover_parser.add_argument("--at", required=True)
     recover_parser.add_argument("--json", action="store_true")
+    recover_parser.add_argument("--park", action="store_true", help="Preserve an identity-bound checkout before direct recovery")
+    writer = sub.add_parser("workspace-run", help="Run local command holding the AgentOps repository writer lock")
+    writer.add_argument("--actor", choices=("terminal", "remote"), default="terminal")
+    writer.add_argument("--cwd")
+    writer.add_argument("repository")
+    writer.add_argument("argv", nargs=argparse.REMAINDER)
+    lease = sub.add_parser("workspace-lease", help="Local repository lease adapter (activation gated)")
+    lease.add_argument("action", choices=("acquire", "renew", "release", "reconcile", "status", "list"))
+    lease.add_argument("repository", nargs="?")
+    lease.add_argument("--owner")
+    lease.add_argument("--ttl", type=int, default=1800)
+    enroll = sub.add_parser("workspace-enroll", help="Explicitly enroll an idle existing managed checkout")
+    enroll.add_argument("repository")
+    enroll.add_argument("--json", action="store_true")
     sub.add_parser("coordination-exchange", help=argparse.SUPPRESS)
     canary = sub.add_parser("coordination-canary", help="Inspect or prepare only the isolated synthetic coordination fixture")
     canary.add_argument("action", choices=("prepare","retire","replay","status"))
@@ -615,7 +630,7 @@ def main(argv=None):
     if args.command == "release":
         from .nonblocking import release
         try:
-            data = release(args.ref, args.at)
+            data = release(args.ref, args.at, **({"park_workspace": True} if args.park else {}))
             result, code = envelope("release", "ok", data=data), 0
         except (ValueError, OSError):
             result, code = envelope("release", "error", error={
@@ -652,10 +667,36 @@ def main(argv=None):
         print(json_line(result) if args.json else
               (data["state"] if code == 0 else "Coordination reconciliation unavailable"))
         return code
+    if args.command == "workspace-lease":
+        from .repository_leases import manage
+        try:
+            data = manage(args.action, args.repository, owner=args.owner, ttl=args.ttl, token=os.environ.get("GWAY_RESERVATION"))
+            print(json_line(data))
+            return 0
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+            print(json_line({"error": "repository_lease_unavailable"}), file=sys.stderr)
+            return 1
+    if args.command == "workspace-run":
+        from .workspace_access import run as run_workspace
+        try:
+            command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+            return run_workspace(args.repository, command, actor=args.actor, cwd=args.cwd, **({"token": os.environ["GWAY_RESERVATION"]} if "GWAY_RESERVATION" in os.environ else {}))
+        except (OSError, ValueError, RuntimeError):
+            print("agent: workspace writer unavailable", file=sys.stderr)
+            return 1
+    if args.command == "workspace-enroll":
+        from .workspace_parking import enroll as enroll_workspace
+        try:
+            data = enroll_workspace(args.repository)
+            result, code = envelope(args.command, "ok", data=data), 0
+        except (OSError, ValueError, RuntimeError):
+            result, code = envelope(args.command, "error", error={"code": "workspace_enrollment_unavailable"}), 1
+        print(json_line(result) if args.json else ("Enrolled" if code == 0 else "Enrollment unavailable"))
+        return code
     if args.command == "recover-direct":
         from .direct_recovery import recover_direct
         try:
-            data = recover_direct(args.ref, args.at)
+            data = recover_direct(args.ref, args.at, **({"park_workspace": True} if args.park else {}))
             result, code = envelope("recover-direct", "ok", data=data), 0
         except (ValueError, OSError, RuntimeError):
             result, code = envelope("recover-direct", "error", error={
