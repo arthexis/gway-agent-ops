@@ -137,3 +137,21 @@ passes inspect at most one stale local candidate, in addition to the bounded
 orphan grant sweep. A unit appearing between observations is never stopped.
 The existing pending/accepted grace periods remain 5/65 minutes; an accepted
 execution must have a bound request marker and no active supervisor evidence.
+
+
+## P3.3a — managed checkout preservation
+
+Newly provisioned checkouts receive creation provenance bound to repository,
+device and inode. Accepted execution binds this identity and refuses a changed
+checkout before execution. Existing unmarked checkouts are not moved.
+Stale submitted accepted executions with verified absence and a bound clone
+are parked before release. Explicit same-owner release --park also supports
+quota-suspended submitted work. Background task registry and workspace locks
+are held during parking; nonterminal overlapping tasks and visible same-UID
+cwd/open-fd users block it. Independent external writers cannot be proven
+absent by these checks alone. The entire clone is atomically renamed without
+replacement to a hidden sibling .parked-<dispatch key>, after a durable intent.
+A crash after rename is reconciled by inode, never by overwriting a successor.
+Normal provision creates the next clean clone. No stash/reset/clean, deletion
+or automatic restoration. Legacy enrollment, direct-worker parking and
+long-suspension expiry policy remain follow-up work.

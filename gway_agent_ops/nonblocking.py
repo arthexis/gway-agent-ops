@@ -432,7 +432,8 @@ def tick_explicit(*, state_dir=None, runner=subprocess.run, budget_reader=None, 
 
 
 def release(ref: str, at: str, *, state_dir: Path | None = None,
-            runner=subprocess.run, pending_only: bool = False, automatic_absent: bool = False) -> dict:
+            runner=subprocess.run, pending_only: bool = False, automatic_absent: bool = False,
+            park_workspace: bool = False) -> dict:
     """Administratively retire a request after stopping its systemd unit.
 
     No automatic retry. A new submission requires a different timestamp.
@@ -463,6 +464,8 @@ def release(ref: str, at: str, *, state_dir: Path | None = None,
         if record.get("issue") != ref or record.get("at") != at:
             raise ValueError("invalid request journal")
         observed = observe(ref, at, state_dir=root)["state"]
+        if park_workspace and observed not in ("accepted", "quota_suspended"):
+            raise ValueError("workspace_park_requires_accepted_dispatch")
         if observed in DEFERRED and _is_explicit(record):
             record = _set_state(marker, record, "cancelled_unsettled", "explicit_cancelled")
             final, _ = _refresh_grant(root, marker, record)
@@ -564,6 +567,11 @@ def release(ref: str, at: str, *, state_dir: Path | None = None,
                             raise ValueError("unit_inactive_unconfirmed")
                 elif state not in ("inactive", "failed"):
                     raise ValueError("unit_inactive_unconfirmed")
+            parked = None
+            if was_accepted and (automatic_absent or park_workspace):
+                from .workspace_parking import binding, park
+                if park_workspace or binding(ref, at, root) is not None:
+                    parked = park(ref, at, root=root)
             # The accepted Codex result is uncertain. fsync an interruption
             # report before writing the release marker. A failure here keeps
             # the old accepted slot blocked. This does not attest host work.
@@ -601,6 +609,8 @@ def release(ref: str, at: str, *, state_dir: Path | None = None,
             result = {"issue": ref, "at": at, "state": "released"}
             if claim is not None:
                 result["coordination_release_recorded"] = settled
+            if parked is not None:
+                result["workspace"] = parked
             return result
         finally:
             os.close(execution_fd)

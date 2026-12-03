@@ -61,6 +61,7 @@ def build_parser():
     release_parser.add_argument("ref")
     release_parser.add_argument("--at", required=True)
     release_parser.add_argument("--json", action="store_true")
+    release_parser.add_argument("--park", action="store_true", help="Preserve an AgentOps-created checkout before release")
     recover_parser = sub.add_parser("recover-direct",
                                    help="Reconcile a crashed CLI worker only with verified systemd evidence")
     recover_parser.add_argument("ref")
@@ -615,7 +616,7 @@ def main(argv=None):
     if args.command == "release":
         from .nonblocking import release
         try:
-            data = release(args.ref, args.at)
+            data = release(args.ref, args.at, **({"park_workspace": True} if args.park else {}))
             result, code = envelope("release", "ok", data=data), 0
         except (ValueError, OSError):
             result, code = envelope("release", "error", error={

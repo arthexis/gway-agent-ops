@@ -95,6 +95,11 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
         resolved = provision(workspace_root, issue["repository"])
     except WorkspaceError as exc:
         raise ExecutionError(str(exc)) from None
+    from .workspace_parking import snapshot, bind
+    try:
+        initial_workspace = snapshot(resolved, issue["repository"])
+    except (OSError, ValueError):
+        raise ExecutionError("workspace_identity_unavailable") from None
     context = runtime()
     if not context["authentication_available"]:
         raise ExecutionError("agent_auth_unavailable")
@@ -164,6 +169,10 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
             return False
 
     with admission(key, at, state_dir=state_dir, comment_baseline=issue['comments']) as accepted:
+        try:
+            bind(key, accepted["at"], checkout=resolved, initial=initial_workspace, root=state_dir)
+        except (OSError, ValueError):
+            raise ExecutionError("workspace_binding_unconfirmed") from None
         # The lock is held while reconciling old crashes. Current dispatch
         # must never be interpreted as interrupted while still running.
         recover(state_dir=state_dir, active=(key, accepted["at"]))
