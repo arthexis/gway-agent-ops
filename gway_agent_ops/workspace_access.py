@@ -98,14 +98,18 @@ def active(root=None):
         return []
     _private_directory(folder)
     output = []
+    accepted_repos = {ref.split("#", 1)[0].casefold() for ref, _, _ in capacity.unresolved(root)}
     for path in sorted(folder.glob("*.json")):
-        record = background._read(path)
+        try:
+            record = background._read(path)
+        except FileNotFoundError:
+            continue
         repo = _repo(record["repository"])
         lock = capacity.repo_lock(root, repo)
         if (record.get("schema") != 1 or record.get("actor") not in ACTORS
                 or path.name != lock.stem + ".json"):
             raise ValueError("workspace_writer_record_invalid")
-        if capacity.locked(lock):
+        if repo not in accepted_repos and capacity.locked(lock):
             output.append({"repository": repo, "actor": record["actor"],
                            "started_at": record["started_at"], "state": "locked"})
     return output

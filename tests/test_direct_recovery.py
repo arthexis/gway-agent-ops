@@ -25,6 +25,9 @@ class DirectRecoveryTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "dispatch"
+        coordination = patch("gway_agent_ops.coordination.configured", return_value=None)
+        coordination.start()
+        self.addCleanup(coordination.stop)
         self.at = timestamp(AT)
         self.unit = direct_unit(REF, self.at)
         self.cgroup = "/user.slice/user-1000.slice/user@1000.service/app.slice/" + self.unit
@@ -131,6 +134,26 @@ class DirectRecoveryTests(unittest.TestCase):
                 recover_direct(REF, AT, state_dir=self.root, runner=Mock())
         finally:
             os.close(fd)
+
+    def test_repo_writer_lock_prevents_direct_recovery(self):
+        self.accepted()
+        from gway_agent_ops.capacity import repo_lock
+        fd = os.open(repo_lock(self.root, REF), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            runner = Mock()
+            with self.assertRaisesRegex(ValueError, "execution_active"):
+                recover_direct(REF, AT, state_dir=self.root, runner=runner)
+            runner.assert_not_called()
+        finally:
+            os.close(fd)
+
+    def test_park_failure_keeps_acceptance(self):
+        self.accepted()
+        with patch("gway_agent_ops.workspace_parking.park", side_effect=ValueError("writer")):
+            with self.assertRaisesRegex(ValueError, "writer"):
+                recover_direct(REF, AT, state_dir=self.root, runner=self.evidence(), park_workspace=True)
+        self.assertEqual(observe(REF, AT, state_dir=self.root)["state"], "accepted")
 
     def test_no_proof_no_write(self):
         for change in (
