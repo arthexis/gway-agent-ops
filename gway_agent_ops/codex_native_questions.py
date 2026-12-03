@@ -8,9 +8,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
-import threading
 import time
-import uuid
 
 from . import background, operator_requests
 
@@ -169,7 +167,7 @@ def _receipt(record, batch, question):
     return record
 
 
-def run_batch(batch, stop, *, call=None, clock=time.monotonic, interval=POLL_SECONDS, journal=True):
+def run_batch(batch, stop, *, call=None, clock=time.monotonic, interval=POLL_SECONDS, journal=True, is_enabled=enabled):
     """Submit immutable individual cards; only answer the live RPC when all
     cards are answered. Never use a partial answer or retry an uncertain POST
     with a different identity. Stop/cancel is best effort; server expiry wins.
@@ -195,8 +193,8 @@ def run_batch(batch, stop, *, call=None, clock=time.monotonic, interval=POLL_SEC
                     if not path.exists():
                         background._atomic(path, row)
         for question in batch.questions:
-            if stop.is_set() or clock() >= deadline:
-                return None
+            if stop.is_set() or clock() >= deadline or not is_enabled():
+                return None if stop.is_set() else error(batch)
             # Track uncertain submissions too, so a lost create response can
             # still be cancelled by exact ID during cleanup.
             pending[question.request_id] = question
@@ -209,10 +207,10 @@ def run_batch(batch, stop, *, call=None, clock=time.monotonic, interval=POLL_SEC
         while pending:
             if stop.is_set():
                 return None
-            if clock() >= deadline or stop.wait(min(interval, max(0, deadline - clock()))):
+            if not is_enabled() or clock() >= deadline or stop.wait(min(interval, max(0, deadline - clock()))):
                 return None if stop.is_set() else error(batch)
             for rid, question in list(pending.items()):
-                if stop.is_set() or clock() >= deadline:
+                if stop.is_set() or clock() >= deadline or not is_enabled():
                     return None if stop.is_set() else error(batch)
                 receipt = _receipt(call("get", rid), batch, question)
                 if receipt["state"] == "answered":
@@ -220,7 +218,7 @@ def run_batch(batch, stop, *, call=None, clock=time.monotonic, interval=POLL_SEC
                     pending.pop(rid)
                 elif receipt["state"] != "pending":
                     return error(batch)
-        if stop.is_set() or clock() >= deadline:
+        if stop.is_set() or clock() >= deadline or not is_enabled():
             return None if stop.is_set() else error(batch)
         return {"id": batch.rpc_id, "result": {"answers": answers}}
     except (OSError, ValueError, TypeError, RuntimeError, KeyError, __import__("subprocess").SubprocessError):
