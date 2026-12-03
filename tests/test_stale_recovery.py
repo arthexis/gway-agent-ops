@@ -26,6 +26,9 @@ class StaleRecoveryTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        coordination = patch("gway_agent_ops.coordination.configured", return_value=None)
+        coordination.start()
+        self.addCleanup(coordination.stop)
         self.bus = patch("gway_agent_ops.stale_recovery.systemd_user_environment",
                          return_value={"XDG_RUNTIME_DIR": "/run/user/1000"})
         self.bus.start()

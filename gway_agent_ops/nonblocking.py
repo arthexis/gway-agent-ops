@@ -171,7 +171,7 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
     if not marker.exists():
         from .stale_recovery import reconcile_pending, reconcile_orphan_grants
         reconcile_pending(state_dir=root, runner=runner)
-        reconcile_orphan_grants(state_dir=root)
+        reconcile_orphan_grants(state_dir=root, exclude=(ref, at))
     descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)

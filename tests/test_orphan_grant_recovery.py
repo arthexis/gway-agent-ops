@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import json
 
 from gway_agent_ops import coordination as c
@@ -24,7 +24,9 @@ def mailbox(tmp_path, monkeypatch, ref=REF, at=AT):
 
 def test_old_mailbox_only_grant_reconciles_once(tmp_path, monkeypatch):
     box = mailbox(tmp_path, monkeypatch)
-    assert reconcile_orphan_grants(state_dir=tmp_path, now=NOW)["recovered"] == [REF]
+    assert reconcile_orphan_grants(state_dir=tmp_path, now=NOW)["recovered"] == []
+    assert box.submission(REF, AT, create=False)[0] == "reserved"
+    assert reconcile_orphan_grants(state_dir=tmp_path, now=NOW+timedelta(minutes=16))["recovered"] == [REF]
     assert box.submission(REF, AT, create=False)[0] == "terminal"
     assert reconcile_orphan_grants(state_dir=tmp_path, now=NOW)["recovered"] == []
 
@@ -42,3 +44,13 @@ def test_recent_or_local_request_is_not_orphan(tmp_path, monkeypatch):
     _atomic(requests / (_key(REF, AT)+".json"), {"issue": REF, "at": AT, "state": "requested"})
     assert reconcile_orphan_grants(state_dir=tmp_path, now=NOW)["recovered"] == []
     assert box.submission(REF, AT, create=False)[0] == "reserved"
+
+
+def test_active_retry_resets_observation_grace(tmp_path, monkeypatch):
+    box = mailbox(tmp_path, monkeypatch)
+    reconcile_orphan_grants(state_dir=tmp_path, now=NOW)
+    assert reconcile_orphan_grants(state_dir=tmp_path,
+        now=NOW+timedelta(minutes=16), exclude=(REF, AT))["recovered"] == []
+    assert box.submission(REF, AT, create=False)[0] == "reserved"
+    assert reconcile_orphan_grants(state_dir=tmp_path,
+        now=NOW+timedelta(minutes=17))["recovered"] == []

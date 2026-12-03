@@ -118,7 +118,8 @@ No auto-resume or account-wide coordination in this increment.
 
 A mailbox-only Watchtower grant with no local request or acceptance and
 older than 24 hours can be retired by reconcile_orphan_grants at scheduler
-ticks or fresh submission. Exact identity, no local request, no frozen
+ticks or fresh submission only after at least 15 minutes of local durable
+orphan observation. A retry of the exact frozen identity resets that grace. Exact identity, no local request, no frozen
 continuation, and repository/submission locks are rechecked; no live unit
 is stopped. At most eight candidate outcomes per pass. A recorded release
 still requires Watchtower acknowledgment. Legitimate quota suspensions are

@@ -118,14 +118,15 @@ def reconcile_pending(*, state_dir: Path | None = None,
 
 
 
-# A mailbox-only grant can be legitimate while a caller waits for a grant.
-# The existing explicit submission expiry is 24h; older frozen identities
-# without any durable local request/acceptance can be retired, not relaunched.
+# Require both an old frozen identity and repeated orphan observations.
+# The first observation is local and durable, because a grant may have
+# arrived much later than the original request timestamp.
 ORPHAN_GRACE = timedelta(hours=24)
+ORPHAN_OBSERVATION_GRACE = timedelta(minutes=15)
 MAX_ORPHAN_BATCH = 8
 
 
-def reconcile_orphan_grants(*, state_dir=None, now=None):
+def reconcile_orphan_grants(*, state_dir=None, now=None, exclude=None):
     from .coordination import configured, reconcile_terminal
     from .observation import observe
     from .capacity import locked, repo_lock
@@ -137,7 +138,6 @@ def reconcile_orphan_grants(*, state_dir=None, now=None):
     if current.tzinfo is None or current.utcoffset() is None:
         raise ValueError("timezone_required")
     result = {"recovered": [], "unresolved": []}
-    # Do not create a new mailbox for recovery.
     from .coordination import DB
     if not (root / DB).is_file() or (root / DB).is_symlink():
         return result
@@ -145,22 +145,42 @@ def reconcile_orphan_grants(*, state_dir=None, now=None):
     if box is None:
         return result
     cutoff = timestamp((current - ORPHAN_GRACE).isoformat())
-    # Inspect a read-only snapshot of candidate identities. Reconciliation
-    # rechecks exact identity under the normal submission/repository locks.
+    observed = timestamp(current.isoformat())
+    mature = timestamp((current - ORPHAN_OBSERVATION_GRACE).isoformat())
+    # Persist first observation of an old reserved identity. Never infer
+    # grant age from the frozen request timestamp alone.
     with box.tx() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS orphan_observations (
+            identity TEXT PRIMARY KEY, first_seen TEXT NOT NULL,
+            last_checked TEXT NOT NULL)""")
+        db.execute("""DELETE FROM orphan_observations WHERE identity NOT IN
+                      (SELECT identity FROM intents WHERE state='reserved')""")
         candidates = [dict(row) for row in db.execute(
-            "SELECT ref, at FROM intents WHERE state='reserved' AND at<=? ORDER BY at, identity",
-            (cutoff,))]
+            """SELECT i.identity,i.ref,i.at,o.first_seen
+               FROM intents i LEFT JOIN orphan_observations o USING(identity)
+               WHERE i.state='reserved' AND i.at<=?
+               ORDER BY COALESCE(o.last_checked,''),i.at,i.identity LIMIT ?""",
+            (cutoff, MAX_ORPHAN_BATCH))]
+        for item in candidates:
+            db.execute("""INSERT INTO orphan_observations VALUES (?,?,?)
+                ON CONFLICT(identity) DO UPDATE SET last_checked=excluded.last_checked""",
+                (item["identity"], observed, observed))
     for item in candidates:
-        if len(result["recovered"]) + len(result["unresolved"]) >= MAX_ORPHAN_BATCH:
-            break
         ref, at = item["ref"], item["at"]
         try:
-            if (observe(ref, at, state_dir=root)["state"] != "unknown"
+            # A caller actively retrying the same frozen identity gets its
+            # grant, even if an earlier observer considered it abandoned.
+            if (ref, at) == exclude or (observe(ref, at, state_dir=root)["state"] != "unknown"
                     or incoming(ref, at, root) is not None):
+                with box.tx() as db:
+                    db.execute("DELETE FROM orphan_observations WHERE identity=?", (item["identity"],))
                 continue
             if locked(root / "execution.lock") or locked(repo_lock(root, ref)):
+                with box.tx() as db:
+                    db.execute("DELETE FROM orphan_observations WHERE identity=?", (item["identity"],))
                 result["unresolved"].append(ref)
+                continue
+            if item["first_seen"] is None or item["first_seen"] > mature:
                 continue
             reconcile_terminal(ref, at, root=root, orphan_only=True)
             result["recovered"].append(ref)
