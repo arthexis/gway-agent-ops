@@ -164,6 +164,10 @@ def build_parser():
         sub.add_parser("daily-health-"+op).add_argument("--json", action="store_true")
         sub.add_parser("self-select-"+op, help="Manage the owner-authorized self-select schedule").add_argument("--json", action="store_true")
     sub.add_parser("self-select-preview", help="Preview self-selection without a claim or dispatch").add_argument("--json", action="store_true")
+    inspect_turn = sub.add_parser("app-server-inspect", help="Read exact recorded turn evidence; never resume, interrupt or release")
+    inspect_turn.add_argument("ref")
+    inspect_turn.add_argument("--at", required=True)
+    inspect_turn.add_argument("--json", action="store_true")
     quota = sub.add_parser("quota-diagnostic", help="Read live quota and sanitized RPC diagnostics; no inference or dispatch")
     quota.add_argument("--json", action="store_true")
     ready = sub.add_parser("readiness", help="Inspect prerequisites in this process context; no dispatch")
@@ -195,6 +199,13 @@ def main(argv=None):
     if args.command == "task":
         from .background_cli import run
         return run(args)
+    if args.command == "app-server-inspect":
+        from .app_server_recovery import inspect
+        data = inspect(args.ref, args.at)
+        ok = data["state"] in ("terminal_evidence", "turn_nonterminal")
+        print(json_line(envelope(args.command, "ok" if ok else "degraded", data=data))
+              if args.json else "App Server evidence: " + data["state"])
+        return 0 if ok else 1
     if args.command == "quota-diagnostic":
         from .pickup_budget import read_live_budgets_diagnostic
         data = read_live_budgets_diagnostic()

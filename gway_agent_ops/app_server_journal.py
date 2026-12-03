@@ -62,6 +62,8 @@ class Journal:
     def read(self):
         """Private evidence only; do not publish raw binding fields."""
         try:
+            if not self.folder.is_dir() or self.folder.is_symlink():
+                raise ValueError("missing_journal_directory")
             _private_directory(self.folder)
             row = background._read(self.path)
             if (type(row) is not dict or row.get("schema") != 1
