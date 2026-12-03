@@ -183,7 +183,7 @@ def persist(ref, at, *, task_id, thread, issue, workspace, codex_home, token, ro
         row = {"issue": ref, "at": at, "next_at": timestamp(), "thread": thread,
                "task_id": task_id, "policy": policy_digest(issue),
                "workspace": str(workspace), "codex_home": str(codex_home),
-               "exit_code": 0}
+               "exit_code": 0, **extra}
         background._atomic(path, row)
     return row
 
@@ -264,10 +264,10 @@ def tick(root=None, *, submitter=None, resolver=None, budget_reader=None, mainte
                     continue
                 if receipt["state"] in ("expired", "cancelled"):
                     # Retain a durable no-resume receipt; release the local workspace.
-                    row["stopped"] = receipt["state"]
-                    background._atomic(folder / (_key(ref, row["at"]) + ".json"), row)
                     if configured(base) is not None:
                         reconcile_terminal(ref, row["at"], root=base)
+                    row["stopped"] = receipt["state"]
+                    background._atomic(folder / (_key(ref, row["at"]) + ".json"), row)
                     return {"enabled": True, "state": "operator_" + receipt["state"], "task_id": row["task_id"]}
                 answer_digest = operator_requests.digest(receipt["answer"])
                 if row.get("answer_digest") not in (None, answer_digest):
