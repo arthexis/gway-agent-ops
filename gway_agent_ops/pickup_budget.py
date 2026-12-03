@@ -11,6 +11,7 @@ import time
 from .contracts import budget_window, unavailable_budget
 from .runtime import resolve_codex_binary, runtime_context
 from .app_server_transport import Wire, _rpc, initialize, verify_version, diagnostic_reason
+from .quota_authority import assess, account_matches
 
 MAX_BYTES = 1024 * 1024
 TIMEOUT_SECONDS = 15
@@ -73,6 +74,8 @@ def read_live_budgets_diagnostic():
     result = _unavailable()
     stage = "runtime_context"
     reason = None
+    authority = None
+    observed_budgets = _unavailable()
     try:
         context = runtime_context()
         stage = "resolve_executable"
@@ -91,8 +94,14 @@ def read_live_budgets_diagnostic():
         stage = "rate_limits_rpc"
         reply = _rpc(wire, 2, "account/rateLimits/read")
         stage = "normalize"
-        result = parse_limits(reply, observed=datetime.now(timezone.utc))
-        stage = "ok" if all(window["available"] for window in result.values()) else "incomplete_windows"
+        selected, reason, authority = assess(reply, account_match=account_matches(reply, context))
+        if selected is not None:
+            observed_budgets = parse_limits({"rateLimits": selected}, observed=datetime.now(timezone.utc))
+        if reason is not None:
+            stage = "quota_authority"
+        else:
+            result = observed_budgets
+            stage = "ok" if all(window["available"] for window in result.values()) else "incomplete_windows"
     except (OSError, ValueError, TypeError, RuntimeError, KeyError, RecursionError,
             subprocess.SubprocessError) as exc:
         reason = diagnostic_reason(exc)
@@ -103,12 +112,15 @@ def read_live_budgets_diagnostic():
                 result = _unavailable()
                 stage = "cleanup"
                 reason = "unreaped_child"
+                observed_budgets = _unavailable()
+                authority = None
             for stream in (process.stdin, process.stdout):
                 try:
                     stream.close()
                 except (OSError, ValueError):
                     pass
-    return {"budgets": result, "stage": stage, "reason": reason}
+    return {"budgets": result, "stage": stage, "reason": reason,
+            "observed_budgets": observed_budgets, "authority": authority}
 
 
 def read_live_budgets():

@@ -39,3 +39,30 @@ the intended owner (receipt 73e55101f393d6ac82b14314b705ac12).
 No credential values were exported. These are no-inference checks, not
 authorization to run a turn. Registry readiness was still stale in the user
 service; retain that as an activation gate.
+
+
+## Ordinary usage authority (P1 follow-up)
+
+Codex 0.173.0's GetAccountRateLimitsResponse describes ordinaryUsageAllowed
+as backend permission for ordinary included usage, validated against the
+active account; null means unavailable, not recovery. The scheduler's
+live probe now additionally requires an explicit true permission, a matching
+private account partition (using existing adaptive_budget.context_id),
+an explicit codex bucket, and no reported reached limit or spend restriction.
+A missing, conflicting or unbound response fails closed. The historical
+single-bucket view is accepted only when it explicitly identifies codex;
+a present multibucket map must contain that bucket. No credit balance, raw
+account identifier, account hash, or raw provider payload is returned.
+The diagnostic exposes normalized observed_budgets separately from budgets
+(the existing admission-compatible two-window shape), plus sanitized authority
+and fixed reason codes. Session-log status remains observational, and no
+percentage or reset time alone authorizes work. This does not enable paid
+credits, modify credentials, or implement automatic continuation.
+
+Field evidence on 2026-12-03: installed read-only probe returned ordinaryUsageAllowed
+true, account match true, explicit codex bucket, spendControlReached false,
+no reached-type, and 100%/98% remaining (receipts
+1316c772785d33171806341dad80af62, 3e6c524beaf6c76a3111482ac9878d07,
+ce0974cf31f7c9316ed73a2fb8c7facd). Earlier discrepant historical
+observations cannot be retrospectively validated because those fields were
+not recorded at the time. No inference or quota-reset action was performed.
