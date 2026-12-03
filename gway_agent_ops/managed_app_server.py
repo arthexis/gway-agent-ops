@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import queue
-import select
 import signal
 import subprocess
 import threading
@@ -16,17 +15,13 @@ import time
 import uuid
 
 from . import background, continuation, codex_native_questions as native
-from .codex_native_bridge import _decode, MAX_LINE, SUPPORTED_VERSION
+from .app_server_transport import (Unconfirmed, Wire, _rpc, initialize,
+                                   verify_version, MAX_LINE, SUPPORTED_VERSION,
+                                   MAX_TOTAL, MAX_START_EVENTS)
 
 FLAG = Path.home() / ".config/gway-agent-ops/managed-app-server.enabled"
-MAX_TOTAL = 32 * 1024 * 1024
-MAX_START_EVENTS = 128
 MAX_QUESTIONS = 128
 MAX_FINAL = 256 * 1024
-
-
-class Unconfirmed(RuntimeError):
-    """No authoritative terminal result; retain existing recovery semantics."""
 
 
 def enabled():
@@ -36,94 +31,6 @@ def enabled():
                 and FLAG.read_text(encoding="ascii").strip() == "enabled")
     except (OSError, ValueError, UnicodeError):
         return False
-
-
-def verify_version(executable, environment):
-    try:
-        result = subprocess.run([executable, "--version"], env=environment, capture_output=True,
-                                text=True, timeout=5, check=True)
-        if result.stdout.strip() != SUPPORTED_VERSION:
-            raise ValueError("unsupported_codex_native_protocol")
-    except (OSError, subprocess.SubprocessError):
-        raise ValueError("codex_native_protocol_unavailable") from None
-
-
-class Wire:
-    """Deadline-bound stdio, including writes; no raw RPC logging."""
-    def __init__(self, process, deadline):
-        self.process = process
-        self.deadline = deadline
-        self.pending = b""
-        self.total = 0
-        self.read_fd = process.stdout.fileno()
-        self.write_fd = process.stdin.fileno()
-        os.set_blocking(self.read_fd, False)
-        os.set_blocking(self.write_fd, False)
-
-    def remaining(self):
-        seconds = self.deadline - time.monotonic()
-        if seconds <= 0:
-            raise Unconfirmed("app_server_deadline")
-        return seconds
-
-    def send(self, message):
-        raw = json.dumps(message, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode() + b"\n"
-        if len(raw) > MAX_LINE:
-            raise Unconfirmed("app_server_input_limit")
-        while raw:
-            if not select.select([], [self.write_fd], [], self.remaining())[1]:
-                raise Unconfirmed("app_server_write_timeout")
-            try:
-                n = os.write(self.write_fd, raw)
-            except BlockingIOError:
-                continue
-            if n <= 0:
-                raise Unconfirmed("app_server_write_failed")
-            raw = raw[n:]
-
-    def receive(self, interval=0.25):
-        end = time.monotonic() + min(interval, self.remaining())
-        while True:
-            self.remaining()
-            if b"\n" in self.pending:
-                raw, self.pending = self.pending.split(b"\n", 1)
-                return _decode(raw + b"\n")
-            if len(self.pending) >= MAX_LINE:
-                raise Unconfirmed("app_server_frame_limit")
-            remaining = end - time.monotonic()
-            if remaining <= 0:
-                return None
-            if not select.select([self.read_fd], [], [], remaining)[0]:
-                return None
-            try:
-                chunk = os.read(self.read_fd, 65536)
-            except BlockingIOError:
-                continue
-            if not chunk:
-                raise Unconfirmed("app_server_disconnected")
-            self.total += len(chunk)
-            if self.total > MAX_TOTAL:
-                raise Unconfirmed("app_server_output_limit")
-            self.pending += chunk
-
-
-def _rpc(wire, rpc_id, method, params, *, buffer=None):
-    wire.send({"id": rpc_id, "method": method, "params": params})
-    while True:
-        message = wire.receive()
-        if message is None:
-            continue
-        if "method" not in message:
-            if (type(message.get("id")) is not int or message["id"] != rpc_id
-                    or "error" in message or type(message.get("result")) is not dict):
-                raise Unconfirmed("app_server_rpc_unconfirmed")
-            return message["result"]
-        if "id" in message and buffer is None:
-            raise Unconfirmed("app_server_unexpected_request")
-        if buffer is not None:
-            if len(buffer) >= MAX_START_EVENTS:
-                raise Unconfirmed("app_server_start_event_limit")
-            buffer.append(message)
 
 
 def _thread_id(value):
@@ -164,9 +71,7 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
     the same connection by an isolated deterministic worker. Unsupported or
     privileged RPCs stop the turn, never receive an affirmative response.
     """
-    _rpc(wire, 1, "initialize", {"clientInfo": {"name": "gway_agent_ops", "title": "GWay AgentOps",
-         "version": "1"}, "capabilities": {"experimentalApi": True, "requestAttestation": False}})
-    wire.send({"method": "initialized"})
+    initialize(wire, experimental=True)
     params = {"cwd": str(cwd)}
     method = "thread/start"
     if prior is not None:
