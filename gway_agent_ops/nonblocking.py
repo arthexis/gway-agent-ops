@@ -79,11 +79,13 @@ _COORDINATION_FAILURE = (OSError, ValueError, RuntimeError, sqlite3.Error)
 
 
 def _local_admission(root, ref, at, source):
-    from .capacity import capacity, locked, unresolved
+    from .capacity import capacity, locked, unresolved, repo_lock
     from .continuation import pending_repo, incoming
 
     if locked(root / "execution.lock"):
         return {"reason": "legacy_executor_active"}
+    if locked(repo_lock(root, ref)):
+        return {"reason": "repository_active"}
     continuation = incoming(ref, at, root)
     from .quota_suspension import pending_repo as quota_pending_repo
     if quota_pending_repo(ref, root) or pending_repo(ref, at, root) or (continuation is not None and source != "continuation"):

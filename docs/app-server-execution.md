@@ -155,3 +155,29 @@ A crash after rename is reconciled by inode, never by overwriting a successor.
 Normal provision creates the next clean clone. No stash/reset/clean, deletion
 or automatic restoration. Legacy enrollment, direct-worker parking and
 long-suspension expiry policy remain follow-up work.
+
+
+### Cooperative external writers and legacy enrollment
+
+Three writer types share the local repository lock: AgentOps dispatches,
+interactive Codex sessions and direct GWay Remote commands. The latter two
+use an owner-local wrapper, which does not consume an inference slot:
+
+    agent workspace-run --actor terminal OWNER/REPO -- codex
+    agent workspace-run --actor remote --cwd /absolute/checkout OWNER/REPO -- git status
+
+Run the first command from a verified standalone checkout root; it holds the
+lock for the child session. For remote multi-step work, use one bounded
+command/session or a separate checkout; per-call locks do not reserve time
+between calls. GWay Remote must still authorize the existing execution
+surface; this is not a new MCP tool or a cross-node claim. Raw terminal
+commands that bypass the wrapper are not fenced; parking still checks
+visible same-UID processes. No automatic expiry while a kernel lock is held.
+
+Explicit enrollment of an existing, idle checkout under the protected
+workspace root uses agent workspace-enroll OWNER/REPO --json. It verifies
+origin, absence of local reservations, background tasks and visible writers
+and records provenance only for future dispatches, never an old identity.
+Direct systemd recovery also acquires the repository lock and supports
+recover-direct --park for an exact attested stopped worker. No automatic
+enrollment, restoration, or forced takeovers.

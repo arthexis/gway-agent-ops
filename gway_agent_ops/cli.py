@@ -67,6 +67,15 @@ def build_parser():
     recover_parser.add_argument("ref")
     recover_parser.add_argument("--at", required=True)
     recover_parser.add_argument("--json", action="store_true")
+    recover_parser.add_argument("--park", action="store_true", help="Preserve an identity-bound checkout before direct recovery")
+    writer = sub.add_parser("workspace-run", help="Run local command holding the AgentOps repository writer lock")
+    writer.add_argument("--actor", choices=("terminal", "remote"), default="terminal")
+    writer.add_argument("--cwd")
+    writer.add_argument("repository")
+    writer.add_argument("argv", nargs=argparse.REMAINDER)
+    enroll = sub.add_parser("workspace-enroll", help="Explicitly enroll an idle existing managed checkout")
+    enroll.add_argument("repository")
+    enroll.add_argument("--json", action="store_true")
     sub.add_parser("coordination-exchange", help=argparse.SUPPRESS)
     canary = sub.add_parser("coordination-canary", help="Inspect or prepare only the isolated synthetic coordination fixture")
     canary.add_argument("action", choices=("prepare","retire","replay","status"))
@@ -653,10 +662,27 @@ def main(argv=None):
         print(json_line(result) if args.json else
               (data["state"] if code == 0 else "Coordination reconciliation unavailable"))
         return code
+    if args.command == "workspace-run":
+        from .workspace_access import run as run_workspace
+        try:
+            command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+            return run_workspace(args.repository, command, actor=args.actor, cwd=args.cwd)
+        except (OSError, ValueError, RuntimeError):
+            print("agent: workspace writer unavailable", file=sys.stderr)
+            return 1
+    if args.command == "workspace-enroll":
+        from .workspace_parking import enroll as enroll_workspace
+        try:
+            data = enroll_workspace(args.repository)
+            result, code = envelope(args.command, "ok", data=data), 0
+        except (OSError, ValueError, RuntimeError):
+            result, code = envelope(args.command, "error", error={"code": "workspace_enrollment_unavailable"}), 1
+        print(json_line(result) if args.json else ("Enrolled" if code == 0 else "Enrollment unavailable"))
+        return code
     if args.command == "recover-direct":
         from .direct_recovery import recover_direct
         try:
-            data = recover_direct(args.ref, args.at)
+            data = recover_direct(args.ref, args.at, **({"park_workspace": True} if args.park else {}))
             result, code = envelope("recover-direct", "ok", data=data), 0
         except (ValueError, OSError, RuntimeError):
             result, code = envelope("recover-direct", "error", error={

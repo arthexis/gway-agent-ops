@@ -24,12 +24,13 @@ def _identity(path):
     return [info.st_dev, info.st_ino]
 
 
-def mark_created(checkout, repository):
+def mark_created(checkout, repository, *, enrolled=False):
     """Called for a fresh unpublished clone only."""
     checkout = Path(checkout)
     background._atomic(checkout / ".git" / MARKER, {
         "schema": 1, "repository": repository.casefold(),
-        "identity": _identity(checkout), "git_identity": _identity(checkout / ".git")})
+        "identity": _identity(checkout), "git_identity": _identity(checkout / ".git"),
+        **({"origin": "enrolled"} if enrolled else {})})
 
 
 def _provenance(path, repository):
@@ -37,8 +38,11 @@ def _provenance(path, repository):
     if not marker.exists() and not marker.is_symlink():
         return None
     row = background._read(marker)
-    if row != {"schema": 1, "repository": repository.casefold(),
-               "identity": _identity(path), "git_identity": _identity(path / ".git")}:
+    expected = {"schema": 1, "repository": repository.casefold(),
+                "identity": _identity(path), "git_identity": _identity(path / ".git")}
+    if row.get("origin") == "enrolled":
+        expected["origin"] = "enrolled"
+    if row != expected:
         raise ValueError("workspace_provenance_changed")
     return row
 
@@ -143,6 +147,31 @@ def check_processes(path):
                     raise ValueError("workspace_process_active")
         except FileNotFoundError:
             continue
+
+
+def enroll(repository, *, root=None):
+    """Explicit owner enrollment of an idle checkout in the configured root.
+
+    Never bind historical dispatches retroactively. Only future executions
+    inherit this provenance. No files except the private .git marker change.
+    """
+    from .workspace_access import writer, _repo
+    repository = _repo(repository)
+    base = _configured_root()
+    with writer(repository, actor="terminal", root=root):
+        lock = base / (".workspace-" + hashlib.sha256(repository.encode()).hexdigest() + ".lock")
+        with background._lock(lock, nonblocking=True):
+            owner, name = repository.split("/")
+            parent = workspace._match(base, owner)
+            path = workspace._match(parent, name) if parent else None
+            if path is None:
+                raise ValueError("workspace_missing")
+            workspace._validate(path, repository)
+            with no_background_writers(path):
+                check_processes(path)
+                if _provenance(path, repository) is None:
+                    mark_created(path, repository, enrolled=True)
+                return {"repository": repository, "state": "enrolled"}
 
 
 def _rename_noreplace(source, target):
