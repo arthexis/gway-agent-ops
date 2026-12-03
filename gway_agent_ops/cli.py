@@ -352,6 +352,13 @@ def main(argv=None):
                 except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
                     data["distributed_lease_recovery_error"] = "distributed_lease_recovery_failed"
                 try:
+                    from .workspace_sessions import sweep as sweep_sessions
+                    sessions = sweep_sessions(DEFAULT_STATE)
+                    if sessions["closed"] or sessions["unresolved"]:
+                        data["workspace_session_recovery"] = sessions
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
+                    data["workspace_session_recovery_error"] = "workspace_session_recovery_failed"
+                try:
                     from .nonblocking import tick_explicit
                     explicit = tick_explicit()
                     if explicit:

@@ -173,3 +173,55 @@ def run(session_id,command,*,root=None,runner=None):
     return workspace_run(row["repository"],command,actor="remote",cwd=cwd,
                          root=root,token=row["token"],
                          **({"runner":runner} if runner is not None else {}))
+
+
+def sweep(root=None,*,limit=4):
+    """Bounded session reconciliation; never renew or publish an opening grant."""
+    root=_root(root)
+    folder=root/"workspace-sessions"
+    result={"closed":[],"unresolved":[]}
+    if not folder.exists() and not folder.is_symlink():
+        return result
+    _private_directory(folder)
+    cursor_path=root/"workspace-session-sweep.json"
+    with background._lock(root/"workspace-session-sweep.lock",nonblocking=True):
+        paths=[]
+        for path in folder.iterdir():
+            if path.suffix==".json":
+                paths.append(path)
+                if len(paths)>MAX_SESSIONS:
+                    raise ValueError("workspace_session_history_full")
+        paths.sort(key=lambda p:p.name)
+        try:
+            cursor=background._read(cursor_path)
+        except FileNotFoundError:
+            cursor={"schema":1,"last":""}
+        if (type(cursor) is not dict or cursor.get("schema")!=1
+                or type(cursor.get("last")) is not str):
+            raise ValueError("workspace_session_cursor_invalid")
+        start=next((i for i,p in enumerate(paths) if p.name>cursor["last"]),0)
+        for path in (paths[start:]+paths[:start])[:max(0,min(limit,4))]:
+            try:
+                sid=_id(path.stem)
+                with _gate(root,sid) as record_path:
+                    row=_read(record_path)
+                    if row["phase"]=="closed":
+                        continue
+                    journal=_journal(root,row)
+                    if journal is None and (row["phase"] in ("attached","closing") or _retired(root,row)):
+                        # Verify mailbox state even after the local journal vanished.
+                        if not _retired(root,row) and d._box(root).external_submission(
+                                row["repository"],d._digest(row["token"]),create=False)[0]!="absent":
+                            raise ValueError("workspace_session_release_unconfirmed")
+                        background._atomic(record_path,{**row,"phase":"closed"})
+                        result["closed"].append(sid)
+                        continue
+                    closing=row["phase"]=="closing"
+                if closing:
+                    view=close(sid,root=root)
+                    result["closed" if view["state"]=="closed" else "unresolved"].append(sid)
+            except (OSError,ValueError,RuntimeError,TypeError,KeyError):
+                result["unresolved"].append(path.stem if ID.fullmatch(path.stem) else "record_unavailable")
+            finally:
+                background._atomic(cursor_path,{"schema":1,"last":path.name})
+    return result

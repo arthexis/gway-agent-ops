@@ -103,3 +103,31 @@ def test_mcp_catalog_scope_and_routing():
         open_mock.assert_called_once_with(SID,REPO,ttl=60)
         with pytest.raises(ValueError):
             mcp_stdio.call_tool("workspace_session_open",{"session_id":SID,"repository":REPO,"command":"anything"})
+
+
+def test_sweep_completes_interrupted_close_and_fences_successor(enabled,monkeypatch):
+    path,root,box=enabled
+    open_(root)
+    decision(box,"reserved")
+    open_(root)
+    with patch.object(d,"retire",side_effect=OSError("interrupted before retirement")):
+        with pytest.raises(OSError):
+            s.close(SID,root=root)
+    with pytest.raises(ValueError):
+        s.run(SID,["true"],root=root)
+    assert s.sweep(root)["unresolved"]==[SID]
+    decision(box,"released")
+    assert d.sweep(root)["recovered"]==[REPO]
+    # Old session cannot access or retire a new lease for the same repo.
+    from gway_agent_ops import workspace_parking as p
+    import subprocess
+    path.mkdir()
+    subprocess.run(["git","init","-q",str(path)],check=True)
+    subprocess.run(["git","-C",str(path),"remote","add","origin","https://github.com/arthexis/example.git"],check=True)
+    p.mark_created(path,REPO)
+    sid2="2"*32
+    assert s.open_session(sid2,REPO,root=root)["state"]=="pending"
+    assert s.status(SID,root=root)["state"]=="closed"
+    assert s.sweep(root)["closed"]==[SID]
+    assert s.close(SID,root=root)["state"]=="closed"
+    assert s.status(sid2,root=root)["state"]=="pending"

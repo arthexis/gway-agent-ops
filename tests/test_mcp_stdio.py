@@ -15,10 +15,12 @@ class McpStdioTests(unittest.TestCase):
                                  "recurring_create", "recurring_list", "recurring_get",
                                  "recurring_pause", "recurring_resume", "recurring_cancel",
                                  "daily_health_create", "daily_health_status", "daily_health_pause", "daily_health_resume", "daily_health_cancel",
-                                 "task_start", "task_cancel", "task_status", "task_list"})
+                                 "task_start", "task_cancel", "task_status", "task_list",
+                                 "workspace_session_open", "workspace_session_status", "workspace_session_renew", "workspace_session_close"})
         writes = ("submit", "reservation_cancel", "schedule", "schedule_cancel", "recurring_create",
                   "recurring_pause", "recurring_resume", "recurring_cancel",
-                  "daily_health_create", "daily_health_pause", "daily_health_resume", "daily_health_cancel", "task_start", "task_cancel")
+                  "daily_health_create", "daily_health_pause", "daily_health_resume", "daily_health_cancel", "task_start", "task_cancel",
+                  "workspace_session_open", "workspace_session_renew", "workspace_session_close")
         self.assertTrue(all(tool["annotations"]["readOnlyHint"] == (tool["name"] not in writes)
                             for tool in response["result"]["tools"]))
 

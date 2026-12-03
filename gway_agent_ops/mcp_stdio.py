@@ -241,6 +241,9 @@ _SAFE_CODES = frozenset({
     "invalid_recurring_target", "invalid_recurring_interval",
     "recurring_interval_out_of_range", "unsafe_title_regex",
     "selector_required", "selector_conflict", "title_prefix_required",
+    "workspace_session_invalid", "workspace_session_not_enabled", "workspace_session_not_active",
+    "workspace_session_request_changed", "workspace_session_retired", "workspace_session_ttl_invalid",
+    "workspace_session_identity_conflict", "workspace_session_history_full",
     "invalid_definition_id", "definition_not_found", "invalid_max_runs",
     "invalid_no_progress_limit", "recurring_cancelled", "recurring_identity_conflict",
 })
