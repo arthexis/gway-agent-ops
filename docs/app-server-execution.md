@@ -199,3 +199,20 @@ until every admission path respects the shared lease state. Do not
 introduce a second authority or bypass the adapter. Next: pinned release
 installation and migration of repository leases, remote multi-call
 sessions and eventual Watchtower federation.
+
+
+### Staged persistent local repository leases
+
+gway-reserve's trusted adapter writes to dispatch/repository-leases under
+the existing repo flock, with acquisition also holding submission.lock and
+checking accepted/suspended dispatches. Both direct admission and nonblocking
+submission refuse any existing lease file, regardless of TTL or optional
+library availability. A token-bound writer uses the same flock; the token
+is removed from its command environment. Lease inventory is separate from
+inference capacity. Repository lease creation/renewal is disabled until a
+private migration marker attests all local admission consumers are migrated.
+Nodes with Watchtower coordination refuse creation/renewal until federation
+is implemented. This increment does not create the marker or install the
+library into AgentOps. Explicit owner release remains possible; expired
+repository leases remain reconciliation-required until safe workspace
+preservation is implemented, rather than blindly freeing a dirty checkout.

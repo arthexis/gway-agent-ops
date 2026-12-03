@@ -25,6 +25,10 @@ def status(*, state_dir: Path | None = None) -> dict:
             deferred.append({key: outcome[key] for key in ("issue", "at", "state", "reason",
                              "coordination_release_pending") if key in outcome})
     pending = {"explicit_submissions": deferred} if deferred else {}
+    from .repository_leases import inventory
+    leases = inventory(root)
+    if leases:
+        pending["repository_leases"] = leases
     from .workspace_access import active as active_writers
     writers = active_writers(root)
     if writers:

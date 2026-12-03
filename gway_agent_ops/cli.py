@@ -73,6 +73,11 @@ def build_parser():
     writer.add_argument("--cwd")
     writer.add_argument("repository")
     writer.add_argument("argv", nargs=argparse.REMAINDER)
+    lease = sub.add_parser("workspace-lease", help="Local repository lease adapter (activation gated)")
+    lease.add_argument("action", choices=("acquire", "renew", "release", "reconcile"))
+    lease.add_argument("repository")
+    lease.add_argument("--owner")
+    lease.add_argument("--ttl", type=int, default=1800)
     enroll = sub.add_parser("workspace-enroll", help="Explicitly enroll an idle existing managed checkout")
     enroll.add_argument("repository")
     enroll.add_argument("--json", action="store_true")
@@ -662,11 +667,20 @@ def main(argv=None):
         print(json_line(result) if args.json else
               (data["state"] if code == 0 else "Coordination reconciliation unavailable"))
         return code
+    if args.command == "workspace-lease":
+        from .repository_leases import manage
+        try:
+            data = manage(args.action, args.repository, owner=args.owner, ttl=args.ttl, token=os.environ.get("GWAY_RESERVATION"))
+            print(json_line(data))
+            return 0
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+            print(json_line({"error": "repository_lease_unavailable"}), file=sys.stderr)
+            return 1
     if args.command == "workspace-run":
         from .workspace_access import run as run_workspace
         try:
             command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
-            return run_workspace(args.repository, command, actor=args.actor, cwd=args.cwd)
+            return run_workspace(args.repository, command, actor=args.actor, cwd=args.cwd, **({"token": os.environ["GWAY_RESERVATION"]} if "GWAY_RESERVATION" in os.environ else {}))
         except (OSError, ValueError, RuntimeError):
             print("agent: workspace writer unavailable", file=sys.stderr)
             return 1

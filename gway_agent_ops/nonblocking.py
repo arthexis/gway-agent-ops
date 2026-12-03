@@ -84,7 +84,8 @@ def _local_admission(root, ref, at, source):
 
     if locked(root / "execution.lock"):
         return {"reason": "legacy_executor_active"}
-    if locked(repo_lock(root, ref)):
+    from .repository_leases import present as repository_lease_present
+    if locked(repo_lock(root, ref)) or repository_lease_present(root, ref):
         return {"reason": "repository_active"}
     continuation = incoming(ref, at, root)
     from .quota_suspension import pending_repo as quota_pending_repo

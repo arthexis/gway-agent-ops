@@ -40,7 +40,7 @@ def _available(root, repository):
 
 
 @contextmanager
-def writer(repository, *, actor, root=None):
+def writer(repository, *, actor, root=None, token=None):
     repository = _repo(repository)
     if actor not in ACTORS:
         raise ValueError("workspace_actor_invalid")
@@ -60,6 +60,8 @@ def writer(repository, *, actor, root=None):
             background._private_file(lock)
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             _available(root, repository)
+            from .repository_leases import authorize_writer
+            authorize_writer(root, repository, token)
             background._atomic(record, {"schema": 1, "repository": repository,
                 "actor": actor, "started_at": timestamp(), "pid": os.getpid()})
         except BaseException:
@@ -75,18 +77,21 @@ def writer(repository, *, actor, root=None):
             os.close(fd)
 
 
-def run(repository, command, *, actor, cwd=None, root=None, runner=subprocess.run):
+def run(repository, command, *, actor, cwd=None, root=None, runner=subprocess.run, token=None):
     repository = _repo(repository)
     if not command or any(type(arg) is not str or not arg or "\x00" in arg for arg in command):
         raise ValueError("workspace_command_invalid")
     path = Path(cwd or Path.cwd()).resolve(strict=True)
     # Explicit local checkout, never infer a repository from user text.
     workspace._validate(path, repository)
-    with writer(repository, actor=actor, root=root) as fd:
+    with writer(repository, actor=actor, root=root, token=token) as fd:
         workspace._validate(path, repository)
         # Keep the descriptor in the immediate child as well as the wrapper.
         # An abrupt wrapper exit must not instantly unlock a live child.
-        result = runner(command, cwd=path, pass_fds=(fd,), check=False)
+        kwargs = {"cwd": path, "pass_fds": (fd,), "check": False}
+        if token is not None or "GWAY_RESERVATION" in os.environ:
+            kwargs["env"] = {k: v for k,v in os.environ.items() if k != "GWAY_RESERVATION"}
+        result = runner(command, **kwargs)
         return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 

@@ -87,6 +87,9 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise Busy("another invocation is using this repository") from exc
+        from .repository_leases import present as repository_lease_present
+        if repository_lease_present(directory, issue):
+            raise Busy("repository has an external durable lease")
         # A cancelled or failed reservation must never become accepted later.
         from .observation import observe
         if observe(issue, at, state_dir=directory)["state"] in ("released", "preacceptance_failed"):
