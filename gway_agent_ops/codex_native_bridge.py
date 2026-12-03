@@ -79,6 +79,10 @@ class Bridge:
         message = _decode(raw)
         if self.active and self._resolved(message, self.active[0]):
             self._stop()
+        if self.active and "method" in message and "id" in message:
+            if (native.rpc_key(message["id"]) == native.rpc_key(self.active[0].rpc_id)
+                    and message["method"] != native.METHOD):
+                raise ValueError("conflicting_server_rpc_id")
         if message.get("method") == native.METHOD and "id" in message:
             try:
                 key = native.rpc_key(message["id"])
@@ -115,7 +119,7 @@ class Bridge:
                 key = native.rpc_key(message["id"])
             except ValueError:
                 key = None
-            if key is not None and key in self.handled:
+            if self.active and key == native.rpc_key(self.active[0].rpc_id):
                 # The intercepted question is not offered to the local client.
                 # A stale or forged local reply must not win the remote race.
                 return
@@ -125,7 +129,7 @@ class Bridge:
         if self.active is None or self.active[0] is not batch or self.active[1].is_set():
             return
         self.active = None
-        if result is None:
+        if result is None or not native.enabled():
             result = native.error(batch)
         if type(result) is not dict or native.rpc_key(result.get("id")) != native.rpc_key(batch.rpc_id):
             result = native.error(batch)
