@@ -221,7 +221,7 @@ def _inspect_record(record, *, observer=None):
         state = result.get("state")
         # The actual dispatch journal remains authoritative for execution.
         if state in ("requested", "launch_unconfirmed", "provisioning", "accepted", "finished",
-                     "codex_failed", "interrupted", "released", "preacceptance_failed", "unknown"):
+                     "codex_failed", "interrupted", "released", "preacceptance_failed", "quota_suspended", "unknown"):
             return {**record, "execution_state": state,
                     **{key: result[key] for key in ("source", "trigger", "submitted_at",
                        "accepted_at", "execution_started_at", "terminal_recorded_at", "delivered_at",

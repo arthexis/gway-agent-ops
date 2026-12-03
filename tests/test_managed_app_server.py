@@ -302,3 +302,20 @@ def test_interrupt_never_answers_pending_question(tmp_path):
                        claim_interrupt=lambda *ids: True)
     assert result.returncode == 1
     assert not any(msg.get("id") == 7 for msg in wire.sent)
+
+
+@pytest.mark.parametrize("notice_thread,notice_turn,will_retry", [
+    (THREAD, TURN, True), (THREAD, TURN, False),
+    (OTHER, TURN, False), (THREAD, OTHER, False),
+])
+def test_error_notification_does_not_override_terminal_outcome(tmp_path, notice_thread, notice_turn, will_retry):
+    wire = FakeWire(tmp_path, question=False, auto_finish=False, extra=[
+        notice("error", threadId=notice_thread, turnId=notice_turn, willRetry=will_retry,
+               error={"message": "usage limit", "codexErrorInfo": "usageLimitExceeded"}),
+        notice("turn/completed", threadId=THREAD, turn={"id": TURN, "status": "failed",
+            "error": {"message": "different cause", "codexErrorInfo": "serverOverloaded"}})])
+    stages = []
+    result = m.run_turn(wire, cwd=tmp_path, prompt="work",
+        on_identity=lambda phase, **kw: stages.append((phase, kw)))
+    assert result.returncode == 1
+    assert stages[-1][1]["error_code"] == "serverOverloaded"

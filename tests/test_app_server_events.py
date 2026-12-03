@@ -52,3 +52,24 @@ def test_malformed_error_cannot_become_quota_terminal():
     data = fixtures()["error"]
     del data["params"]["error"]["message"]
     assert lifecycle_event(data) is None
+
+
+def test_known_object_variants_are_sanitized_and_not_quota():
+    for code in ("httpConnectionFailed", "responseStreamConnectionFailed",
+                 "responseStreamDisconnected", "responseTooManyFailedAttempts"):
+        data = fixtures()["terminal"]
+        data["params"]["turn"]["error"]["codexErrorInfo"] = {
+            code: {"httpStatusCode": 429, "private": "SECRET"}}
+        event = lifecycle_event(data)
+        assert event.error_code == code and not event.quota_terminal
+        assert "SECRET" not in str(asdict(event))
+
+
+def test_unknown_or_malformed_variant_does_not_leak():
+    for code in ("PRIVATE_PROVIDER_CODE", {"private": "SECRET"},
+                 {"httpConnectionFailed": {"httpStatusCode": True}},
+                 {"httpConnectionFailed": {}, "other": {}}):
+        data = fixtures()["terminal"]
+        data["params"]["turn"]["error"]["codexErrorInfo"] = code
+        event = lifecycle_event(data)
+        assert event.error_code is None and not event.quota_terminal

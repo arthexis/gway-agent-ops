@@ -153,6 +153,11 @@ class Journal:
             row.update(interrupt="acknowledged", updated_at=timestamp())
             background._atomic(self.path, row)
 
+    def classify(self):
+        """Read-only projection of validated durable execution evidence."""
+        from .quota_outcome import classify_record
+        return classify_record(self.read())
+
     def confirm(self, returncode):
         """Only a reaped, matching terminal result may enter existing reporting."""
         row = self.read()

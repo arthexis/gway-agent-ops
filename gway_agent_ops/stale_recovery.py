@@ -51,7 +51,7 @@ def _absent_unit(ref: str, at: str, *, runner) -> bool:
 
 def reconcile_pending(*, state_dir: Path | None = None,
                       now: datetime | None = None,
-                      runner=subprocess.run) -> dict:
+                      runner=subprocess.run, max_candidates=None) -> dict:
     """Retire stale systemd requests only after proven supervisor absence.
 
     Unfinished accepted jobs require a matching request marker and a longer
@@ -65,6 +65,8 @@ def reconcile_pending(*, state_dir: Path | None = None,
     retired = []
     unresolved_pending = []
     for ref, at, state in unresolved(root):
+        if max_candidates is not None and len(retired) + len(unresolved_pending) >= max_candidates:
+            break
         if state not in ("requested", "launch_unconfirmed", "provisioning", "accepted"):
             continue
         from .reporting import _key
@@ -108,10 +110,84 @@ def reconcile_pending(*, state_dir: Path | None = None,
         # If a race makes the unit active, release fails closed.
         from .nonblocking import release
         try:
-            outcome = release(ref, at, state_dir=root, runner=runner)
+            outcome = release(ref, at, state_dir=root, runner=runner,
+                              pending_only=state != "accepted", automatic_absent=True)
         except (ValueError, OSError, subprocess.TimeoutExpired):
             unresolved_pending.append(ref)
             continue
         if outcome["state"] in ("released", "already_terminal"):
             retired.append(ref)
     return {"recovered": retired, "unresolved": unresolved_pending}
+
+
+
+# Require both an old frozen identity and repeated orphan observations.
+# The first observation is local and durable, because a grant may have
+# arrived much later than the original request timestamp.
+ORPHAN_GRACE = timedelta(hours=24)
+ORPHAN_OBSERVATION_GRACE = timedelta(minutes=15)
+MAX_ORPHAN_BATCH = 8
+
+
+def reconcile_orphan_grants(*, state_dir=None, now=None, exclude=None):
+    from .coordination import configured, reconcile_terminal
+    from .observation import observe
+    from .capacity import locked, repo_lock
+    from .continuation import incoming
+    from .dispatch import timestamp
+    import sqlite3
+    root = Path(state_dir or DEFAULT_STATE)
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None or current.utcoffset() is None:
+        raise ValueError("timezone_required")
+    result = {"recovered": [], "unresolved": []}
+    from .coordination import DB
+    if not (root / DB).is_file() or (root / DB).is_symlink():
+        return result
+    box = configured(root)
+    if box is None:
+        return result
+    cutoff = timestamp((current - ORPHAN_GRACE).isoformat())
+    observed = timestamp(current.isoformat())
+    mature = timestamp((current - ORPHAN_OBSERVATION_GRACE).isoformat())
+    # Persist first observation of an old reserved identity. Never infer
+    # grant age from the frozen request timestamp alone.
+    with box.tx() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS orphan_observations (
+            identity TEXT PRIMARY KEY, first_seen TEXT NOT NULL,
+            last_checked TEXT NOT NULL)""")
+        db.execute("""DELETE FROM orphan_observations WHERE identity NOT IN
+                      (SELECT identity FROM intents WHERE state='reserved')""")
+        candidates = [dict(row) for row in db.execute(
+            """SELECT i.identity,i.ref,i.at,o.first_seen
+               FROM intents i LEFT JOIN orphan_observations o USING(identity)
+               WHERE i.state='reserved' AND i.at<=?
+               ORDER BY COALESCE(o.last_checked,''),i.at,i.identity LIMIT ?""",
+            (cutoff, MAX_ORPHAN_BATCH))]
+        for item in candidates:
+            db.execute("""INSERT INTO orphan_observations VALUES (?,?,?)
+                ON CONFLICT(identity) DO UPDATE SET last_checked=excluded.last_checked""",
+                (item["identity"], observed, observed))
+    for item in candidates:
+        ref, at = item["ref"], item["at"]
+        try:
+            # A caller actively retrying the same frozen identity gets its
+            # grant, even if an earlier observer considered it abandoned.
+            if (exclude is not None and (ref.casefold(), at) == (exclude[0].casefold(), exclude[1])) or (observe(ref, at, state_dir=root)["state"] != "unknown"
+                    or incoming(ref, at, root) is not None):
+                with box.tx() as db:
+                    db.execute("DELETE FROM orphan_observations WHERE identity=?", (item["identity"],))
+                continue
+            if locked(root / "execution.lock") or locked(repo_lock(root, ref)):
+                with box.tx() as db:
+                    db.execute("DELETE FROM orphan_observations WHERE identity=?", (item["identity"],))
+                result["unresolved"].append(ref)
+                continue
+            if item["first_seen"] is None or item["first_seen"] > mature:
+                continue
+            reconcile_terminal(ref, at, root=root, orphan_only=True,
+                               orphan_first_seen=item["first_seen"])
+            result["recovered"].append(ref)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
+            result["unresolved"].append(ref)
+    return result

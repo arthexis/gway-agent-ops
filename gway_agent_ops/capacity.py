@@ -15,7 +15,7 @@ from pathlib import Path
 from .observation import observe
 from .submission_states import DEFERRED
 
-TERMINAL = frozenset({"finished", "codex_failed", "interrupted", "released", "preacceptance_failed", "yielded"})
+TERMINAL = frozenset({"finished", "codex_failed", "interrupted", "released", "preacceptance_failed", "yielded", "quota_suspended"})
 
 
 def capacity() -> int:

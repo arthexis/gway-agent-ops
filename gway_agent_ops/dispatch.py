@@ -92,7 +92,8 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
         if observe(issue, at, state_dir=directory)["state"] in ("released", "preacceptance_failed"):
             raise Duplicate("request already terminal")
         from .continuation import pending_repo
-        if pending_repo(issue, at, directory):
+        from .quota_suspension import pending_repo as quota_pending_repo
+        if pending_repo(issue, at, directory) or quota_pending_repo(issue, directory):
             raise Busy("repository has a suspended continuation")
         active = [row for row in unresolved(directory)
                   if (row[0].casefold(), row[1]) != (issue.casefold(), at)]

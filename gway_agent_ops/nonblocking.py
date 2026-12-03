@@ -85,7 +85,8 @@ def _local_admission(root, ref, at, source):
     if locked(root / "execution.lock"):
         return {"reason": "legacy_executor_active"}
     continuation = incoming(ref, at, root)
-    if pending_repo(ref, at, root) or (continuation is not None and source != "continuation"):
+    from .quota_suspension import pending_repo as quota_pending_repo
+    if quota_pending_repo(ref, root) or pending_repo(ref, at, root) or (continuation is not None and source != "continuation"):
         return {"reason": "suspended_continuation"}
     if source == "continuation" and continuation is None:
         raise ValueError("invalid_continuation")
@@ -168,8 +169,9 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
     # A replay must not contact systemd. Read/validate its marker only after
     # acquiring the submission gate to avoid observing an unflushed JSON file.
     if not marker.exists():
-        from .stale_recovery import reconcile_pending
+        from .stale_recovery import reconcile_pending, reconcile_orphan_grants
         reconcile_pending(state_dir=root, runner=runner)
+        reconcile_orphan_grants(state_dir=root, exclude=(ref, at))
     descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
@@ -430,7 +432,7 @@ def tick_explicit(*, state_dir=None, runner=subprocess.run, budget_reader=None, 
 
 
 def release(ref: str, at: str, *, state_dir: Path | None = None,
-            runner=subprocess.run, pending_only: bool = False) -> dict:
+            runner=subprocess.run, pending_only: bool = False, automatic_absent: bool = False) -> dict:
     """Administratively retire a request after stopping its systemd unit.
 
     No automatic retry. A new submission requires a different timestamp.
@@ -507,40 +509,27 @@ def release(ref: str, at: str, *, state_dir: Path | None = None,
             # a pending-only cancellation must never relabel Codex execution.
             if pending_only and was_accepted:
                 raise ValueError("reservation_already_accepted")
-            # The same UID's existing systemd bus must be available before
-            # operator reconciliation changes any journal state.
-            user_env = systemd_user_environment()
-            unit = "gway-agent-" + digest[:32] + ".service"
-            # Stop first: a successful is-active check alone would race a pending start.
-            stopped = runner(["systemctl", "--user", "stop", unit],
-                             capture_output=True, text=True, check=False, timeout=10, env=user_env)
-            missing_verified = False
-            if stopped.returncode != 0:
-                # --collect may have garbage-collected the transient unit.
-                # A failed stop is safe only when systemd explicitly says the
-                # computed unit is absent; ambiguous failures remain blocked.
-                metadata = runner(
-                    ["systemctl", "--user", "show", unit,
-                     "--property=LoadState", "--property=ActiveState"],
-                    capture_output=True, text=True, check=False, timeout=10, env=user_env)
-                properties = dict(
-                    line.split("=", 1) for line in metadata.stdout.splitlines()
-                    if "=" in line)
-                if (metadata.returncode != 0 or
-                        properties.get("LoadState") != "not-found" or
-                        properties.get("ActiveState") != "inactive"):
-                    raise ValueError("unit_stop_unconfirmed")
-                missing_verified = True
-            checked = runner(["systemctl", "--user", "is-active", unit],
-                             capture_output=True, text=True, check=False, timeout=10, env=user_env)
-            state = checked.stdout.strip()
-            if checked.returncode == 0:
-                raise ValueError("unit_inactive_unconfirmed")
-            if state == "unknown":
-                # A collected transient unit can be absent after a verified
-                # failed stop. Otherwise require independent systemd evidence;
-                # a bare unknown must never imply inactivity.
-                if not missing_verified:
+            if automatic_absent:
+                # Only automatic callers use this branch. Recheck absence under
+                # both locks, never send stop or signals to a possibly racing unit.
+                from .stale_recovery import _absent_unit
+                if observed not in ("requested", "launch_unconfirmed", "provisioning", "accepted"):
+                    raise ValueError("automatic_release_state_changed")
+                if not _absent_unit(ref, at, runner=runner):
+                    raise ValueError("unit_absence_unconfirmed")
+            else:
+                # The same UID's existing systemd bus must be available before
+                # operator reconciliation changes any journal state.
+                user_env = systemd_user_environment()
+                unit = "gway-agent-" + digest[:32] + ".service"
+                # Stop first: a successful is-active check alone would race a pending start.
+                stopped = runner(["systemctl", "--user", "stop", unit],
+                                 capture_output=True, text=True, check=False, timeout=10, env=user_env)
+                missing_verified = False
+                if stopped.returncode != 0:
+                    # --collect may have garbage-collected the transient unit.
+                    # A failed stop is safe only when systemd explicitly says the
+                    # computed unit is absent; ambiguous failures remain blocked.
                     metadata = runner(
                         ["systemctl", "--user", "show", unit,
                          "--property=LoadState", "--property=ActiveState"],
@@ -548,11 +537,33 @@ def release(ref: str, at: str, *, state_dir: Path | None = None,
                     properties = dict(
                         line.split("=", 1) for line in metadata.stdout.splitlines()
                         if "=" in line)
-                    if (metadata.returncode != 0 or properties.get("LoadState") != "not-found"
-                            or properties.get("ActiveState") != "inactive"):
-                        raise ValueError("unit_inactive_unconfirmed")
-            elif state not in ("inactive", "failed"):
-                raise ValueError("unit_inactive_unconfirmed")
+                    if (metadata.returncode != 0 or
+                            properties.get("LoadState") != "not-found" or
+                            properties.get("ActiveState") != "inactive"):
+                        raise ValueError("unit_stop_unconfirmed")
+                    missing_verified = True
+                checked = runner(["systemctl", "--user", "is-active", unit],
+                                 capture_output=True, text=True, check=False, timeout=10, env=user_env)
+                state = checked.stdout.strip()
+                if checked.returncode == 0:
+                    raise ValueError("unit_inactive_unconfirmed")
+                if state == "unknown":
+                    # A collected transient unit can be absent after a verified
+                    # failed stop. Otherwise require independent systemd evidence;
+                    # a bare unknown must never imply inactivity.
+                    if not missing_verified:
+                        metadata = runner(
+                            ["systemctl", "--user", "show", unit,
+                             "--property=LoadState", "--property=ActiveState"],
+                            capture_output=True, text=True, check=False, timeout=10, env=user_env)
+                        properties = dict(
+                            line.split("=", 1) for line in metadata.stdout.splitlines()
+                            if "=" in line)
+                        if (metadata.returncode != 0 or properties.get("LoadState") != "not-found"
+                                or properties.get("ActiveState") != "inactive"):
+                            raise ValueError("unit_inactive_unconfirmed")
+                elif state not in ("inactive", "failed"):
+                    raise ValueError("unit_inactive_unconfirmed")
             # The accepted Codex result is uncertain. fsync an interruption
             # report before writing the release marker. A failure here keeps
             # the old accepted slot blocked. This does not attest host work.

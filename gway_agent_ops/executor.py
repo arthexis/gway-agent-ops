@@ -186,6 +186,16 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                         on_identity=journal.transition, claim_interrupt=journal.claim_interrupt,
                         acknowledge_interrupt=journal.acknowledge_interrupt)
                     binding = journal.confirm(process.returncode)
+                    if journal.classify()["quota_recovery_candidate"]:
+                        from .quota_suspension import persist
+                        suspended = persist(journal)
+                        # Do not enqueue a terminal failure or release the shared
+                        # claim. The fsynced suspension is the local slot boundary.
+                        return {"issue": key, "at": accepted["at"], "url": issue["url"],
+                                "status": "quota_suspended", "exit_code": 1,
+                                "reason": suspended["reason"],
+                                "suspended_at": suspended["suspended_at"],
+                                "admin_work_state": "not_attested"}
                     if process.returncode == 0:
                         try:
                             result_thread, _ = continuation.parse_events(process.stdout)
