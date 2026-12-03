@@ -140,3 +140,17 @@ def test_failed_park_retains_accepted_reservation(managed, monkeypatch):
         nonblocking.release(REF, AT, state_dir=state, runner=runner, automatic_absent=True)
     assert observation.observe(REF, AT, state_dir=state)["state"] == "accepted"
     assert path.exists()
+
+
+def test_enroll_idle_existing_checkout_for_future_dispatches(managed):
+    from gway_agent_ops.workspace_access import writer
+    _, path, state, _ = managed
+    assert p.binding(REF, AT, state) is None
+    assert p.enroll("arthexis/example", root=state)["state"] == "enrolled"
+    assert p.enroll("arthexis/example", root=state)["state"] == "enrolled"
+    assert p.binding(REF, AT, state) is None
+    initial = p.snapshot(path, "arthexis/example")
+    assert initial["provenance"]["origin"] == "enrolled"
+    with writer("arthexis/example", actor="remote", root=state):
+        with pytest.raises(BlockingIOError):
+            p.enroll("arthexis/example", root=state)
