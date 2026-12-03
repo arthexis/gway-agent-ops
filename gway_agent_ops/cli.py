@@ -73,6 +73,9 @@ def build_parser():
     writer.add_argument("--cwd")
     writer.add_argument("repository")
     writer.add_argument("argv", nargs=argparse.REMAINDER)
+    session = sub.add_parser("workspace-session-run", help="Run command under an existing MCP workspace session")
+    session.add_argument("session_id")
+    session.add_argument("argv", nargs=argparse.REMAINDER)
     lease = sub.add_parser("workspace-lease", help="Local repository lease adapter (activation gated)")
     lease.add_argument("action", choices=("acquire", "renew", "release", "reconcile", "status", "list", "archives"))
     lease.add_argument("repository", nargs="?")
@@ -348,6 +351,13 @@ def main(argv=None):
                         data["distributed_lease_recovery"] = distributed
                 except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
                     data["distributed_lease_recovery_error"] = "distributed_lease_recovery_failed"
+                try:
+                    from .workspace_sessions import sweep as sweep_sessions
+                    sessions = sweep_sessions(DEFAULT_STATE)
+                    if sessions["closed"] or sessions["unresolved"]:
+                        data["workspace_session_recovery"] = sessions
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
+                    data["workspace_session_recovery_error"] = "workspace_session_recovery_failed"
                 try:
                     from .nonblocking import tick_explicit
                     explicit = tick_explicit()
@@ -683,6 +693,14 @@ def main(argv=None):
         print(json_line(result) if args.json else
               (data["state"] if code == 0 else "Coordination reconciliation unavailable"))
         return code
+    if args.command == "workspace-session-run":
+        from .workspace_sessions import run as run_session
+        try:
+            command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+            return run_session(args.session_id, command)
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+            print("agent: workspace session unavailable", file=sys.stderr)
+            return 1
     if args.command == "workspace-lease":
         from .repository_leases import manage
         try:

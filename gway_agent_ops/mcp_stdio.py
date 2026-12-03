@@ -107,6 +107,18 @@ TOOLS += (
      "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}},
          "required": ["task_id"], "additionalProperties": False}, "annotations": {"readOnlyHint": False}},
 )
+# Session identifiers are correlation IDs, not additional credentials.
+TOOLS += tuple({
+    "name": "workspace_session_"+op,
+    "description": "Persistent repository session "+op+"; requires gway:execute for changes.",
+    "inputSchema": {"type":"object","properties":{
+        "session_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
+        **({"repository":{"type":"string"}} if op=="open" else {}),
+        **({"ttl":{"type":"integer","minimum":1,"maximum":86400}} if op in ("open","renew") else {})},
+        "required":["session_id"]+(["repository"] if op=="open" else []),
+        "additionalProperties":False},
+    "annotations":{"readOnlyHint":op=="status"}
+} for op in ("open","status","renew","close"))
 SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 
 
@@ -120,6 +132,14 @@ def call_tool(name, args, *, trace_id=None):
         raise ValueError("invalid_arguments")
     if "ref" in args and (type(args["ref"]) is not str or not REF.fullmatch(args["ref"])):
         raise ValueError("invalid_issue_ref")
+    if name.startswith("workspace_session_"):
+        from . import workspace_sessions as sessions
+        op=name.removeprefix("workspace_session_")
+        if op=="open":
+            return sessions.open_session(args["session_id"],args["repository"],ttl=args.get("ttl",1800))
+        if op=="renew":
+            return sessions.renew(args["session_id"],ttl=args.get("ttl",1800))
+        return (sessions.status if op=="status" else sessions.close)(args["session_id"])
     if name.startswith("task_"):
         from . import background
         from pathlib import Path
@@ -221,6 +241,9 @@ _SAFE_CODES = frozenset({
     "invalid_recurring_target", "invalid_recurring_interval",
     "recurring_interval_out_of_range", "unsafe_title_regex",
     "selector_required", "selector_conflict", "title_prefix_required",
+    "workspace_session_invalid", "workspace_session_not_enabled", "workspace_session_not_active",
+    "workspace_session_request_changed", "workspace_session_retired", "workspace_session_ttl_invalid",
+    "workspace_session_identity_conflict", "workspace_session_history_full",
     "invalid_definition_id", "definition_not_found", "invalid_max_runs",
     "invalid_no_progress_limit", "recurring_cancelled", "recurring_identity_conflict",
 })
