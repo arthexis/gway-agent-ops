@@ -308,6 +308,13 @@ def main(argv=None):
             else:
                 data = scheduler.tick()
                 try:
+                    from .stale_recovery import reconcile_orphan_grants
+                    recovered = reconcile_orphan_grants()
+                    if recovered["recovered"] or recovered["unresolved"]:
+                        data["stale_grants"] = recovered
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
+                    data["stale_grants_error"] = "stale_grant_recovery_failed"
+                try:
                     from .nonblocking import tick_explicit
                     explicit = tick_explicit()
                     if explicit:
@@ -741,7 +748,7 @@ def main(argv=None):
             data = execute(args.ref, repo=args.repo, at=args.at,
                            workspace_root=Path(workspace))
             status = data["status"]
-            code = 0 if status in ("finished", "yielded") else 1
+            code = 0 if status in ("finished", "yielded", "quota_suspended") else 1
             error = None if code == 0 else {"code": "codex_failed", "message": "Codex returned nonzero"}
         except (Busy, Duplicate, IssueRejected, ExecutionError, OSError, ValueError) as exc:
             status = ("busy" if isinstance(exc, Busy) else

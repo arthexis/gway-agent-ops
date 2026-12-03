@@ -85,7 +85,8 @@ def _local_admission(root, ref, at, source):
     if locked(root / "execution.lock"):
         return {"reason": "legacy_executor_active"}
     continuation = incoming(ref, at, root)
-    if pending_repo(ref, at, root) or (continuation is not None and source != "continuation"):
+    from .quota_suspension import pending_repo as quota_pending_repo
+    if quota_pending_repo(ref, root) or pending_repo(ref, at, root) or (continuation is not None and source != "continuation"):
         return {"reason": "suspended_continuation"}
     if source == "continuation" and continuation is None:
         raise ValueError("invalid_continuation")
@@ -168,8 +169,9 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
     # A replay must not contact systemd. Read/validate its marker only after
     # acquiring the submission gate to avoid observing an unflushed JSON file.
     if not marker.exists():
-        from .stale_recovery import reconcile_pending
+        from .stale_recovery import reconcile_pending, reconcile_orphan_grants
         reconcile_pending(state_dir=root, runner=runner)
+        reconcile_orphan_grants(state_dir=root)
     descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)

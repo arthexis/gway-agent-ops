@@ -115,3 +115,55 @@ def reconcile_pending(*, state_dir: Path | None = None,
         if outcome["state"] in ("released", "already_terminal"):
             retired.append(ref)
     return {"recovered": retired, "unresolved": unresolved_pending}
+
+
+
+# A mailbox-only grant can be legitimate while a caller waits for a grant.
+# The existing explicit submission expiry is 24h; older frozen identities
+# without any durable local request/acceptance can be retired, not relaunched.
+ORPHAN_GRACE = timedelta(hours=24)
+MAX_ORPHAN_BATCH = 8
+
+
+def reconcile_orphan_grants(*, state_dir=None, now=None):
+    from .coordination import configured, reconcile_terminal
+    from .observation import observe
+    from .capacity import locked, repo_lock
+    from .continuation import incoming
+    from .dispatch import timestamp
+    import sqlite3
+    root = Path(state_dir or DEFAULT_STATE)
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None or current.utcoffset() is None:
+        raise ValueError("timezone_required")
+    result = {"recovered": [], "unresolved": []}
+    # Do not create a new mailbox for recovery.
+    from .coordination import DB
+    if not (root / DB).is_file() or (root / DB).is_symlink():
+        return result
+    box = configured(root)
+    if box is None:
+        return result
+    cutoff = timestamp((current - ORPHAN_GRACE).isoformat())
+    # Inspect a read-only snapshot of candidate identities. Reconciliation
+    # rechecks exact identity under the normal submission/repository locks.
+    with box.tx() as db:
+        candidates = [dict(row) for row in db.execute(
+            "SELECT ref, at FROM intents WHERE state='reserved' AND at<=? ORDER BY at, identity",
+            (cutoff,))]
+    for item in candidates:
+        if len(result["recovered"]) + len(result["unresolved"]) >= MAX_ORPHAN_BATCH:
+            break
+        ref, at = item["ref"], item["at"]
+        try:
+            if (observe(ref, at, state_dir=root)["state"] != "unknown"
+                    or incoming(ref, at, root) is not None):
+                continue
+            if locked(root / "execution.lock") or locked(repo_lock(root, ref)):
+                result["unresolved"].append(ref)
+                continue
+            reconcile_terminal(ref, at, root=root, orphan_only=True)
+            result["recovered"].append(ref)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
+            result["unresolved"].append(ref)
+    return result

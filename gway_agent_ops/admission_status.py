@@ -25,6 +25,10 @@ def status(*, state_dir: Path | None = None) -> dict:
             deferred.append({key: outcome[key] for key in ("issue", "at", "state", "reason",
                              "coordination_release_pending") if key in outcome})
     pending = {"explicit_submissions": deferred} if deferred else {}
+    from .quota_suspension import public_status
+    suspended = public_status(root)
+    if suspended:
+        pending["quota_suspensions"] = suspended
     active = unresolved(root)
     legacy_busy = locked(root / "execution.lock")
     # A lock held without a corresponding durable identity is ambiguous:

@@ -293,7 +293,7 @@ def exchange(request,*,root=DEFAULT_STATE):
     return result
 
 
-def reconcile_terminal(ref,at,*,root=None):
+def reconcile_terminal(ref,at,*,root=None,orphan_only=False):
     """Owner-only reconciliation of a settled or never-launched exact claim."""
     import fcntl
     from .capacity import repo_lock
@@ -312,6 +312,12 @@ def reconcile_terminal(ref,at,*,root=None):
         try:
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
             state=observe(ref,at,state_dir=root)
+            if orphan_only:
+                from .capacity import locked
+                require(state.get("state") == "unknown" and not locked(root / "execution.lock"))
+                # Never cancel a frozen continuation identity waiting for its grant.
+                from .continuation import incoming
+                require(incoming(ref,at,root) is None)
             # Unknown plus no request/acceptance under both locks proves
             # no launch occurred; pending (ungranted) intents cannot retire.
             require(state.get("state") in ("unknown","released","preacceptance_failed") or
@@ -321,6 +327,8 @@ def reconcile_terminal(ref,at,*,root=None):
             with box.tx() as db:
                 row=db.execute("SELECT * FROM intents WHERE identity=?",(identity,)).fetchone()
                 require(row is not None and row["repo"]==repo and row["state"] in ("reserved","terminal","released"))
+                if orphan_only:
+                    require(row["ref"] == ref and row["at"] == at and row["state"] == "reserved")
                 claim=_claim(row)
             box.terminal(ref,at,claim)
             return {"issue":ref,"at":at,"state":"coordination_release_recorded"}

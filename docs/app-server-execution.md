@@ -104,3 +104,28 @@ P3.1 does not change admission, reporting, capacity or continuation behavior.
 P3.2 must persist the suspended record before releasing any slot, and P3.3/4
 must verify current policy, binding, authoritative ordinaryUsageAllowed,
 both fresh quota windows and coordination before resuming.
+
+
+## P3.2 — durable quota suspension and orphan grants
+
+An exact reaped quota failure is fsynced under dispatch/quota-suspensions
+before returning a quota_suspended segment. The accepted dispatch is not
+terminal; no failure report is created. Local inference capacity is free,
+but its repository remains excluded from fresh admission and the shared
+Watchtower claim stays reserved. The private account partition and exact
+turn are bound to the journal. Status exposes only sanitized suspensions.
+No auto-resume or account-wide coordination in this increment.
+
+A mailbox-only Watchtower grant with no local request or acceptance and
+older than 24 hours can be retired by reconcile_orphan_grants at scheduler
+ticks or fresh submission. Exact identity, no local request, no frozen
+continuation, and repository/submission locks are rechecked; no live unit
+is stopped. At most eight candidate outcomes per pass. A recorded release
+still requires Watchtower acknowledgment. Legitimate quota suspensions are
+not orphan grants. This is not an age-only timeout for accepted executions.
+
+Automatic stash is deliberately not performed: a mailbox-only grant has no
+owned local checkout, while accepted work may have independent jobs or
+uncommitted changes. Workspace checkpoint/isolation before new work on an
+abandoned accepted checkout needs separate ownership and background-writer
+evidence; do not mutate a shared/user checkout on elapsed time alone.
