@@ -31,6 +31,24 @@ jobs:
           agent issue --help
           python -m pytest -q tests
           python -m compileall -q gway_agent_ops scripts/gway
+      - name: Exercise installed reservation CLI outside the source tree
+        run: |
+          set -eu
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          export HOME="$fixture"
+          unset PYTHONPATH GWAY_RESERVATION
+          cd "$fixture"
+          python -I -m gway_agent_ops.reservation_bundle
+          gway-reserve status repo:arthexis/example | python -c 'import json,sys; r=json.load(sys.stdin); assert r["state"] == "free" and r["scope"] == "local"'
+          gway-reserve list --repositories | python -c 'import json,sys; assert json.load(sys.stdin) == []'
+          gway-reserve run audio:ci -- python -c 'print("reserved command")'
+          export GWAY_RESERVATION=$(gway-reserve acquire audio:ci --owner ci --ttl 120 | python -c 'import json,sys; print(json.load(sys.stdin)["reservation"])')
+          gway-reserve renew audio:ci --ttl 180
+          gway-reserve run audio:ci -- python -c 'import os; assert "GWAY_RESERVATION" not in os.environ'
+          gway-reserve release audio:ci
+          unset GWAY_RESERVATION
+          gway-reserve status audio:ci | python -c 'import json,sys; assert json.load(sys.stdin)["state"] == "free"'
       - name: Check existing shell helper
         run: |
           bash -n scripts/gway/operator-log.sh

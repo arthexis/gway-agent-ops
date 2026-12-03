@@ -89,3 +89,35 @@ def test_expired_repository_lease_requires_preservation(tmp_path, monkeypatch):
                 pytest.fail("expired token")
         r.manage("release", "arthexis/example", token=row["reservation"], root=root)
     assert not r.present(root, REF)
+
+
+def test_projection_distinguishes_local_dispatch_and_lease(tmp_path, monkeypatch):
+    root = tmp_path / "state"
+    from gway_agent_ops.dispatch import _private_directory
+    _private_directory(root)
+    monkeypatch.setattr(coordination, "configured", lambda *args: None)
+    monkeypatch.setattr(coordination, "coordination_status", lambda: {"mode": "legacy"})
+    assert r.manage("status", "arthexis/example", root=root)["state"] == "free"
+    with admission(REF, timestamp(), state_dir=root):
+        assert r.manage("status", "arthexis/example", root=root)["state"] == "locked"
+    assert r.manage("status", "arthexis/example", root=root)["state"] == "dispatch_reserved"
+    assert r.manage("list", root=root) == []
+
+
+def test_inventory_reports_live_and_expired_without_bearer(tmp_path, monkeypatch):
+    from gway_agent_ops.dispatch import _private_directory
+    root = tmp_path / "state"
+    _private_directory(root)
+    monkeypatch.setattr(coordination, "configured", lambda *args: None)
+    monkeypatch.setattr(coordination, "coordination_status", lambda: {"mode": "legacy"})
+    background._atomic(root/"repository-leases-enabled.json",
+                       {"schema":1,"mode":"local-only","admission_migrated":True})
+    with patch("gway_reserve.core.time.monotonic_ns", return_value=0):
+        lease = r.manage("acquire", "arthexis/example", owner="remote", ttl=1, root=root)
+        view = r.manage("list", root=root)
+        assert len(view) == 1 and view[0]["state"] == "reserved"
+        assert lease["reservation"] not in str(view) and "digest" not in view[0]
+    with patch("gway_reserve.core.time.monotonic_ns", return_value=2*10**9):
+        view = r.manage("status", "arthexis/example", root=root)
+        assert view["state"] == "reconcile_required"
+        assert r.manage("list", root=root)[0]["state"] == "reconcile_required"
