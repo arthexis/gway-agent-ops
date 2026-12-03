@@ -17,7 +17,7 @@ from .dispatch import DEFAULT_STATE, _private_directory, timestamp
 from .reporting import _key, _write
 
 SCHEMA = 1
-PHASES = frozenset({"preparing", "executing", "finalizing", "uncertain"})
+PHASES = frozenset({"preparing", "executing", "waiting_for_operator", "finalizing", "uncertain"})
 HEARTBEAT_SECONDS = 60
 STALE_SECONDS = 150
 MAX_BYTES = 2048
@@ -25,6 +25,7 @@ MAX_BYTES = 2048
 _SUMMARIES = {
     "preparing": "Runner preparing the invocation",
     "executing": "Runner waiting for the Codex invocation",
+    "waiting_for_operator": "Native Codex question awaiting an operator response",
     "finalizing": "Codex returned; runner persisting the final report",
     "uncertain": "Runner stopped without confirmed terminal report",
 }

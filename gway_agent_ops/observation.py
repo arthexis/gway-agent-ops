@@ -107,6 +107,8 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None) -> dict:
         return {"issue": ref, "at": at, "state": "yielded", "exit_code": 0,
                 "segment_terminal": True, "execution_terminal": False,
                 "task_id": yielded["task_id"], "continuation_at": yielded["next_at"],
+                **({"wait_state": yielded.get("stopped") or ("operator_answered" if yielded.get("answer_digest") else "waiting_for_operator"),
+                    "request_id": yielded["task_id"]} if yielded.get("kind") == "operator" else {}),
                 **admission, **_provenance(root, ref, at)}
     result = {"issue": ref, "at": at, "state": "accepted", **admission,
               **_provenance(root, ref, at)}

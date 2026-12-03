@@ -23,6 +23,15 @@ def add_arguments(parser):
         modes.add_argument("--wait", action="store_true")
         modes.add_argument("--yield", dest="yield_task", action="store_true")
         command.add_argument("--json", action="store_true")
+    ask = sub.add_parser("ask", help="Yield a managed turn for an operator response")
+    ask.add_argument("title")
+    ask.add_argument("--message", required=True)
+    ask.add_argument("--request-id", required=True)
+    ask.add_argument("--expires-at", required=True)
+    ask.add_argument("--choice", action="append", default=[])
+    ask.add_argument("--multiple", action="store_true")
+    ask.add_argument("--allow-text", action="store_true")
+    ask.add_argument("--json", action="store_true")
     slow = sub.add_parser("slow-run", help="Run a trusted local command under a hard CPU cap")
     slow.add_argument("--cpu-percent", type=int)
     slow.add_argument("--wait-resources", type=int, default=0)
@@ -46,7 +55,12 @@ def run(args):
             print(f"slow-mode: {exc}", file=sys.stderr)
             return 1
     try:
-        if action == "yield":
+        if action == "ask":
+            from .operator_requests import ask
+            data = {"yield_marker": ask(request_id=args.request_id, expires_at=args.expires_at,
+                    title=args.title, message=args.message, choices=args.choice,
+                    multiple=args.multiple, allow_text=args.allow_text), "request_id": args.request_id}
+        elif action == "yield":
             from .continuation import yield_marker
             data = {"yield_marker": yield_marker(args.task_id), "task_id": args.task_id}
         elif action in ("download", "extract"):
@@ -67,7 +81,7 @@ def run(args):
             data = getattr(background, action)(args.task_id)
         code = 1 if data.get("state") in ("failed", "cancelled") else 0
         result = envelope("task " + action, "ok" if code == 0 else "error", data=data)
-    except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, __import__("subprocess").SubprocessError) as exc:
         code = 1
         error = str(exc) if type(exc) is background.TaskError else "background_unavailable"
         result = envelope("task " + action, "error", error={"code": error})
