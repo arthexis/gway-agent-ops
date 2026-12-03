@@ -1,0 +1,158 @@
+"""Coordinated, bounded account recovery observations; never resumes a turn."""
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import secrets
+
+from . import background, coordination as c
+from .dispatch import DEFAULT_STATE, _private_directory, timestamp
+from .adaptive_budget import context_id
+from .runtime import runtime_context
+from .pickup_budget import read_live_budgets_diagnostic
+from .pickup_policy import budget_decision
+
+FILE="quota-probe.json"
+OUTCOMES=("eligible","denied","unknown")
+LOCAL_INTERVAL=timedelta(minutes=5)
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def classify(diagnostic, *, now):
+    if type(diagnostic) is not dict:
+        return "unknown"
+    authority=diagnostic.get("authority")
+    if type(authority) is not dict or authority.get("account_match") is not True or authority.get("bucket")!="codex":
+        return "unknown"
+    if (authority.get("ordinary_usage_allowed") is False or authority.get("spend_control_reached") is True
+            or authority.get("rate_limit_reached") is True):
+        return "denied"
+    if (diagnostic.get("stage")!="ok" or authority.get("ordinary_usage_allowed") is not True
+            or authority.get("spend_control_reached") not in (None,False)
+            or authority.get("rate_limit_reached") is not False):
+        return "unknown"
+    budgets=diagnostic.get("budgets")
+    if type(budgets) is not dict or set(budgets)!={"five_hour","weekly"}:
+        return "unknown"
+    if any(type(v) is not dict or v.get("source")!="codex_app_server_rate_limits" for v in budgets.values()):
+        return "unknown"
+    if budgets["five_hour"].get("observed_at") != budgets["weekly"].get("observed_at"):
+        return "unknown"
+    decision=budget_decision(budgets,now=now,max_age=timedelta(seconds=30))
+    return {"eligible":"eligible","budget_exhausted":"denied"}.get(decision,"unknown")
+
+
+def _load(root):
+    try:
+        row=background._read(root/FILE)
+    except FileNotFoundError:
+        return None
+    if (type(row) is not dict or row.get("schema")!=1
+            or not c.matches(c.HEX,row.get("account")) or not c.matches(c.HEX,row.get("nonce"))
+            or not c.matches(c.TOKEN,row.get("epoch"))
+            or row.get("phase") not in ("requested","started","completed","released")):
+        raise ValueError("quota_probe_record_invalid")
+    if row["phase"] in ("completed","released"):
+        if row.get("outcome") not in OUTCOMES:
+            raise ValueError("quota_probe_record_invalid")
+        timestamp(row["observed_at"])
+    if row["phase"] in ("started","completed","released"):
+        claim=row.get("claim")
+        if (type(claim) is not dict or set(claim)!={"identity","node","token","kind"}
+                or claim["kind"]!="quota_probe" or not c.matches(c.TOKEN,claim["token"])
+                or not c.matches(c.NODE,claim["node"])
+                or claim["identity"]!=c.quota_keys(row["account"],row["nonce"])[1]):
+            raise ValueError("quota_probe_record_invalid")
+    return row
+
+
+def _save(root,row):
+    background._atomic(root/FILE,row)
+
+
+def _public(row,state):
+    return {"state":state,**({"outcome":row["outcome"],"observed_at":row["observed_at"]}
+                            if row and row["phase"] in ("completed","released") else {})}
+
+
+def _demand(root):
+    from .quota_suspension import active
+    return {row["account"] for row in active(root)}
+
+
+def _current():
+    ctx=runtime_context()
+    return ctx,context_id(runtime=lambda:ctx)
+
+
+def tick(root=None,*,reader=read_live_budgets_diagnostic):
+    """At most one probe; no replay after uncertain process start.
+
+    On loss of a started receipt, the central claim is intentionally retained.
+    Completed receipts can settle without any additional account read.
+    """
+    root=Path(root or DEFAULT_STATE)
+    box=c.configured(root)
+    if box is None or (box.config.get("quota_probe_coordination") is not True
+                       and not (root/FILE).exists()):
+        return {"state":"disabled"}
+    _private_directory(root)
+    with background._lock(root/"quota-probe.lock",nonblocking=True):
+        row=_load(root)
+        if row and row["epoch"]!=box.config["epoch"]:
+            raise ValueError("quota_probe_epoch_changed")
+        if row and row["phase"]=="started":
+            return _public(row,"probe_unconfirmed")
+        if row and row["phase"]=="completed":
+            state,_=box.quota_submission(row["account"],row["nonce"],create=False)
+            if state=="released":
+                row={**row,"phase":"released"}
+                _save(root,row)
+                return _public(row,"released")
+            box.quota_terminal(row["account"],row["nonce"],row["claim"],row["outcome"])
+            return _public(row,"release_pending")
+        enabled=box.config.get("quota_probe_coordination") is True
+        demand=_demand(root) if enabled else set()
+        try:
+            ctx,account=_current() if demand else (None,None)
+        except (OSError,ValueError,RuntimeError,KeyError,TypeError):
+            ctx,account=None,None
+        if row is None or row["phase"]=="released":
+            if account not in demand or not enabled:
+                return _public(row,"idle")
+            if row and row["account"]==account:
+                observed=datetime.fromisoformat(row["observed_at"].replace("Z","+00:00"))
+                if _now()-observed<LOCAL_INTERVAL:
+                    return _public(row,"cooldown")
+            row={"schema":1,"account":account,"nonce":secrets.token_hex(32),
+                 "epoch":box.config["epoch"],"phase":"requested"}
+            _save(root,row)
+        needed=enabled and account==row["account"] and account in demand
+        state,claim=box.quota_submission(row["account"],row["nonce"],create=needed)
+        if state=="absent" and not needed:
+            # No mailbox request ever committed, no possible grant.
+            (root/FILE).unlink()
+            background._sync_dir(root)
+            return {"state":"idle"}
+        if state!="reserved":
+            return _public(row,state if state in ("pending","contended") else "probe_unconfirmed")
+        # Persist before any possible RPC. Even a process crash cannot
+        # cause another read under this grant.
+        row={**row,"claim":claim,"phase":"started"}
+        _save(root,row)
+        outcome="unknown"
+        if needed:
+            result=reader(context=ctx)
+            if type(result) is not dict or result.get("stage")=="cleanup" or result.get("reason")=="unreaped_child":
+                return _public(row,"probe_unconfirmed")
+            try:
+                _,after=_current()
+                if after==row["account"] and context_id(runtime=lambda:ctx)==row["account"]:
+                    outcome=classify(result,now=_now())
+            except (OSError,ValueError,RuntimeError,KeyError,TypeError):
+                pass
+        row={**row,"phase":"completed","outcome":outcome,"observed_at":_now().isoformat()}
+        _save(root,row)
+        box.quota_terminal(row["account"],row["nonce"],claim,outcome)
+        return _public(row,"release_pending")
