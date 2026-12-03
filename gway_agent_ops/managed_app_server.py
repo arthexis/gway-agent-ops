@@ -23,6 +23,8 @@ from .app_server_transport import (Unconfirmed, Wire, _rpc, initialize,
 FLAG = Path.home() / ".config/gway-agent-ops/managed-app-server.enabled"
 MAX_QUESTIONS = 128
 MAX_FINAL = 256 * 1024
+INTERRUPT_RPC_ID = 4
+INTERRUPT_POLL_SECONDS = 0.25
 
 
 def enabled():
@@ -65,7 +67,8 @@ def _terminal_output(thread, final, status):
 
 
 def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=lambda: True,
-             on_wait=lambda waiting: None, on_identity=lambda *a, **kw: None):
+             on_wait=lambda waiting: None, on_identity=lambda *a, **kw: None,
+             claim_interrupt=lambda *a: False, acknowledge_interrupt=lambda *a: None):
     """Return legacy JSONL evidence only after the exact turn is terminal.
 
     A native server request is not a continuation marker. It is handled on
@@ -102,6 +105,9 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
     final = ""
     final_seen = False
     pending_reply = None
+    interrupt_sent = False
+    interrupt_acked = False
+    next_interrupt_poll = 0.0
 
     def stop_wait():
         nonlocal active
@@ -115,7 +121,23 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
             # Consume notifications before a queued answer. Never use an
             # answer after observed completion/resolution or disconnection.
             message = early.pop(0) if early else wire.receive()
+            # An already-received matching terminal always wins the race.
+            params = message.get("params") if message is not None else None
+            terminal = (message is not None and message.get("method") == "turn/completed"
+                        and type(params) is dict and params.get("threadId") == thread
+                        and type(params.get("turn")) is dict and params["turn"].get("id") == turn)
+            now = time.monotonic()
+            if not interrupt_sent and not terminal and now >= next_interrupt_poll:
+                next_interrupt_poll = now + INTERRUPT_POLL_SECONDS
+                if claim_interrupt(thread, turn):
+                    interrupt_sent = True
+                    pending_reply = None
+                    stop_wait()
+                    wire.send({"id": INTERRUPT_RPC_ID, "method": "turn/interrupt",
+                               "params": {"threadId": thread, "turnId": turn}})
             if message is None:
+                if interrupt_sent:
+                    continue
                 if pending_reply is None:
                     try:
                         batch, answer = results.get_nowait()
@@ -141,9 +163,20 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
             method = message.get("method")
             p = message.get("params")
             if "id" in message:
+                if method is None and interrupt_sent and type(message.get("id")) is int and message["id"] == INTERRUPT_RPC_ID:
+                    if interrupt_acked or "error" in message or type(message.get("result")) is not dict:
+                        raise Unconfirmed("app_server_interrupt_unconfirmed")
+                    acknowledge_interrupt(thread, turn)
+                    interrupt_acked = True
+                    continue
                 if method != native.METHOD:
                     raise Unconfirmed("app_server_local_approval_or_unsupported_rpc")
                 batch = native.parse(message, session=session)
+                if interrupt_sent:
+                    if batch is None or batch.thread != thread or batch.turn != turn:
+                        raise Unconfirmed("app_server_unsupported_question")
+                    # Never answer a question after requesting interruption.
+                    continue
                 if (batch is None or batch.thread != thread or batch.turn != turn
                         or active is not None or (running is not None and running.is_alive())
                         or len(handled) >= MAX_QUESTIONS or not guard()):
@@ -235,7 +268,8 @@ def run(executable, *, prompt, cwd, environment, timeout, prior=None, guard=enab
         stderr=subprocess.DEVNULL, start_new_session=True)
     try:
         result = run_turn(Wire(process, deadline), cwd=cwd, prompt=prompt, prior=prior,
-                          guard=guard, on_wait=on_wait, on_identity=on_identity)
+                          guard=guard, on_wait=on_wait, on_identity=on_identity,
+                          claim_interrupt=claim_interrupt, acknowledge_interrupt=acknowledge_interrupt)
     except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError):
         raise Unconfirmed("app_server_transport_unconfirmed") from None
     finally:

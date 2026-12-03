@@ -183,7 +183,8 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                         cwd=resolved, environment=environment, timeout=timeout_seconds,
                         prior=prior["thread"] if prior else None, guard=app_server_guard,
                         on_wait=lambda waiting: progress.mark("waiting_for_operator" if waiting else "executing"),
-                        on_identity=journal.transition)
+                        on_identity=journal.transition, claim_interrupt=journal.claim_interrupt,
+                        acknowledge_interrupt=journal.acknowledge_interrupt)
                     binding = journal.confirm(process.returncode)
                     if process.returncode == 0:
                         try:
@@ -222,6 +223,10 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                     yielded = continuation.YIELD.fullmatch(output.strip())
                     asked = continuation.ASK.fullmatch(output.strip())
                     if yielded or asked:
+                        if use_app_server and binding.get("interrupt") is not None:
+                            # Cancellation racing a successful yield must not schedule more work.
+                            progress.mark("uncertain")
+                            raise ExecutionError("app_server_interrupted_continuation_unconfirmed")
                         marker = asked or yielded
                         row = continuation.persist(key, accepted["at"], task_id=marker[1],
                             thread=thread, issue=issue, workspace=resolved,

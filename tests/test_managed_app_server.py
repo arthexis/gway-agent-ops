@@ -249,3 +249,56 @@ def test_executor_refuses_unjournaled_success(fixture, monkeypatch):
         executor.execute(REF, at=AT, workspace_root=state, state_dir=state,
             runtime=runtime, resolver=lambda *a, **kw: issue)
     assert observation.observe(REF, AT, state_dir=state)["state"] == "accepted"
+
+
+
+def test_interrupt_on_original_connection_waits_for_exact_terminal(tmp_path):
+    class InterruptWire(FakeWire):
+        def send(self, msg):
+            super().send(msg)
+            if msg.get("method") == "turn/interrupt":
+                self.inbox.append({"id": 4, "result": {}})
+                self.inbox.append(notice("turn/completed", threadId=THREAD,
+                    turn={"id": OTHER, "status": "completed"}))
+                self.inbox.append(notice("turn/completed", threadId=THREAD,
+                    turn={"id": TURN, "status": "interrupted"}))
+    wire = InterruptWire(tmp_path, question=False, auto_finish=False)
+    ack = []
+    stages = []
+    result = m.run_turn(wire, cwd=tmp_path, prompt="work",
+        claim_interrupt=lambda thread, turn: (thread, turn) == (THREAD, TURN),
+        acknowledge_interrupt=lambda *ids: ack.append(ids),
+        on_identity=lambda phase, **kw: stages.append((phase, kw)))
+    assert result.returncode == 1 and ack == [(THREAD, TURN)]
+    assert [x for x in wire.sent if x.get("method") == "turn/interrupt"] == [
+        {"id": 4, "method": "turn/interrupt", "params": {"threadId": THREAD, "turnId": TURN}}]
+    assert stages[-1][1]["status"] == "interrupted"
+
+
+def test_interrupt_ack_alone_is_not_terminal(tmp_path):
+    class AckWire(FakeWire):
+        def send(self, msg):
+            super().send(msg)
+            if msg.get("method") == "turn/interrupt":
+                self.inbox.append({"id": 4, "result": {}})
+                self.deadline = time.monotonic() + .05
+    wire = AckWire(tmp_path, question=False, auto_finish=False)
+    stages = []
+    with pytest.raises(m.Unconfirmed, match="fixture timeout"):
+        m.run_turn(wire, cwd=tmp_path, prompt="work", claim_interrupt=lambda *ids: True,
+                   on_identity=lambda phase, **kw: stages.append(phase))
+    assert stages == ["launch_pending", "acknowledged"]
+
+
+def test_interrupt_never_answers_pending_question(tmp_path):
+    class CancelWire(FakeWire):
+        def send(self, msg):
+            super().send(msg)
+            if msg.get("method") == "turn/interrupt":
+                self.inbox.append(notice("turn/completed", threadId=THREAD,
+                    turn={"id": TURN, "status": "interrupted"}))
+    wire = CancelWire(tmp_path, auto_finish=False)
+    result = m.run_turn(wire, cwd=tmp_path, prompt="work", worker=answer,
+                       claim_interrupt=lambda *ids: True)
+    assert result.returncode == 1
+    assert not any(msg.get("id") == 7 for msg in wire.sent)

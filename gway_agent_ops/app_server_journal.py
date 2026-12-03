@@ -79,6 +79,9 @@ class Journal:
             if stage >= 3 and (row.get("terminal_status") not in TERMINAL
                     or (row.get("error_code") is not None and row["error_code"] not in ERROR_CODES)):
                 raise ValueError("invalid_terminal")
+            interrupt = row.get("interrupt")
+            if interrupt is not None and (stage < 2 or interrupt not in ("requested", "sent", "acknowledged")):
+                raise ValueError("invalid_interrupt_state")
             return row
         except (OSError, ValueError, TypeError, KeyError):
             raise Unconfirmed("app_server_journal_unavailable") from None
@@ -111,6 +114,44 @@ class Journal:
                 background._atomic(self.path, row)
         except (OSError, ValueError, TypeError, KeyError):
             raise Unconfirmed("app_server_journal_unavailable") from None
+
+    def request_interrupt(self):
+        """Same-owner local control only; enqueue against an acknowledged dispatch.
+
+        No process signalling, no new connection and no authorization to resume.
+        The live worker is the only consumer; a dead worker cannot send the RPC.
+        """
+        self.read()  # never create a directory/lock for an unknown dispatch
+        with background._lock(self.lock):
+            row = self.read()
+            if row["phase"] != "acknowledged":
+                return {"state": "turn_not_interruptible", "release_authorized": False}
+            if row.get("interrupt") is None:
+                row.update(interrupt="requested", updated_at=timestamp())
+                background._atomic(self.path, row)
+            return {"state": "interrupt_" + row["interrupt"], "release_authorized": False}
+
+    def claim_interrupt(self, thread_id, turn_id):
+        """Write the single-send intent before the original pipe is used."""
+        with background._lock(self.lock):
+            row = self.read()
+            if (row["phase"] != "acknowledged" or row["thread_id"] != thread_id
+                    or row["turn_id"] != turn_id):
+                raise Unconfirmed("app_server_interrupt_identity")
+            if row.get("interrupt") != "requested":
+                return False
+            row.update(interrupt="sent", updated_at=timestamp())
+            background._atomic(self.path, row)
+            return True
+
+    def acknowledge_interrupt(self, thread_id, turn_id):
+        with background._lock(self.lock):
+            row = self.read()
+            if (row["phase"] != "acknowledged" or row["thread_id"] != thread_id
+                    or row["turn_id"] != turn_id or row.get("interrupt") != "sent"):
+                raise Unconfirmed("app_server_interrupt_identity")
+            row.update(interrupt="acknowledged", updated_at=timestamp())
+            background._atomic(self.path, row)
 
     def confirm(self, returncode):
         """Only a reaped, matching terminal result may enter existing reporting."""

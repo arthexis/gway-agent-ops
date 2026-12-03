@@ -45,3 +45,21 @@ large/paginated histories remain unavailable rather than silently substituting
 another turn. A later increment may add bounded pagination. Interrupt must be
 delivered to the original live connection (not blindly resume a thread on a
 new server). No inference or automatic retry is performed.
+
+
+## Local interruption
+
+`agent app-server-interrupt OWNER/REPO#NUMBER --at TIMESTAMP --json` is a
+same-owner local request (not a new MCP surface or remote authorization).
+It requires an acknowledged journal and atomically records a single request.
+The original worker polls at most four times per second, claims the exact
+thread/turn and persists send intent before issuing one `turn/interrupt`
+RPC on its existing pipe. Duplicate requests do not resend. Pending operator
+answers are discarded once claimed; privileged requests remain unanswered.
+An acknowledgment is not termination, release, reporting, or retry authority.
+A matching terminal notification and process cleanup are still required.
+If cancellation races a successful yield, keep the dispatch unresolved rather
+than start another segment. A dead worker cannot consume a request; use
+read-only inspection and existing explicit recovery procedures. No separate
+credential or listener is introduced; same-user processes are not an OS
+security boundary.
