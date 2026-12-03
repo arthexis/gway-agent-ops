@@ -181,3 +181,21 @@ and records provenance only for future dispatches, never an old identity.
 Direct systemd recovery also acquires the repository lock and supports
 recover-direct --park for an exact attested stopped worker. No automatic
 enrollment, restoration, or forced takeovers.
+
+
+### Independent reservation infrastructure
+
+The generic reservation library lives in arthexis/gway-reserve (PR #1).
+It uses the exact existing repository flock path. AgentOps optionally
+uses the installed library's path helper and fails closed if its result
+differs from the compatibility path. No mandatory private Git dependency
+or runtime installation is introduced in this increment.
+
+During migration, gway-reserve run repo:OWNER/REPO -- COMMAND delegates
+to the existing AgentOps workspace-run adapter, preserving durable
+accepted/suspended admission checks. Generic device/audio/service leases
+are independent of AgentOps. Persistent repository leases remain disabled
+until every admission path respects the shared lease state. Do not
+introduce a second authority or bypass the adapter. Next: pinned release
+installation and migration of repository leases, remote multi-call
+sessions and eventual Watchtower federation.
