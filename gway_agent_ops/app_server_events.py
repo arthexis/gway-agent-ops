@@ -35,7 +35,7 @@ def _identity(value):
 
 
 def _error(value):
-    if type(value) is not dict:
+    if type(value) is not dict or type(value.get("message")) is not str:
         return None
     code = value.get("codexErrorInfo")
     return code if type(code) is str and code in ERROR_CODES else None
@@ -50,7 +50,8 @@ def lifecycle_event(message):
         return None
     if method == "error":
         if (not _identity(p.get("turnId")) or type(p.get("willRetry")) is not bool
-                or type(p.get("error")) is not dict):
+                or type(p.get("error")) is not dict
+                or type(p["error"].get("message")) is not str):
             return None
         return LifecycleEvent("error", p["threadId"], p["turnId"],
                               error_code=_error(p["error"]), will_retry=p["willRetry"])

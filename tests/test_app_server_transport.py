@@ -108,3 +108,46 @@ def test_quota_diagnostic_cli_preserves_degraded_exit(monkeypatch, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "degraded"
     assert result["data"]["reason"] == "app_server_disconnected"
+
+
+
+def test_overflow_float_is_not_finite():
+    with pytest.raises(ValueError, match="invalid_rpc_constant"):
+        rpc._decode(b'{"value":1e999}\n')
+
+
+def test_read_deadline_with_silent_child():
+    with subprocess.Popen([sys.executable, "-u", "-c", "import time; time.sleep(10)"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        try:
+            wire = rpc.Wire(child, time.monotonic() + 0.1)
+            with pytest.raises(rpc.Unconfirmed, match="deadline"):
+                while True:
+                    wire.receive()
+        finally:
+            child.terminate()
+
+
+def test_aggregate_limit_rejects_large_response():
+    with subprocess.Popen([sys.executable, "-u", "-c", "print('{}' * 100)"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        wire = rpc.Wire(child, time.monotonic() + 3, max_total=16)
+        with pytest.raises(rpc.Unconfirmed, match="output_limit"):
+            while True:
+                wire.receive()
+
+
+def test_initial_buffer_bound_and_provider_error_redaction():
+    wire = Mock()
+    wire.receive.return_value = {"method": "notice", "params": {}}
+    with pytest.raises(rpc.Unconfirmed, match="start_event_limit"):
+        rpc._rpc(wire, 1, "initialize", {}, buffer=[])
+    wire.receive.return_value = {"id": 1, "error": {"message": "private payload"}}
+    with pytest.raises(rpc.Unconfirmed, match="^app_server_rpc_error$"):
+        rpc._rpc(wire, 1, "initialize", {})
+
+
+def test_version_guard_rejects_drift_without_raw_output():
+    with patch.object(rpc.subprocess, "run", return_value=Mock(stdout="future version private")):
+        with pytest.raises(ValueError, match="^unsupported_codex_native_protocol$"):
+            rpc.verify_version("codex", {})

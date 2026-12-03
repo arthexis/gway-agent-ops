@@ -4,6 +4,7 @@ Callers own process lifecycle, policy, and server-request handling. No implicit
 reconnect or turn replay. A new connection requires explicit reconciliation.
 """
 import json
+import math
 import os
 import select
 import subprocess
@@ -52,10 +53,18 @@ def _invalid_constant(value):
     raise ValueError("invalid_rpc_constant")
 
 
+def _finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("invalid_rpc_constant")
+    return number
+
+
 def _decode(raw):
     if len(raw) > MAX_LINE or not raw.endswith(b"\n"):
         raise ValueError("invalid_rpc_frame")
-    message = json.loads(raw, object_pairs_hook=_unique, parse_constant=_invalid_constant)
+    message = json.loads(raw, object_pairs_hook=_unique,
+                         parse_constant=_invalid_constant, parse_float=_finite_float)
     if type(message) is not dict:
         raise ValueError("invalid_rpc_message")
     return message

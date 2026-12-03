@@ -42,3 +42,13 @@ def test_malformed_identity_status_and_request_fail_closed():
     data = fixtures()["error"]
     data["params"]["threadId"] = "invalid"
     assert lifecycle_event(data) is None
+
+
+
+def test_malformed_error_cannot_become_quota_terminal():
+    data = fixtures()["terminal"]
+    del data["params"]["turn"]["error"]["message"]
+    assert not lifecycle_event(data).quota_terminal
+    data = fixtures()["error"]
+    del data["params"]["error"]["message"]
+    assert lifecycle_event(data) is None
