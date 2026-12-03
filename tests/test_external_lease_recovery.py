@@ -8,6 +8,8 @@ from gway_agent_ops.dispatch import _private_directory, admission, Busy, timesta
 from gway_agent_ops.workspace_access import writer
 from test_workspace_parking import managed
 
+REAL_CHECK_PROCESSES = p.check_processes
+
 REPO = "arthexis/example"
 REF = REPO + "#19"
 
@@ -116,3 +118,36 @@ def test_sweep_recovers_expired_binding(managed):
     with expired():
         assert recovery.sweep(root)["recovered"] == [REPO]
     assert not r.present(root,REF) and not path.exists()
+
+
+def test_live_unwrapped_process_with_checkout_cwd_blocks_recovery(managed, monkeypatch):
+    import subprocess
+    import sys
+    _, path, root, _ = managed
+    acquire(managed)
+    # No reservation wrapper: the actual Linux process/cwd guard must detect
+    # a terminal process independently of the cooperative kernel lock.
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=path)
+    try:
+        monkeypatch.setattr(p, "check_processes", REAL_CHECK_PROCESSES)
+        with expired():
+            with pytest.raises((ValueError, OSError)):
+                r.manage("reconcile", REPO, root=root)
+        assert r.present(root, REF) and path.exists()
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+def test_sweep_cursor_advances_past_unresolved_lease(managed):
+    _, path, root, _ = managed
+    acquire(managed)
+    # A second, deliberately unbound lease must not block the bounded sweep.
+    with patch("gway_reserve.core.time.monotonic_ns", return_value=0):
+        r.manage("acquire", "arthexis/unbound", owner="remote", ttl=1, root=root)
+    with expired():
+        first = recovery.sweep(root, limit=1)
+        second = recovery.sweep(root, limit=1)
+    assert first["recovered"] + second["recovered"] == [REPO]
+    assert first["unresolved"] + second["unresolved"] == ["arthexis/unbound"]
+    assert not path.exists()

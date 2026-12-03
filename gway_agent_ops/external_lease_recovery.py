@@ -110,26 +110,60 @@ def recover(root, repository, shared):
 
 
 def sweep(root, *, limit=4):
-    """Bounded automatic recovery of eligible expired leases, no forced stop."""
-    from .repository_leases import inventory, manage
-    import time
+    """Bounded rotating sweep, with no forced stop or unbounded status probes."""
+    from .repository_leases import path_for, manage
+    from .workspace_access import _repo
+    root = Path(root)
     out = {"recovered": [], "unresolved": []}
-    folder = Path(root) / "repository-leases"
+    folder = root / "repository-leases"
     if not folder.exists() and not folder.is_symlink():
         return out
-    # Avoid repeatedly selecting the same blocked repository. Rotate the
-    # ordered candidate list each minute; no persistent scheduling service.
-    candidates = [r["repository"] for r in inventory(root)
-                  if r["state"] == "reconcile_required"]
-    if candidates:
-        start = (int(time.time() // 60) * limit) % len(candidates)
-        candidates = (candidates[start:] + candidates[:start])[:limit]
-    for repo in candidates:
+    _private_directory(folder)
+    cursor_path = root / "external-lease-sweep.json"
+    # Serialize only the scan cursor, never an execution. The per-resource
+    # adapter still acquires the normal admission and repository locks.
+    with background._lock(root / "external-lease-sweep.lock", nonblocking=True):
+        entries = []
+        for path in folder.iterdir():
+            if path.suffix == ".json":
+                entries.append(path)
+                if len(entries) > 4096:
+                    raise ValueError("external_lease_inventory_limit")
+        entries.sort(key=lambda p: p.name)
+        if not entries:
+            return out
         try:
-            result = manage("reconcile", repo, root=root)
-            out["recovered" if result.get("reconciled") else "unresolved"].append(repo)
-        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
-            out["unresolved"].append(repo)
+            cursor = background._read(cursor_path)
+        except FileNotFoundError:
+            cursor = {"schema": 1, "last": ""}
+        if (type(cursor) is not dict or cursor.get("schema") != 1
+                or type(cursor.get("last")) is not str):
+            raise ValueError("external_lease_cursor_invalid")
+        start = next((i for i, p in enumerate(entries) if p.name > cursor["last"]), 0)
+        batch = (entries[start:] + entries[:start])[:limit]
+        for path in batch:
+            repo = None
+            try:
+                row = background._read(path)
+                resource = row.get("resource")
+                if type(resource) is not str or not resource.startswith("repo:"):
+                    raise ValueError("external_lease_record_invalid")
+                repo = _repo(resource[5:])
+                if path != path_for(root, repo):
+                    raise ValueError("external_lease_record_invalid")
+                result = manage("reconcile", repo, root=root)
+                if result.get("reconciled"):
+                    out["recovered"].append(repo)
+                elif result["state"] == "reconcile_required":
+                    out["unresolved"].append(repo)
+            except FileNotFoundError:
+                pass  # another authorized caller retired it
+            except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+                if repo is None:
+                    raise
+                out["unresolved"].append(repo)
+            finally:
+                background._atomic(cursor_path, {"schema": 1, "last": path.name})
     return out
 
 

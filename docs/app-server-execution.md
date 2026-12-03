@@ -255,3 +255,7 @@ release is still possible; do not use it for work needing preservation.
 No raw command or detached-writer fencing beyond the existing cooperative
 contract, and no Watchtower activation. Existing unbound leases cannot be
 retroactively enrolled for automatic parking.
+
+The scheduler uses a private rotating cursor and attempts at most four lease
+records per pass (maximum 4096 entries), including blocked records, so a
+permanently unbound reservation cannot starve a recoverable one.
