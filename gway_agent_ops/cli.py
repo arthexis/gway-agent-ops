@@ -74,7 +74,7 @@ def build_parser():
     writer.add_argument("repository")
     writer.add_argument("argv", nargs=argparse.REMAINDER)
     lease = sub.add_parser("workspace-lease", help="Local repository lease adapter (activation gated)")
-    lease.add_argument("action", choices=("acquire", "renew", "release", "reconcile", "status", "list"))
+    lease.add_argument("action", choices=("acquire", "renew", "release", "reconcile", "status", "list", "archives"))
     lease.add_argument("repository", nargs="?")
     lease.add_argument("--owner")
     lease.add_argument("--ttl", type=int, default=1800)
@@ -332,6 +332,14 @@ def main(argv=None):
                         data["stale_grants"] = recovered
                 except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
                     data["stale_grants_error"] = "stale_grant_recovery_failed"
+                try:
+                    from .external_lease_recovery import sweep as sweep_external_leases
+                    from .dispatch import DEFAULT_STATE
+                    leases = sweep_external_leases(DEFAULT_STATE)
+                    if leases["recovered"] or leases["unresolved"]:
+                        data["external_lease_recovery"] = leases
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
+                    data["external_lease_recovery_error"] = "external_lease_recovery_failed"
                 try:
                     from .nonblocking import tick_explicit
                     explicit = tick_explicit()
