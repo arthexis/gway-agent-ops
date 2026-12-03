@@ -72,6 +72,8 @@ def _view(row,state):
 def _journal(root,row):
     journal=d._load(root,row["repository"])
     if journal is not None and not hmac.compare_digest(journal["digest"],d._digest(row["token"])):
+        if _retired(root,row):
+            return None  # never touch a successor journal
         raise ValueError("workspace_session_identity_conflict")
     return journal
 
