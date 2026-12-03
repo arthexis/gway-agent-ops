@@ -140,11 +140,17 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                    if prior else [codex_executable, "exec", "--json", "-"])
     from . import managed_app_server
     use_app_server = managed and managed_app_server.enabled()
+    account = None
     if use_app_server:
         try:
             managed_app_server.verify_version(codex_executable, environment)
         except ValueError as exc:
             raise ExecutionError("codex_native_protocol_unavailable") from exc
+        from .adaptive_budget import context_id
+        try:
+            account = context_id(runtime=lambda: context)
+        except (OSError, ValueError, TypeError, KeyError):
+            raise ExecutionError("codex_account_binding_unavailable") from None
 
     def app_server_guard():
         if not managed_app_server.enabled():
@@ -152,7 +158,8 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
         try:
             fresh = resolver(key)
             return (continuation.eligible_issue(fresh)
-                    and continuation.policy_digest(fresh) == continuation.policy_digest(issue))
+                    and continuation.policy_digest(fresh) == continuation.policy_digest(issue)
+                    and context_id(runtime=lambda: context) == account)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError):
             return False
 
@@ -167,10 +174,24 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
             progress.mark("executing")
             try:
                 if use_app_server:
+                    from .app_server_journal import Journal
+                    journal = Journal(key, accepted["at"], root=state_dir).create(
+                        workspace=resolved, codex_home=context["codex_home"],
+                        policy=continuation.policy_digest(issue), account=account,
+                        prior=prior["thread"] if prior else None)
                     process = managed_app_server.run(codex_executable, prompt=prompt,
                         cwd=resolved, environment=environment, timeout=timeout_seconds,
                         prior=prior["thread"] if prior else None, guard=app_server_guard,
-                        on_wait=lambda waiting: progress.mark("waiting_for_operator" if waiting else "executing"))
+                        on_wait=lambda waiting: progress.mark("waiting_for_operator" if waiting else "executing"),
+                        on_identity=journal.transition)
+                    binding = journal.confirm(process.returncode)
+                    if process.returncode == 0:
+                        try:
+                            result_thread, _ = continuation.parse_events(process.stdout)
+                        except (ValueError, TypeError, KeyError):
+                            raise managed_app_server.Unconfirmed("app_server_result_identity") from None
+                        if result_thread != binding["thread_id"]:
+                            raise managed_app_server.Unconfirmed("app_server_result_identity")
                 else:
                     process = runner(
                         # The adopted CODEX_HOME owns sandbox and approval policy.

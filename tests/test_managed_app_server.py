@@ -8,6 +8,7 @@ import pytest
 
 from gway_agent_ops import managed_app_server as m, executor, observation
 from gway_agent_ops import background as b, continuation as c, reporting
+from gway_agent_ops.app_server_journal import Journal
 from gway_agent_ops.admission_status import status
 from test_background_continuation import fixture, REF, AT, THREAD, events, budgets
 from test_codex_native_bridge import request
@@ -133,10 +134,19 @@ def test_resolved_or_wrong_turn_never_answers(tmp_path):
         m.run_turn(wire, cwd=tmp_path, prompt="work", worker=answer)
 
 
+def settle(kw, status="completed"):
+    record = kw["on_identity"]
+    record("launch_pending", thread_id=THREAD)
+    record("acknowledged", thread_id=THREAD, turn_id=TURN)
+    record("terminal_observed", thread_id=THREAD, turn_id=TURN, status=status)
+    record("process_reaped")
+
+
 def test_executor_uses_existing_admission_and_report(fixture, monkeypatch):
     state, _, issue, runtime = fixture
     monkeypatch.setattr(m, "enabled", lambda: True)
     monkeypatch.setattr(m, "verify_version", lambda *a: None)
+    monkeypatch.setattr("gway_agent_ops.adaptive_budget.context_id", lambda **kw: "a" * 64)
     def run(executable, **kw):
         assert executable == "/verified/codex"
         assert status(state_dir=state)["active_count"] == 1
@@ -144,12 +154,14 @@ def test_executor_uses_existing_admission_and_report(fixture, monkeypatch):
         kw["on_wait"](True)
         assert observation.observe(REF, AT, state_dir=state)["progress"]["phase"] == "waiting_for_operator"
         kw["on_wait"](False)
+        settle(kw)
         return subprocess.CompletedProcess([], 0, events("Normal final result"), "")
     monkeypatch.setattr(m, "run", run)
     result = executor.execute(REF, at=AT, workspace_root=state, state_dir=state,
         runtime=runtime, resolver=lambda *a, **kw: issue,
         runner=lambda *a, **kw: pytest.fail("legacy execution must not run"))
     assert result["status"] == "finished"
+    assert Journal(REF, AT, root=state).read()["phase"] == "process_reaped"
     assert status(state_dir=state)["active_count"] == 0
 
 
@@ -157,7 +169,9 @@ def test_executor_uncertain_never_falls_back(fixture, monkeypatch):
     state, _, issue, runtime = fixture
     monkeypatch.setattr(m, "enabled", lambda: True)
     monkeypatch.setattr(m, "verify_version", lambda *a: None)
+    monkeypatch.setattr("gway_agent_ops.adaptive_budget.context_id", lambda **kw: "a" * 64)
     def run(*a, **kw):
+        kw["on_identity"]("launch_pending", thread_id=THREAD)
         raise m.Unconfirmed("synthetic_disconnect")
     monkeypatch.setattr(m, "run", run)
     with pytest.raises(executor.ExecutionError, match="codex_app_server_unconfirmed"):
@@ -167,6 +181,7 @@ def test_executor_uncertain_never_falls_back(fixture, monkeypatch):
     observed = observation.observe(REF, AT, state_dir=state)
     assert observed["state"] == "accepted"
     assert observed["progress"]["phase"] == "uncertain"
+    assert Journal(REF, AT, root=state).read()["phase"] == "launch_pending"
     assert not (state / "outbox" / (reporting._key(REF, AT) + ".json")).exists()
 
 
@@ -174,9 +189,11 @@ def test_managed_runner_preserves_explicit_p3_yield(fixture, monkeypatch):
     state, task, issue, runtime = fixture
     monkeypatch.setattr(m, "enabled", lambda: True)
     monkeypatch.setattr(m, "verify_version", lambda *a: None)
+    monkeypatch.setattr("gway_agent_ops.adaptive_budget.context_id", lambda **kw: "a" * 64)
     def run(executable, **kw):
         monkeypatch.setenv("GWAY_AGENT_YIELD_CONTEXT", kw["environment"]["GWAY_AGENT_YIELD_CONTEXT"])
         marker = c.yield_marker(task["task_id"])
+        settle(kw)
         return subprocess.CompletedProcess([], 0, events(marker), "")
     monkeypatch.setattr(m, "run", run)
     result = executor.execute(REF, at=AT, workspace_root=state, state_dir=state,
@@ -196,3 +213,39 @@ def test_resolution_during_policy_check_discards_answer(tmp_path):
     with pytest.raises(m.Unconfirmed, match="resolved_elsewhere"):
         m.run_turn(wire, cwd=tmp_path, prompt="work", worker=answer, guard=guard)
     assert not any(msg.get("id") == 7 for msg in wire.sent)
+
+
+def test_journal_failure_before_turn_start_never_sends_turn(tmp_path):
+    wire = FakeWire(tmp_path, question=False)
+    def fail(phase, **kw):
+        assert phase == "launch_pending"
+        raise m.Unconfirmed("disk_failure")
+    with pytest.raises(m.Unconfirmed, match="disk_failure"):
+        m.run_turn(wire, cwd=tmp_path, prompt="work", on_identity=fail)
+    assert not any(msg.get("method") == "turn/start" for msg in wire.sent)
+
+
+def test_matching_terminal_is_journaled_without_raw_error(tmp_path):
+    wire = FakeWire(tmp_path, question=False, auto_finish=False, extra=[
+        notice("turn/completed", threadId=THREAD, turn={"id": TURN, "status": "failed",
+            "error": {"message": "PRIVATE", "codexErrorInfo": "usageLimitExceeded"}})])
+    stages = []
+    result = m.run_turn(wire, cwd=tmp_path, prompt="work",
+        on_identity=lambda phase, **kw: stages.append((phase, kw)))
+    assert result.returncode == 1
+    assert [phase for phase, _ in stages] == ["launch_pending", "acknowledged", "terminal_observed"]
+    assert stages[-1][1]["error_code"] == "usageLimitExceeded"
+    assert "PRIVATE" not in str(stages)
+
+
+def test_executor_refuses_unjournaled_success(fixture, monkeypatch):
+    state, _, issue, runtime = fixture
+    monkeypatch.setattr(m, "enabled", lambda: True)
+    monkeypatch.setattr(m, "verify_version", lambda *a: None)
+    monkeypatch.setattr("gway_agent_ops.adaptive_budget.context_id", lambda **kw: "a" * 64)
+    monkeypatch.setattr(m, "run", lambda *a, **kw:
+        subprocess.CompletedProcess([], 0, events("unverified"), ""))
+    with pytest.raises(executor.ExecutionError, match="codex_app_server_unconfirmed"):
+        executor.execute(REF, at=AT, workspace_root=state, state_dir=state,
+            runtime=runtime, resolver=lambda *a, **kw: issue)
+    assert observation.observe(REF, AT, state_dir=state)["state"] == "accepted"
