@@ -280,3 +280,24 @@ checkout and coordinator claim, handle pending/granted-but-unacknowledged
 requests, and verify local preservation before terminal evidence. Until
 then the local adapter continues to refuse coordinated acquisition.
 No configuration, rollout or activation in this change.
+
+
+### P3.3b.1b — durable distributed adapter (staged library)
+
+The trusted distributed_leases API requires a caller-generated 64-hex secret
+before requesting a grant. The local journal stores only its digest and
+the exact checkout snapshot, epoch and request clock. Retries use the same
+identity; no lease or writer authorization before a matching grant. An
+issuing journal precedes publication of the local lease and binding; retries
+verify both. Active authorization checks the exact mailbox grant, checkout
+and token under the same repository flock. Renewal updates only the local
+deadline. Pending cancellation never publishes a lease and waits for a
+possibly already committed grant before sending exact terminal evidence.
+Granted cancellation/expiry parks the checkout before removing the lease
+and records a retiring journal that fences admission until release ack.
+
+The trusted API is not yet connected to CLI acquisition/renew/release or
+automatic sweeps. It requires explicit node config and a separate local
+migration marker with mode=watchtower. No such marker or flag is deployed.
+Unwrapped writers, all-member migration, caller token delivery, bounded
+recovery sweeps and public MCP session integration are remaining gates.

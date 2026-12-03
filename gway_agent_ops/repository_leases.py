@@ -24,7 +24,8 @@ def present(root, ref):
         st = folder.lstat()
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
             raise ValueError("repository_lease_directory_unsafe")
-    return path.exists() or path.is_symlink()
+    from .distributed_leases import present as distributed_present
+    return path.exists() or path.is_symlink() or distributed_present(root, ref)
 
 
 def store(root):
@@ -68,6 +69,9 @@ def manage(action, repository=None, *, owner=None, ttl=1800, token=None, root=No
             return archived(root)
         if action == "status":
             return project(root, repository)
+        from .distributed_leases import present as distributed_present
+        if distributed_present(root, repository):
+            raise ValueError("distributed_lease_requires_adapter")
         resource = "repo:" + repository
         shared = store(root)
         if action == "acquire":
@@ -97,6 +101,9 @@ def manage(action, repository=None, *, owner=None, ttl=1800, token=None, root=No
 
 
 def authorize_writer(root, repository, token, checkout=None):
+    from .distributed_leases import present as distributed_present, authorize_locked
+    if distributed_present(root, repository):
+        return authorize_locked(root, repository, token, checkout, store(root))
     if present(root, repository) or token is not None:
         require_local_activation(root)
         shared = store(root)
@@ -112,6 +119,9 @@ def project(root, repository):
     """Local admission projection, never a distributed authorization."""
     repository = _repo(repository)
     key = "repo:" + repository
+    from .distributed_leases import present as distributed_present
+    if distributed_present(root, repository):
+        return {"resource":key,"repository":repository,"state":"distributed_reserved","scope":"watchtower"}
     view = store(root).status(key)
     if view["state"] == "expired":
         view["state"] = "reconcile_required"
