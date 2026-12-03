@@ -3,7 +3,7 @@
 The caller supplies a stable secret before any request. No secret is stored
 or echoed. One per-repo journal fences admission until release acknowledgement.
 All transitions run under the submission gate and canonical repository flock.
-No production CLI acquisition is wired in this increment.
+CLI routing requires explicit migration activation; no default enablement.
 """
 from contextlib import contextmanager
 import hashlib
@@ -127,6 +127,8 @@ def request(root, repository, *, owner, ttl, token):
             _available(root, repository)
             if shared._read("repo:"+repository) is not None:
                 raise ValueError("distributed_lease_local_conflict")
+            if box.external_submission(repository,digest,create=False)[0] != "absent":
+                raise ValueError("distributed_lease_identity_retired")
             snapshot = recovery.candidate(repository)
             if snapshot is None:
                 raise ValueError("distributed_lease_workspace_unbound")
@@ -278,3 +280,108 @@ def retire(root, repository, *, token=None):
             _drop(path_for(root,repository))
             return _view(repository,"released")
         raise ValueError("distributed_lease_grant_unconfirmed")
+
+
+def project(root, repository):
+    """Read-only sanitized projection; a held flock wins over the journal."""
+    from .repository_leases import store
+    from gway_reserve import Busy
+    repository = _repo(repository)
+    try:
+        with store(root).locked("repo:"+repository):
+            row = _load(root,repository)
+            if row is None:
+                return _view(repository,"absent")
+            box = _box(root,row)
+            shared = store(root)
+            local = _local(shared,repository,row)
+            state,_ = box.external_submission(repository,row["digest"],create=False)
+            phase = row["phase"]
+            if phase == "active":
+                if state != "reserved" or local is None:
+                    result = "reconcile_required"
+                else:
+                    result = shared._state(local)
+                    if result == "expired":
+                        result = "reconcile_required"
+            elif phase in ("cancelled","retiring"):
+                result = "release_pending"
+            elif shared._state(row.get("lease") or row["request_clock"]) != "reserved":
+                result = "reconcile_required"
+            elif phase == "issuing" or state == "reserved":
+                result = "grant_pending_publication"
+            else:
+                result = state if state in ("pending","contended") else "pending"
+            return {**_view(repository,result),"repository":repository,"owner":row["owner"]}
+    except Busy:
+        return {**_view(repository,"locked"),"repository":repository}
+
+
+def entries(root):
+    folder = Path(root)/"distributed-leases"
+    if not folder.exists() and not folder.is_symlink():
+        return []
+    _private_directory(folder)
+    paths=[]
+    for path in folder.iterdir():
+        if path.suffix == ".json":
+            paths.append(path)
+            if len(paths)>4096:
+                raise ValueError("distributed_lease_inventory_limit")
+    return sorted(paths,key=lambda p:p.name)
+
+
+def _repository(root,path):
+    row=background._read(path)
+    repository=_repo(row["repository"])
+    if path != path_for(root,repository):
+        raise ValueError("distributed_lease_journal_invalid")
+    return repository
+
+
+def inventory(root):
+    result=[]
+    for path in entries(root):
+        try:
+            repository=_repository(root,path)
+            result.append(project(root,repository))
+        except FileNotFoundError:
+            continue
+        except (OSError,ValueError,KeyError,TypeError):
+            result.append({"scope":"watchtower","state":"reconcile_required"})
+    return result
+
+
+def sweep(root, *, limit=4):
+    """Bounded recovery; no caller token or implicit publication of grants."""
+    import sqlite3
+    root=Path(root)
+    out={"recovered":[],"unresolved":[]}
+    if not entries(root):
+        return out
+    cursor_path=root/"distributed-lease-sweep.json"
+    with background._lock(root/"distributed-lease-sweep.lock",nonblocking=True):
+        paths=entries(root)
+        try:
+            cursor=background._read(cursor_path)
+        except FileNotFoundError:
+            cursor={"schema":1,"last":""}
+        if type(cursor) is not dict or cursor.get("schema")!=1 or type(cursor.get("last")) is not str:
+            raise ValueError("distributed_lease_cursor_invalid")
+        start=next((i for i,p in enumerate(paths) if p.name>cursor["last"]),0)
+        for path in (paths[start:]+paths[:start])[:max(0,min(limit,4))]:
+            repo=None
+            try:
+                repo=_repository(root,path)
+                view=retire(root,repo)
+                if view["state"]=="released":
+                    out["recovered"].append(repo)
+                elif view["state"] in ("release_pending","cancelling","reconcile_required"):
+                    out["unresolved"].append(repo)
+            except FileNotFoundError:
+                pass
+            except (OSError,ValueError,RuntimeError,KeyError,TypeError,sqlite3.Error):
+                out["unresolved"].append(repo or "journal_unavailable")
+            finally:
+                background._atomic(cursor_path,{"schema":1,"last":path.name})
+    return out

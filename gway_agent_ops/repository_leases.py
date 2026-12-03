@@ -61,6 +61,26 @@ def manage(action, repository=None, *, owner=None, ttl=1800, token=None, root=No
     _private_directory(root)
     requests = root / "requests"
     _private_directory(requests)
+    # Distributed adapter owns both locks itself. Route before taking the gate.
+    from . import distributed_leases as distributed
+    if action in ("acquire","renew","release","reconcile"):
+        use_distributed = distributed.present(root,repository)
+        if not use_distributed and action == "acquire":
+            try:
+                marker = background._read(root/"repository-leases-enabled.json")
+            except FileNotFoundError:
+                marker = None
+            use_distributed = type(marker) is dict and marker.get("mode") == "watchtower"
+        if use_distributed:
+            if action == "acquire":
+                return distributed.request(root,repository,owner=owner,ttl=ttl,token=token)
+            if action == "renew":
+                return distributed.renew(root,repository,token=token,ttl=ttl)
+            if action == "release":
+                if token is None:
+                    raise ValueError("distributed_lease_token_required")
+                return distributed.retire(root,repository,token=token)
+            return distributed.retire(root,repository)
     with background._lock(requests / "submission.lock", nonblocking=True):
         if action == "list":
             return inventory(root)
@@ -76,6 +96,8 @@ def manage(action, repository=None, *, owner=None, ttl=1800, token=None, root=No
         shared = store(root)
         if action == "acquire":
             require_local_activation(root)
+            if token is not None:
+                raise ValueError("caller_token_requires_watchtower")
             from .external_lease_recovery import candidate, bind
             import hashlib
             snapshot = None
@@ -104,6 +126,12 @@ def authorize_writer(root, repository, token, checkout=None):
     from .distributed_leases import present as distributed_present, authorize_locked
     if distributed_present(root, repository):
         return authorize_locked(root, repository, token, checkout, store(root))
+    # Once the root-managed flag is enabled, tokenless wrappers may not
+    # bypass central admission. Preserve old behavior before migration.
+    from .coordination import configured
+    box = configured(root)
+    if box is not None and box.config.get("external_repository_leases") is True:
+        raise ValueError("distributed_lease_required")
     if present(root, repository) or token is not None:
         require_local_activation(root)
         shared = store(root)
@@ -121,7 +149,8 @@ def project(root, repository):
     key = "repo:" + repository
     from .distributed_leases import present as distributed_present
     if distributed_present(root, repository):
-        return {"resource":key,"repository":repository,"state":"distributed_reserved","scope":"watchtower"}
+        from .distributed_leases import project as distributed_project
+        return distributed_project(root,repository)
     view = store(root).status(key)
     if view["state"] == "expired":
         view["state"] = "reconcile_required"
@@ -140,10 +169,11 @@ def project(root, repository):
 
 def inventory(root):
     folder = Path(root)/"repository-leases"
+    from . import distributed_leases as distributed
+    result = distributed.inventory(root)
     if not folder.exists() and not folder.is_symlink():
-        return []
+        return result
     _private_directory(folder)
-    result = []
     for path in sorted(folder.glob("*.json")):
         try:
             row = background._read(path)
@@ -152,6 +182,8 @@ def inventory(root):
         resource = row.get("resource")
         if type(resource) is not str or not resource.startswith("repo:") or path != path_for(root, resource[5:]):
             raise ValueError("repository_lease_record_invalid")
+        if distributed.present(root,resource[5:]):
+            continue
         try:
             result.append(project(root, resource[5:]))
         except (OSError, ValueError, TypeError, KeyError):

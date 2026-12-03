@@ -4,7 +4,7 @@ import importlib.resources
 import json
 import re
 
-REVISION = "1c3bcaf3ba6db6184f292766ad869e8527b06946"
+REVISION = "d5959e3b33699bd0c94f947f73c6236300f4ab16"
 FILES = {"__init__.py", "core.py", "cli.py", "install.py"}
 
 

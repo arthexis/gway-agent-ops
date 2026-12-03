@@ -29,7 +29,7 @@ def main(argv=None):
             q.add_argument("--ttl", type=int, default=1800, help="seconds, maximum 86400")
         if name == "acquire":
             q.add_argument("--owner", required=True)
-        if name in ("renew", "release", "run"):
+        if name in ("acquire", "renew", "release", "run"):
             q.add_argument("--token-stdin", action="store_true")
         if name == "list":
             q.add_argument("--repositories", action="store_true", help="List local repository leases via AgentOps")
@@ -42,7 +42,7 @@ def main(argv=None):
     token = None
     if getattr(a, "token_stdin", False):
         token = sys.stdin.readline(66).strip()
-    elif a.action in ("renew", "release", "run"):
+    elif a.action in ("acquire", "renew", "release", "run"):
         token = os.environ.get("GWAY_RESERVATION")
     try:
         if a.action == "run":
@@ -84,6 +84,8 @@ def main(argv=None):
                 env["GWAY_RESERVATION"] = token
             return subprocess.run(command, env=env, check=False).returncode
         if a.action == "acquire":
+            if token is not None:
+                raise ReservationError("caller_token_requires_repository")
             result = store.acquire(a.resource, owner=a.owner, ttl=a.ttl)
         elif a.action == "renew":
             result = store.renew(a.resource, token=token, ttl=a.ttl)

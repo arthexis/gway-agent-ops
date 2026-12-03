@@ -151,6 +151,9 @@ def sweep(root, *, limit=4):
                 repo = _repo(resource[5:])
                 if path != path_for(root, repo):
                     raise ValueError("external_lease_record_invalid")
+                from .distributed_leases import present as distributed_present
+                if distributed_present(root, repo):
+                    continue  # independently swept through its own durable journal
                 result = manage("reconcile", repo, root=root)
                 if result.get("reconciled"):
                     out["recovered"].append(repo)
