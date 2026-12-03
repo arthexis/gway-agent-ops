@@ -52,7 +52,7 @@ def require_local_activation(root):
 
 
 def manage(action, repository=None, *, owner=None, ttl=1800, token=None, root=None):
-    if action != "list":
+    if action not in ("list", "archives"):
         repository = _repo(repository)
     elif repository is not None:
         raise ValueError("repository_list_requires_no_repository")
@@ -63,34 +63,49 @@ def manage(action, repository=None, *, owner=None, ttl=1800, token=None, root=No
     with background._lock(requests / "submission.lock", nonblocking=True):
         if action == "list":
             return inventory(root)
+        if action == "archives":
+            from .external_lease_recovery import archived
+            return archived(root)
         if action == "status":
             return project(root, repository)
         resource = "repo:" + repository
         shared = store(root)
         if action == "acquire":
             require_local_activation(root)
-            return shared.acquire(resource, owner=owner, ttl=ttl,
-                                  guard=lambda: _available(root, repository))
+            from .external_lease_recovery import candidate, bind
+            import hashlib
+            snapshot = None
+            def guard():
+                nonlocal snapshot
+                _available(root, repository)
+                snapshot = candidate(repository)
+            result = shared.acquire(resource, owner=owner, ttl=ttl, guard=guard)
+            # If binding persistence fails, no successful token is returned;
+            # the lease remains fenced for explicit reconciliation.
+            digest = hashlib.sha256(result["reservation"].encode()).hexdigest()
+            bind(root, repository, digest, snapshot)
+            return result
         if action == "renew":
             require_local_activation(root)
             return shared.renew(resource, token=token, ttl=ttl)
         if action == "release":
             return shared.release(resource, token=token)
         if action == "reconcile":
-            # Expiry alone cannot authorize moving or reusing a dirty
-            # checkout. Keep the record until owner release or future
-            # identity-bound parking/recovery can attest preservation.
-            result = shared.status(resource)
-            if result["state"] == "expired":
-                result["state"] = "reconcile_required"
-            return result
+            from .external_lease_recovery import recover
+            return recover(root, repository, shared)
         raise ValueError("repository_lease_action_invalid")
 
 
-def authorize_writer(root, repository, token):
+def authorize_writer(root, repository, token, checkout=None):
     if present(root, repository) or token is not None:
         require_local_activation(root)
-        store(root).authorize_locked("repo:" + repository, token=token)
+        shared = store(root)
+        key = "repo:" + repository
+        shared.authorize_locked(key, token=token)
+        row = shared._read(key)
+        if row is not None:
+            from .external_lease_recovery import authorize_checkout
+            authorize_checkout(root, repository, row["digest"], checkout)
 
 
 def project(root, repository):

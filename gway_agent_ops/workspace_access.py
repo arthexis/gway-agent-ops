@@ -40,7 +40,7 @@ def _available(root, repository):
 
 
 @contextmanager
-def writer(repository, *, actor, root=None, token=None):
+def writer(repository, *, actor, root=None, token=None, checkout=None):
     repository = _repo(repository)
     if actor not in ACTORS:
         raise ValueError("workspace_actor_invalid")
@@ -61,7 +61,7 @@ def writer(repository, *, actor, root=None, token=None):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             _available(root, repository)
             from .repository_leases import authorize_writer
-            authorize_writer(root, repository, token)
+            authorize_writer(root, repository, token, checkout=checkout)
             background._atomic(record, {"schema": 1, "repository": repository,
                 "actor": actor, "started_at": timestamp(), "pid": os.getpid()})
         except BaseException:
@@ -84,7 +84,7 @@ def run(repository, command, *, actor, cwd=None, root=None, runner=subprocess.ru
     path = Path(cwd or Path.cwd()).resolve(strict=True)
     # Explicit local checkout, never infer a repository from user text.
     workspace._validate(path, repository)
-    with writer(repository, actor=actor, root=root, token=token) as fd:
+    with writer(repository, actor=actor, root=root, token=token, checkout=path) as fd:
         workspace._validate(path, repository)
         # Keep the descriptor in the immediate child as well as the wrapper.
         # An abrupt wrapper exit must not instantly unlock a live child.

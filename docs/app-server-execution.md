@@ -235,3 +235,23 @@ Persistent local leases remain gated; no migration marker is provisioned.
 Do not roll back to an admission-unaware release while any repository lease
 exists or lease creation is enabled. Coordinated multi-call leases require
 Watchtower protocol support and are not activated by this change.
+
+### External lease recovery
+
+New local leases on an existing enrolled or newly provisioned checkout bind
+its exact checkout and .git inode to the lease identity before returning a
+successful token. Token-bound writers must use that checkout. Existing
+unbound leases (including non-managed checkouts) remain manual-only.
+On expiry in the same boot, explicit reconcile, fresh submission for that
+repository or the bounded scheduler sweep may archive the bound checkout.
+The submission gate and repository flock are held; admission, coordination,
+workspace provenance, registered background jobs and visible processes are
+rechecked. The original checkout is moved via durable intent and no-replace
+rename. The exact lease is removed and its directory fsynced only after a
+verified parked receipt. A missing/changed binding, reboot, active lock or
+ambiguous writer keeps the lease fenced. No automatic restore or deletion.
+List external receipts with agent workspace-lease archives. Explicit owner
+release is still possible; do not use it for work needing preservation.
+No raw command or detached-writer fencing beyond the existing cooperative
+contract, and no Watchtower activation. Existing unbound leases cannot be
+retroactively enrolled for automatic parking.

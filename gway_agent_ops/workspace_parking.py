@@ -191,6 +191,15 @@ def park(ref, at, *, root=None):
     if row is None:
         raise ValueError("workspace_provenance_missing")
     repo = ref.split("#", 1)[0]
+    return park_bound(repo, row, archive_id=_key(ref, at),
+                      metadata={"issue": ref, "at": at}, root=root)
+
+
+def park_bound(repo, row, *, archive_id, metadata, root=None):
+    """Trusted caller holds submission and exact repository locks."""
+    import re
+    if not re.fullmatch(r"[0-9a-f]{64}", archive_id):
+        raise ValueError("workspace_archive_id_invalid")
     base = _configured_root()
     path = Path(row["path"])
     parts = path.relative_to(base).parts
@@ -199,12 +208,12 @@ def park(ref, at, *, root=None):
     _identity(path.parent)
     if path.parent.resolve(strict=True) != path.parent:
         raise ValueError("workspace_binding_changed")
-    parked = path.parent / (".parked-" + _key(ref, at))
+    parked = path.parent / (".parked-" + archive_id)
     folder = Path(root or DEFAULT_STATE) / "workspace-parking"
     _private_directory(folder)
-    receipt = folder / (_key(ref, at) + ".json")
+    receipt = folder / (archive_id + ".json")
     lock = base / (".workspace-" + hashlib.sha256(repo.casefold().encode()).hexdigest() + ".lock")
-    expected = {"schema": 1, "issue": ref, "at": at, "path": str(path),
+    expected = {"schema": 1, **metadata, "path": str(path),
                 "parked": str(parked), "identity": row["identity"]}
     bound = {k: row[k] for k in ("path", "identity", "provenance")}
     with background._lock(lock, nonblocking=True):

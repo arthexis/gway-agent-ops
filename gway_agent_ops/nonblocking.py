@@ -175,6 +175,12 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
         from .stale_recovery import reconcile_pending, reconcile_orphan_grants
         reconcile_pending(state_dir=root, runner=runner)
         reconcile_orphan_grants(state_dir=root, exclude=(ref, at))
+        from .repository_leases import present, manage
+        if present(root, ref):
+            try:
+                manage("reconcile", ref.split("#", 1)[0], root=root)
+            except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+                pass  # admission below still fences unresolved lease
     descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
