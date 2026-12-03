@@ -1,0 +1,46 @@
+{
+  "protocol": "codex-cli 0.173.0",
+  "schema_sha256": {
+    "ErrorNotification": "a6534b0a6ca87f5eed1f5da4ab20a0139066712dd38ccaaa4c1309c5d4600bca",
+    "TurnCompletedNotification": "2396e8b74110357fc1186f4d8299e0104ecc88cd9819f47dd3fd094ee5b25f2e"
+  },
+  "error": {
+    "method": "error",
+    "params": {
+      "threadId": "00000000-0000-4000-8000-000000000001",
+      "turnId": "00000000-0000-4000-8000-000000000002",
+      "willRetry": false,
+      "error": {
+        "message": "synthetic quota error; do not log",
+        "codexErrorInfo": "usageLimitExceeded"
+      }
+    }
+  },
+  "retry": {
+    "method": "error",
+    "params": {
+      "threadId": "00000000-0000-4000-8000-000000000001",
+      "turnId": "00000000-0000-4000-8000-000000000002",
+      "willRetry": true,
+      "error": {
+        "message": "synthetic quota error; do not log",
+        "codexErrorInfo": "usageLimitExceeded"
+      }
+    }
+  },
+  "terminal": {
+    "method": "turn/completed",
+    "params": {
+      "threadId": "00000000-0000-4000-8000-000000000001",
+      "turn": {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "status": "failed",
+        "items": [],
+        "error": {
+          "message": "synthetic quota error; do not log",
+          "codexErrorInfo": "usageLimitExceeded"
+        }
+      }
+    }
+  }
+}

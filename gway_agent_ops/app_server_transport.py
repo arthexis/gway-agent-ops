@@ -19,6 +19,26 @@ class Unconfirmed(RuntimeError):
     """No authoritative RPC result; callers must not assume execution failed."""
 
 
+# Allowlisted diagnostic reasons only; never expose exception/provider text.
+DIAGNOSTIC_REASONS = frozenset({
+    "app_server_deadline", "app_server_input_limit", "app_server_write_timeout",
+    "app_server_write_failed", "app_server_frame_limit", "app_server_disconnected",
+    "app_server_output_limit", "app_server_rpc_unconfirmed",
+    "app_server_unexpected_request", "app_server_start_event_limit",
+    "unsupported_codex_native_protocol", "codex_native_protocol_unavailable",
+    "duplicate_rpc_key", "invalid_rpc_constant", "invalid_rpc_frame", "invalid_rpc_message",
+    "app_server_rpc_error",
+})
+
+
+def diagnostic_reason(exc):
+    if type(exc) in (Unconfirmed, ValueError) and len(exc.args) == 1:
+        value = exc.args[0]
+        if type(value) is str and value in DIAGNOSTIC_REASONS:
+            return value
+    return "unavailable"
+
+
 def _unique(pairs):
     result = {}
     for key, value in pairs:
@@ -122,8 +142,10 @@ def _rpc(wire, rpc_id, method, params=None, *, buffer=None):
             continue
         if "method" not in message:
             if (type(message.get("id")) is not int or message["id"] != rpc_id
-                    or "error" in message or type(message.get("result")) is not dict):
+                    or ("error" not in message and type(message.get("result")) is not dict)):
                 raise Unconfirmed("app_server_rpc_unconfirmed")
+            if "error" in message:
+                raise Unconfirmed("app_server_rpc_error")
             return message["result"]
         if "id" in message and buffer is None:
             raise Unconfirmed("app_server_unexpected_request")

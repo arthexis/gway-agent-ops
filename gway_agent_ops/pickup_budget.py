@@ -10,7 +10,7 @@ import time
 
 from .contracts import budget_window, unavailable_budget
 from .runtime import resolve_codex_binary, runtime_context
-from .app_server_transport import Wire, _rpc, initialize, verify_version
+from .app_server_transport import Wire, _rpc, initialize, verify_version, diagnostic_reason
 
 MAX_BYTES = 1024 * 1024
 TIMEOUT_SECONDS = 15
@@ -72,6 +72,7 @@ def read_live_budgets_diagnostic():
     process = None
     result = _unavailable()
     stage = "runtime_context"
+    reason = None
     try:
         context = runtime_context()
         stage = "resolve_executable"
@@ -93,19 +94,21 @@ def read_live_budgets_diagnostic():
         result = parse_limits(reply, observed=datetime.now(timezone.utc))
         stage = "ok" if all(window["available"] for window in result.values()) else "incomplete_windows"
     except (OSError, ValueError, TypeError, RuntimeError, KeyError, RecursionError,
-            subprocess.SubprocessError):
+            subprocess.SubprocessError) as exc:
+        reason = diagnostic_reason(exc)
         result = _unavailable()
     finally:
         if process is not None:
             if not _stop_child(process):
                 result = _unavailable()
                 stage = "cleanup"
+                reason = "unreaped_child"
             for stream in (process.stdin, process.stdout):
                 try:
                     stream.close()
                 except (OSError, ValueError):
                     pass
-    return {"budgets": result, "stage": stage}
+    return {"budgets": result, "stage": stage, "reason": reason}
 
 
 def read_live_budgets():

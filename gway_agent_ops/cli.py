@@ -164,6 +164,8 @@ def build_parser():
         sub.add_parser("daily-health-"+op).add_argument("--json", action="store_true")
         sub.add_parser("self-select-"+op, help="Manage the owner-authorized self-select schedule").add_argument("--json", action="store_true")
     sub.add_parser("self-select-preview", help="Preview self-selection without a claim or dispatch").add_argument("--json", action="store_true")
+    quota = sub.add_parser("quota-diagnostic", help="Read live quota and sanitized RPC diagnostics; no inference or dispatch")
+    quota.add_argument("--json", action="store_true")
     ready = sub.add_parser("readiness", help="Inspect prerequisites in this process context; no dispatch")
     ready.add_argument("--json", action="store_true")
     return parser
@@ -193,6 +195,14 @@ def main(argv=None):
     if args.command == "task":
         from .background_cli import run
         return run(args)
+    if args.command == "quota-diagnostic":
+        from .pickup_budget import read_live_budgets_diagnostic
+        data = read_live_budgets_diagnostic()
+        ok = data["stage"] == "ok"
+        print(json_line(envelope(args.command, "ok" if ok else "degraded", data=data))
+              if args.json else "Codex quota probe: " + data["stage"] +
+              (" (" + data["reason"] + ")" if data["reason"] else ""))
+        return 0 if ok else 1
     if args.command == "readiness":
         from .readiness import check
         data = check()

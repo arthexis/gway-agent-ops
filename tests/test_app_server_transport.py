@@ -80,3 +80,31 @@ def test_quota_diagnostic_rpc_stage_and_cleanup():
     assert "SECRET" not in json.dumps(result)
     child.terminate.assert_called_once()
     assert not any(w["available"] for w in result["budgets"].values())
+
+
+def test_disconnect_and_partial_frame_are_not_success():
+    with subprocess.Popen([sys.executable, "-u", "-c", "import sys; sys.stdout.write('{}')"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        wire = rpc.Wire(child, time.monotonic() + 3)
+        with pytest.raises(rpc.Unconfirmed, match="disconnected"):
+            while True:
+                wire.receive()
+
+
+def test_diagnostic_reason_only_returns_allowlisted_codes():
+    assert rpc.diagnostic_reason(rpc.Unconfirmed("app_server_disconnected")) == "app_server_disconnected"
+    assert rpc.diagnostic_reason(ValueError("sensitive provider detail")) == "unavailable"
+    assert rpc.diagnostic_reason(rpc.Unconfirmed({"raw": "secret"})) == "unavailable"
+
+
+def test_quota_diagnostic_cli_preserves_degraded_exit(monkeypatch, capsys):
+    from gway_agent_ops import cli
+    monkeypatch.setattr(cli, "load_runtime_environment", lambda: None)
+    monkeypatch.setattr(pickup_budget, "read_live_budgets_diagnostic", lambda: {
+        "stage": "initialize", "reason": "app_server_disconnected",
+        "budgets": pickup_budget._unavailable(),
+    })
+    assert cli.main(["quota-diagnostic", "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "degraded"
+    assert result["data"]["reason"] == "app_server_disconnected"
