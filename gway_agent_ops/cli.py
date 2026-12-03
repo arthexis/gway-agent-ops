@@ -359,6 +359,13 @@ def main(argv=None):
                 except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
                     data["workspace_session_recovery_error"] = "workspace_session_recovery_failed"
                 try:
+                    from .quota_probe import tick as tick_quota_probe
+                    probe = tick_quota_probe(DEFAULT_STATE)
+                    if probe["state"] != "disabled":
+                        data["quota_probe"] = probe
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
+                    data["quota_probe_error"] = "quota_probe_unavailable"
+                try:
                     from .nonblocking import tick_explicit
                     explicit = tick_explicit()
                     if explicit:
