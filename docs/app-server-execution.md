@@ -259,3 +259,45 @@ retroactively enrolled for automatic parking.
 The scheduler uses a private rotating cursor and attempts at most four lease
 records per pass (maximum 4096 entries), including blocked records, so a
 permanently unbound reservation cannot starve a recoverable one.
+
+
+### P3.3b.1 — staged distributed external claims
+
+The node mailbox has a separate external_intents table, domain-separated
+identity (repository + caller-generated 64-hex nonce), and private claim
+kind=external_repository. The existing issue wire remains unchanged. Both
+kinds share the bounded authenticated snapshot/apply exchange and total
+history limit; existing issue orphan recovery cannot touch external rows.
+Creation requires an explicit external_repository_leases=true setting in
+the root-managed node configuration. The coordinator must also support
+and enable the new claim kind. There is no central expiry or remote takeover.
+External claims contend with every active claim on that repository, while
+the existing distinct-issue policy is unchanged.
+
+These are trusted mailbox primitives, not exposed through workspace-lease
+or public MCP. The next increment must atomically link a local lease,
+checkout and coordinator claim, handle pending/granted-but-unacknowledged
+requests, and verify local preservation before terminal evidence. Until
+then the local adapter continues to refuse coordinated acquisition.
+No configuration, rollout or activation in this change.
+
+
+### P3.3b.1b — durable distributed adapter (staged library)
+
+The trusted distributed_leases API requires a caller-generated 64-hex secret
+before requesting a grant. The local journal stores only its digest and
+the exact checkout snapshot, epoch and request clock. Retries use the same
+identity; no lease or writer authorization before a matching grant. An
+issuing journal precedes publication of the local lease and binding; retries
+verify both. Active authorization checks the exact mailbox grant, checkout
+and token under the same repository flock. Renewal updates only the local
+deadline. Pending cancellation never publishes a lease and waits for a
+possibly already committed grant before sending exact terminal evidence.
+Granted cancellation/expiry parks the checkout before removing the lease
+and records a retiring journal that fences admission until release ack.
+
+The trusted API is not yet connected to CLI acquisition/renew/release or
+automatic sweeps. It requires explicit node config and a separate local
+migration marker with mode=watchtower. No such marker or flag is deployed.
+Unwrapped writers, all-member migration, caller token delivery, bounded
+recovery sweeps and public MCP session integration are remaining gates.
