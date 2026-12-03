@@ -312,9 +312,9 @@ def project(root, repository):
                 result = "grant_pending_publication"
             else:
                 result = state if state in ("pending","contended") else "pending"
-            return _view(repository,result,repository=repository,owner=row["owner"])
+            return {**_view(repository,result),"repository":repository,"owner":row["owner"]}
     except Busy:
-        return _view(repository,"locked",repository=repository)
+        return {**_view(repository,"locked"),"repository":repository}
 
 
 def entries(root):
