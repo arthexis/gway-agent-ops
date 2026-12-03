@@ -11,9 +11,13 @@ requires-python = ">=3.11"
 [project.scripts]
 agent = "gway_agent_ops.cli:main"
 agent-mcp = "gway_agent_ops.mcp_stdio:main"
+gway-reserve = "gway_reserve.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["gway_agent_ops*"]
+include = ["gway_agent_ops*", "gway_reserve*"]
+
+[tool.setuptools.package-data]
+gway_reserve = ["PIN.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

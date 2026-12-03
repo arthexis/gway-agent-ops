@@ -24,6 +24,8 @@ jobs:
           python -m pip install dist/*.whl
       - name: Validate CLI
         run: |
+          python -I -m gway_agent_ops.reservation_bundle
+          gway-reserve --help
           agent --version
           agent --help
           agent issue --help

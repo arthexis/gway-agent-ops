@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "repository": "arthexis/gway-reserve",
+  "revision": "1c3bcaf3ba6db6184f292766ad869e8527b06946",
+  "git_blobs": {
+    "__init__.py": "66fdfb5f4bedccb7c2f73c5d693868620a4057c1",
+    "core.py": "203bafa4c9185f28c3b349163340fd9f5ef91276",
+    "cli.py": "4d059c487ac9b863dd38eeda54ee42b79b779b17",
+    "install.py": "88054805de16c44d479c2c3e7dfd3d75f3fca405"
+  }
+}

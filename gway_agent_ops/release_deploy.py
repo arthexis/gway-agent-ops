@@ -241,6 +241,12 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run):
                 raise
         else:
             _directory(destination)
+        # Probe the bundled dependency in the immutable release, not the
+        # source checkout or a mutable PYTHONPATH, before switching any link.
+        run([str(destination / "bin/python"), "-I", "-m", "gway_agent_ops.reservation_bundle"],
+            check=True, timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        run([str(destination / "bin/gway-reserve"), "--help"], check=True, timeout=30,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         exe = destination / "bin/agent"
         info = exe.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or not info.st_mode & 0o111:

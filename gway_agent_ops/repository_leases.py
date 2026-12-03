@@ -51,14 +51,21 @@ def require_local_activation(root):
         raise ValueError("repository_leases_require_watchtower")
 
 
-def manage(action, repository, *, owner=None, ttl=1800, token=None, root=None):
-    repository = _repo(repository)
+def manage(action, repository=None, *, owner=None, ttl=1800, token=None, root=None):
+    if action != "list":
+        repository = _repo(repository)
+    elif repository is not None:
+        raise ValueError("repository_list_requires_no_repository")
     root = Path(root or DEFAULT_STATE)
     _private_directory(root)
     requests = root / "requests"
     _private_directory(requests)
-    resource = "repo:" + repository
     with background._lock(requests / "submission.lock", nonblocking=True):
+        if action == "list":
+            return inventory(root)
+        if action == "status":
+            return project(root, repository)
+        resource = "repo:" + repository
         shared = store(root)
         if action == "acquire":
             require_local_activation(root)
@@ -86,6 +93,26 @@ def authorize_writer(root, repository, token):
         store(root).authorize_locked("repo:" + repository, token=token)
 
 
+def project(root, repository):
+    """Local admission projection, never a distributed authorization."""
+    repository = _repo(repository)
+    key = "repo:" + repository
+    view = store(root).status(key)
+    if view["state"] == "expired":
+        view["state"] = "reconcile_required"
+    if view["state"] == "free":
+        try:
+            _available(root, repository)
+        except ValueError as exc:
+            if str(exc) not in ("workspace_legacy_execution_active", "workspace_dispatch_reserved",
+                                "workspace_suspended"):
+                raise
+            view["state"] = "dispatch_reserved"
+    from .coordination import coordination_status
+    return {**view, "repository": repository, "scope": "local",
+            "coordination": coordination_status()["mode"]}
+
+
 def inventory(root):
     folder = Path(root)/"repository-leases"
     if not folder.exists() and not folder.is_symlink():
@@ -100,5 +127,9 @@ def inventory(root):
         resource = row.get("resource")
         if type(resource) is not str or not resource.startswith("repo:") or path != path_for(root, resource[5:]):
             raise ValueError("repository_lease_record_invalid")
-        result.append({"repository": resource[5:], "state": "reserved_or_reconcile_required"})
+        try:
+            result.append(project(root, resource[5:]))
+        except (OSError, ValueError, TypeError, KeyError):
+            # A malformed or unavailable record must not appear free.
+            result.append({"repository": resource[5:], "state": "reconcile_required", "scope": "local"})
     return result

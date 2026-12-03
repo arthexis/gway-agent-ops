@@ -216,3 +216,22 @@ is implemented. This increment does not create the marker or install the
 library into AgentOps. Explicit owner release remains possible; expired
 repository leases remain reconciliation-required until safe workspace
 preservation is implemented, rather than blindly freeing a dirty checkout.
+
+### Immutable bundled reservation adapter
+
+The AgentOps wheel includes an exact reviewed snapshot of the independent
+arthexis/gway-reserve Python package (revision 1c3bcaf3ba6db6184f292766ad869e8527b06946).
+PIN.json records the upstream Git blob identities; the canonical immutable
+installer verifies the installed snapshot with isolated Python and probes the
+bundled CLI before switching the AgentOps link. No private-repository fetch or
+credential is required at deployment. Update the snapshot and pin together
+from an approved upstream revision; do not independently edit the copy.
+The independent Ansible installer remains usable for other systems.
+
+Repository status, list --repositories and remote run now route to the same
+adapter; the bundled CLI chooses its own release's agent executable. Status
+is a local projection, not a Watchtower grant. Generic inventory is separate.
+Persistent local leases remain gated; no migration marker is provisioned.
+Do not roll back to an admission-unaware release while any repository lease
+exists or lease creation is enabled. Coordinated multi-call leases require
+Watchtower protocol support and are not activated by this change.
