@@ -183,3 +183,16 @@ def test_managed_runner_preserves_explicit_p3_yield(fixture, monkeypatch):
         runtime=runtime, resolver=lambda *a, **kw: issue)
     assert result["status"] == "yielded"
     assert status(state_dir=state)["active_count"] == 0
+
+
+def test_resolution_during_policy_check_discards_answer(tmp_path):
+    wire = FakeWire(tmp_path)
+    calls = []
+    def guard():
+        calls.append(True)
+        if len(calls) == 3:
+            wire.inbox.append(notice("serverRequest/resolved", threadId=THREAD, requestId=7))
+        return True
+    with pytest.raises(m.Unconfirmed, match="resolved_elsewhere"):
+        m.run_turn(wire, cwd=tmp_path, prompt="work", worker=answer, guard=guard)
+    assert not any(msg.get("id") == 7 for msg in wire.sent)
