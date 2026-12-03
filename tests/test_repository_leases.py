@@ -16,6 +16,7 @@ def test_any_lease_record_blocks_admission_without_library(tmp_path, monkeypatch
     root = tmp_path / "state"
     path = r.path_for(root, REF)
     from gway_agent_ops.dispatch import _private_directory
+    _private_directory(root)
     _private_directory(path.parent)
     background._atomic(path, {"resource": "repo:arthexis/example"})
     assert _local_admission(root, REF, timestamp(), "direct-cli")["reason"] == "repository_active"
@@ -65,3 +66,26 @@ def test_live_cross_project_lease(tmp_path, monkeypatch):
     assert not r.present(root, REF)
     with admission(REF, timestamp(), state_dir=root):
         pass
+
+
+def test_expired_repository_lease_requires_preservation(tmp_path, monkeypatch):
+    pytest.importorskip("gway_reserve")
+    root = tmp_path / "state"
+    from gway_agent_ops.dispatch import _private_directory
+    _private_directory(root)
+    monkeypatch.setattr(coordination, "configured", lambda *args: None)
+    background._atomic(root/"repository-leases-enabled.json",
+                       {"schema":1,"mode":"local-only","admission_migrated":True})
+    with patch("gway_reserve.core.time.monotonic_ns", return_value=0):
+        row = r.manage("acquire", "arthexis/example", owner="remote", ttl=1, root=root)
+    with patch("gway_reserve.core.time.monotonic_ns", return_value=2*10**9):
+        assert r.manage("reconcile", "arthexis/example", root=root)["state"] == "reconcile_required"
+        assert r.present(root, REF)
+        with pytest.raises(Busy):
+            with admission(REF, timestamp(), state_dir=root):
+                pytest.fail("expired lease bypass")
+        with pytest.raises(ValueError):
+            with writer("arthexis/example", actor="remote", root=root, token=row["reservation"]):
+                pytest.fail("expired token")
+        r.manage("release", "arthexis/example", token=row["reservation"], root=root)
+    assert not r.present(root, REF)
