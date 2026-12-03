@@ -172,13 +172,17 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                     if not thread or (prior and thread != prior["thread"]):
                         raise ValueError("invalid_codex_thread")
                     yielded = continuation.YIELD.fullmatch(output.strip())
-                    if yielded:
-                        row = continuation.persist(key, accepted["at"], task_id=yielded[1],
+                    asked = continuation.ASK.fullmatch(output.strip())
+                    if yielded or asked:
+                        marker = asked or yielded
+                        row = continuation.persist(key, accepted["at"], task_id=marker[1],
                             thread=thread, issue=issue, workspace=resolved,
-                            codex_home=context["codex_home"], token=token, root=state_dir)
+                            codex_home=context["codex_home"], token=token, root=state_dir,
+                            kind="operator" if asked else "background")
                         return {"issue": key, "at": accepted["at"], "url": issue["url"],
                                 "status": "yielded", "exit_code": 0, "task_id": row["task_id"],
-                                "continuation_at": row["next_at"]}
+                                "continuation_at": row["next_at"],
+                                **({"wait_state": "waiting_for_operator", "request_id": row["task_id"]} if asked else {})}
                 except (ValueError, OSError, TypeError, KeyError) as exc:
                     raise ExecutionError("continuation_output_unconfirmed") from exc
             findings = parse_findings(output) if process.returncode == 0 else None
