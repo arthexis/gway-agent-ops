@@ -35,6 +35,7 @@ def build_parser():
     parser = argparse.ArgumentParser(prog="agent", description="On-demand GWAY agent operations")
     parser.add_argument("--version", action="version", version=f"agent {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("codex-bridge", help="Opt-in native Codex app-server question bridge")
     sub.add_parser("voice", help="Controlar la conversación de voz de Codex")
     task = sub.add_parser("task", help="Deterministic background operations")
     from .background_cli import add_arguments
@@ -186,6 +187,9 @@ def main(argv=None):
         else:
             print("agent: runtime configuration is unavailable", file=sys.stderr)
         return 1
+    if args.command == "codex-bridge":
+        from .codex_native_bridge import main as bridge_main
+        return bridge_main()
     if args.command == "task":
         from .background_cli import run
         return run(args)
