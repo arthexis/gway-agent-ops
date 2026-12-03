@@ -259,3 +259,24 @@ retroactively enrolled for automatic parking.
 The scheduler uses a private rotating cursor and attempts at most four lease
 records per pass (maximum 4096 entries), including blocked records, so a
 permanently unbound reservation cannot starve a recoverable one.
+
+
+### P3.3b.1 — staged distributed external claims
+
+The node mailbox has a separate external_intents table, domain-separated
+identity (repository + caller-generated 64-hex nonce), and private claim
+kind=external_repository. The existing issue wire remains unchanged. Both
+kinds share the bounded authenticated snapshot/apply exchange and total
+history limit; existing issue orphan recovery cannot touch external rows.
+Creation requires an explicit external_repository_leases=true setting in
+the root-managed node configuration. The coordinator must also support
+and enable the new claim kind. There is no central expiry or remote takeover.
+External claims contend with every active claim on that repository, while
+the existing distinct-issue policy is unchanged.
+
+These are trusted mailbox primitives, not exposed through workspace-lease
+or public MCP. The next increment must atomically link a local lease,
+checkout and coordinator claim, handle pending/granted-but-unacknowledged
+requests, and verify local preservation before terminal evidence. Until
+then the local adapter continues to refuse coordinated acquisition.
+No configuration, rollout or activation in this change.

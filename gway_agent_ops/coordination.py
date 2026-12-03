@@ -59,7 +59,9 @@ def load_config(path=CONFIG,*,node=None):
         require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022
                 and info.st_nlink==1 and info.st_size<=4096)
         data=json.loads(stream.read(4097))
-    require(type(data) is dict and set(data)=={"schema","epoch","members","general_pickup_accepted"}
+    require(type(data) is dict and set(data) in ({"schema","epoch","members","general_pickup_accepted"},
+                             {"schema","epoch","members","general_pickup_accepted","external_repository_leases"})
+            and type(data.get("external_repository_leases", False)) is bool
             and data["schema"]==1 and matches(TOKEN,data["epoch"])
             and type(data["members"]) is list and 1<=len(data["members"])<=32
             and all(matches(NODE,n) for n in data["members"])
@@ -67,6 +69,14 @@ def load_config(path=CONFIG,*,node=None):
             and (node or socket.gethostname()) in data["members"]
             and type(data["general_pickup_accepted"]) is bool)
     return data
+
+
+def external_keys(repository, nonce):
+    from .workspace_access import _repo
+    repository = _repo(repository)
+    require(matches(HEX, nonce))
+    hash_ = lambda s: hashlib.sha256(s.encode()).hexdigest()
+    return hash_(repository), hash_("gway-external-repository-v1\n"+repository+"\n"+nonce)
 
 
 def _claim(row):
@@ -116,6 +126,11 @@ class Mailbox:
             db.execute("DROP INDEX IF EXISTS active_repo")
             db.execute("""CREATE TABLE IF NOT EXISTS intent_contention(
                         identity TEXT PRIMARY KEY)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS external_intents(
+                        identity TEXT PRIMARY KEY, repo TEXT NOT NULL, token TEXT NOT NULL,
+                        node TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN
+                          ('pending','reserved','terminal','released','replayed')),
+                        repository TEXT NOT NULL, nonce TEXT NOT NULL)""")
             yield db
             db.commit()
         except BaseException:
@@ -147,7 +162,9 @@ class Mailbox:
                 return ("contended" if busy else "pending"), None
             if not create:
                 return "absent", None
-            require(db.execute("SELECT count(*) FROM intents").fetchone()[0]<MAX_HISTORY)
+            require(db.execute("SELECT count(*) FROM intents").fetchone()[0] +
+                    db.execute("SELECT count(*) FROM external_intents").fetchone()[0]<MAX_HISTORY)
+            require(db.execute("SELECT 1 FROM external_intents WHERE identity=?", (identity,)).fetchone() is None)
             db.execute("INSERT INTO intents VALUES (?,?,?,?,'pending',?,?)",
                        (identity,repo,secrets.token_hex(16),self.node,ref,at))
         return "pending", None
@@ -169,33 +186,89 @@ class Mailbox:
             if row["state"]=="reserved":
                 db.execute("UPDATE intents SET state='terminal' WHERE identity=?",(identity,))
 
+    def external_submission(self, repository, nonce, *, create=True):
+        """Trusted adapter primitive, not an operator command or execution grant."""
+        from .workspace_access import _repo
+        repository = _repo(repository)
+        repo, identity = external_keys(repository, nonce)
+        with self.tx() as db:
+            row = db.execute("SELECT * FROM external_intents WHERE identity=?", (identity,)).fetchone()
+            if row is not None:
+                require((row["repo"],row["node"],row["repository"],row["nonce"]) ==
+                        (repo,self.node,repository,nonce))
+                if row["state"] == "reserved":
+                    return "reserved", {**_claim(row), "kind":"external_repository"}
+                if row["state"] != "pending":
+                    return row["state"], None
+                busy = db.execute("SELECT 1 FROM intent_contention WHERE identity=?", (identity,)).fetchone()
+                return ("contended" if busy else "pending"), None
+            if not create:
+                return "absent", None
+            require(self.config.get("external_repository_leases", False) is True)
+            require(db.execute("SELECT count(*) FROM external_intents").fetchone()[0] +
+                    db.execute("SELECT count(*) FROM intents").fetchone()[0] < MAX_HISTORY)
+            require(db.execute("SELECT 1 FROM intents WHERE identity=?", (identity,)).fetchone() is None)
+            db.execute("INSERT INTO external_intents VALUES (?,?,?,?,'pending',?,?)",
+                       (identity,repo,secrets.token_hex(16),self.node,repository,nonce))
+        return "pending", None
+
+    def external_verify(self, repository, nonce, claim):
+        repo, identity = external_keys(repository, nonce)
+        with self.tx() as db:
+            row = db.execute("SELECT * FROM external_intents WHERE identity=?", (identity,)).fetchone()
+            require(row is not None and row["repo"] == repo and row["node"] == self.node
+                    and row["state"] == "reserved"
+                    and {**_claim(row), "kind":"external_repository"} == claim)
+        return True
+
+    def external_terminal(self, repository, nonce, claim):
+        """Only call after exact local release/preservation evidence is durable."""
+        repo, identity = external_keys(repository, nonce)
+        with self.tx() as db:
+            row = db.execute("SELECT * FROM external_intents WHERE identity=?", (identity,)).fetchone()
+            require(row is not None and row["repo"] == repo and row["node"] == self.node
+                    and row["state"] in ("reserved","terminal","released")
+                    and {**_claim(row), "kind":"external_repository"} == claim)
+            if row["state"] == "reserved":
+                db.execute("UPDATE external_intents SET state='terminal' WHERE identity=?", (identity,))
+
     def snapshot(self):
         with self.tx() as db:
             # Terminal releases first, then pending requests. Reserved rows
             # need no refresh; there is no lease and no expiry.
-            rows=db.execute("""SELECT repo,identity,token,state FROM intents
-                WHERE state IN ('pending','terminal')
-                ORDER BY CASE state WHEN 'terminal' THEN 0 ELSE 1 END,rowid LIMIT ?""",(MAX_BATCH,)).fetchall()
-            return [dict(row) for row in rows]
+            rows=db.execute("""SELECT repo,identity,token,state,kind FROM (
+                SELECT repo,identity,token,state,'issue' AS kind,rowid AS seq FROM intents
+                UNION ALL SELECT repo,identity,token,state,'external_repository' AS kind,rowid AS seq FROM external_intents
+                ) WHERE state IN ('pending','terminal')
+                ORDER BY CASE state WHEN 'terminal' THEN 0 ELSE 1 END,seq,kind LIMIT ?""",(MAX_BATCH,)).fetchall()
+            result=[]
+            for row in rows:
+                item=dict(row)
+                if item["kind"]=="issue":
+                    del item["kind"]
+                result.append(item)
+            return result
 
     def apply(self,rows):
         require(type(rows) is list and len(rows)<=MAX_BATCH)
-        require(all(type(r) is dict and set(r)=={"repo","identity","token","state"}
+        require(all(type(r) is dict and (set(r)=={"repo","identity","token","state"}
+                    or (set(r)=={"repo","identity","token","state","kind"} and r["kind"]=="external_repository"))
                     and matches(HEX,r["repo"]) and matches(HEX,r["identity"])
                     and matches(TOKEN,r["token"]) and r["state"] in
                     ("reserved","busy","replayed","released") for r in rows))
         require(len({r["identity"] for r in rows})==len(rows))
         with self.tx() as db:
             for decision in rows:
-                row=db.execute("SELECT * FROM intents WHERE identity=?",(decision["identity"],)).fetchone()
+                table = "external_intents" if decision.get("kind") == "external_repository" else "intents"
+                row=db.execute(f"SELECT * FROM {table} WHERE identity=?",(decision["identity"],)).fetchone()
                 require(row is not None and row["repo"]==decision["repo"] and row["token"]==decision["token"])
                 state=decision["state"]
                 # Delayed grant or busy response cannot resurrect terminal work.
                 if state=="released":
                     require(row["state"] in ("terminal","released"))
-                    db.execute("UPDATE intents SET state='released' WHERE identity=?",(row["identity"],))
+                    db.execute(f"UPDATE {table} SET state='released' WHERE identity=?",(row["identity"],))
                 elif row["state"]=="pending" and state in ("reserved","replayed"):
-                    db.execute("UPDATE intents SET state=? WHERE identity=?",(state,row["identity"]))
+                    db.execute(f"UPDATE {table} SET state=? WHERE identity=?",(state,row["identity"]))
                     db.execute("DELETE FROM intent_contention WHERE identity=?",(row["identity"],))
                 elif row["state"]=="pending" and state=="busy":
                     db.execute("INSERT OR IGNORE INTO intent_contention VALUES (?)",(row["identity"],))
