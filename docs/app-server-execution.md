@@ -301,3 +301,25 @@ automatic sweeps. It requires explicit node config and a separate local
 migration marker with mode=watchtower. No such marker or flag is deployed.
 Unwrapped writers, all-member migration, caller token delivery, bounded
 recovery sweeps and public MCP session integration are remaining gates.
+
+
+### P3.3b.1c — CLI routing and automatic reconciliation
+
+A migrated Watchtower node routes repository acquire/renew/release/reconcile
+to the distributed adapter. Callers generate a fresh 64-hex secret before
+acquisition, pass it via GWAY_RESERVATION or gway-reserve acquire
+--token-stdin, and retry with the same owner and TTL. Pending, contended and
+grant_pending_publication are not execution grants. Retired secrets cannot be
+reused. Local-only and generic acquisition continue issuing their own tokens.
+When the root-managed external flag is enabled, tokenless workspace-run
+is denied, including on a repo without a local journal. Enroll managed
+checkouts before activation. Raw shell/MCP write surfaces remain cooperative;
+do not enable until every participating writer is migrated.
+Status/list report sanitized local projections, not central liveness.
+The scheduler scans at most four distributed journals per pass using a
+durable rotation cursor, independently of the local lease inventory; it
+can retire expired requests, continue cancellation and finish acknowledged
+releases even when no local lease exists. It never publishes a granted lease
+without a caller retry. No TTL-only remote takeover or automatic restore.
+The bundle pin includes upstream gway-reserve d5959e3b33699bd0c94f947f73c6236300f4ab16.
+No deployment or configuration changes.

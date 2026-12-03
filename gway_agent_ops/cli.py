@@ -341,6 +341,14 @@ def main(argv=None):
                 except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
                     data["external_lease_recovery_error"] = "external_lease_recovery_failed"
                 try:
+                    from .distributed_leases import sweep as sweep_distributed
+                    from .dispatch import DEFAULT_STATE
+                    distributed = sweep_distributed(DEFAULT_STATE)
+                    if distributed["recovered"] or distributed["unresolved"]:
+                        data["distributed_lease_recovery"] = distributed
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
+                    data["distributed_lease_recovery_error"] = "distributed_lease_recovery_failed"
+                try:
                     from .nonblocking import tick_explicit
                     explicit = tick_explicit()
                     if explicit:
