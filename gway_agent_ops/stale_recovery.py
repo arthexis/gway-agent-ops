@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 
@@ -66,17 +67,28 @@ def reconcile_pending(*, state_dir: Path | None = None,
     for ref, at, state in unresolved(root):
         if state not in ("requested", "launch_unconfirmed", "provisioning", "accepted"):
             continue
-        if state == "accepted":
-            # The legacy direct CLI has no request marker and must use its
-            # separately attested direct_recovery mechanism.
-            from .reporting import _key
-            marker = root / "requests" / (_key(ref, at) + ".json")
-            if marker.is_symlink():
-                raise ValueError("unsafe request journal")
-            if not marker.is_file():
-                continue
+        from .reporting import _key
+        marker = root / "requests" / (_key(ref, at) + ".json")
+        if marker.is_symlink():
+            raise ValueError("unsafe request journal")
+        # A delayed MCP grant may arrive long after the frozen identity.
+        # Recovery grace starts when the supervisor was actually attempted,
+        # not when the operator originally froze the identity.
+        recover_at = at
         try:
-            since = datetime.fromisoformat(at.replace("Z", "+00:00"))
+            request = json.loads(marker.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            if state == "accepted":
+                # Direct CLI has separately attested direct recovery.
+                continue
+        else:
+            if (request.get("issue"), request.get("at")) != (ref, at):
+                raise ValueError("invalid request journal")
+            recover_at = request.get("launch_attempted_at", at)
+            if not isinstance(recover_at, str):
+                raise ValueError("invalid launch timestamp")
+        try:
+            since = datetime.fromisoformat(recover_at.replace("Z", "+00:00"))
         except ValueError:
             raise ValueError("invalid pending request timestamp") from None
         if since.tzinfo is None:

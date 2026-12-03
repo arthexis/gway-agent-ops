@@ -269,6 +269,13 @@ def main(argv=None):
             else:
                 data = scheduler.tick()
                 try:
+                    from .nonblocking import tick_explicit
+                    explicit = tick_explicit()
+                    if explicit:
+                        data["explicit_submissions"] = explicit
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError, sqlite3.Error):
+                    data["explicit_submissions_error"] = "explicit_submission_tick_failed"
+                try:
                     from .background import tick as background_tick
                     background = background_tick()
                     if background["enabled"]:

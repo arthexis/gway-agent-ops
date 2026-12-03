@@ -6,6 +6,7 @@ failure is intentionally ambiguous rather than silently retried.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
 import json
@@ -14,12 +15,16 @@ from pathlib import Path
 import subprocess
 import shutil
 import stat
+import sqlite3
 import sys
+from time import monotonic
 
 from .dispatch import DEFAULT_STATE, ISSUE, Busy, _private_directory, timestamp
 from .github_issues import resolve
 from .observation import observe
+from .reporting import _write
 from .runtime import _same_user_runtime_dir, systemd_user_environment
+from .submission_states import DEFERRED, EXPLICIT, REASONS
 
 
 _TERMINAL = frozenset({"finished", "codex_failed", "interrupted", "released", "preacceptance_failed", "yielded"})
@@ -68,22 +73,74 @@ def _launch_prerequisites() -> str:
 
 
 
-def _outstanding_request(requests: Path, state_dir: Path, current: str) -> str | None:
-    """Fail closed while any different durable submission is unresolved."""
-    for path in sorted(requests.glob("*.json")):
-        if path.is_symlink():
-            raise ValueError("unsafe_dispatch_path")
-        if path.stem == current:
-            continue
-        record = json.loads(path.read_text(encoding="utf-8"))
-        ref, at = record.get("issue"), record.get("at")
-        if not isinstance(ref, str) or not isinstance(at, str):
-            raise ValueError("invalid request journal")
-        state = observe(ref, at, state_dir=state_dir)["state"]
-        if state not in _TERMINAL:
-            return ref
+MAX_PENDING = 32
+MAX_WAIT = timedelta(hours=24)
+_COORDINATION_FAILURE = (OSError, ValueError, RuntimeError, sqlite3.Error)
+
+
+def _local_admission(root, ref, at, source):
+    from .capacity import capacity, locked, unresolved
+    from .continuation import pending_repo, incoming
+
+    if locked(root / "execution.lock"):
+        return {"reason": "legacy_executor_active"}
+    continuation = incoming(ref, at, root)
+    if pending_repo(ref, at, root) or (continuation is not None and source != "continuation"):
+        return {"reason": "suspended_continuation"}
+    if source == "continuation" and continuation is None:
+        raise ValueError("invalid_continuation")
+    active = unresolved(root)
+    if len(active) >= capacity():
+        return {"reason": "capacity_full", "active_count": len(active)}
+    same_repo = next((row for row in active
+                      if row[0].split("#", 1)[0].casefold() == ref.split("#", 1)[0].casefold()), None)
+    if same_repo is not None:
+        return {"reason": "repository_active", "active_issue": same_repo[0]}
     return None
 
+
+def _request_files(requests):
+    for path in requests.glob("*.json"):
+        if path.is_symlink():
+            raise ValueError("unsafe_dispatch_path")
+        record = json.loads(path.read_text(encoding="utf-8"))
+        yield path, record
+
+
+def _is_explicit(record):
+    return (record.get("submission_authority") == "explicit-node-execute-v1"
+            and (record.get("source"), record.get("trigger")) in EXPLICIT
+            and record.get("actor_uid") == os.getuid())
+
+
+def _set_state(marker, record, state, reason=None):
+    assert reason is None or reason in REASONS
+    updated = {**record, "state": state}
+    updated.pop("submission_reason", None)
+    if reason is not None:
+        updated["submission_reason"] = reason
+    if updated != record:
+        _write(marker, updated)
+    return updated
+
+
+def _outcome(record):
+    state = record["state"]
+    if state == "cancelled_unsettled":
+        state = "released"
+    return {"issue": record["issue"], "at": record["at"], "state": state,
+            **({"reason": record["submission_reason"]}
+               if record.get("submission_reason") in REASONS else {})}
+
+
+def _bound_mailbox(root, record):
+    from .coordination import configured, require
+
+    require(_is_explicit(record))
+    box = configured(root)
+    require(box is not None and box.config["epoch"] == record.get("coordination_epoch")
+            and box.node == record.get("coordination_node"))
+    return box
 
 
 def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = None,
@@ -116,35 +173,23 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
     descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
+        if marker.is_symlink():
+            raise ValueError("unsafe_dispatch_path")
         if marker.exists():
             existing = json.loads(marker.read_text(encoding="utf-8"))
             if (type(existing) is not dict
                     or existing.get("issue") != ref or existing.get("at") != at):
                 raise ValueError("invalid request journal")
+            if _is_explicit(existing) and (source, trigger) in EXPLICIT:
+                observed = observe(ref, at, state_dir=root)
+                if existing["state"] in DEFERRED or observed["state"] in ("released", "preacceptance_failed"):
+                    return {k: v for k, v in observed.items() if k in ("issue", "at", "state", "reason")}
             return {"issue": ref, "at": at, "state": "already_requested"}
-        # The global execution lock is respected only for an older installed
-        # single-slot worker. New workers hold repository-specific locks and
-        # capacity is represented by durable outstanding identities.
-        from .capacity import capacity, locked, unresolved
-        if locked(root / "execution.lock"):
-            return {"issue": ref, "at": at, "state": "busy",
-                    "reason": "legacy_executor_active"}
-        from .continuation import pending_repo, incoming
-        if pending_repo(ref, at, root) or (incoming(ref, at, root) is not None and source != "continuation"):
-            return {"issue": ref, "at": at, "state": "busy", "reason": "suspended_continuation"}
-        if source == "continuation" and incoming(ref, at, root) is None:
-            raise ValueError("invalid_continuation")
-        active = unresolved(root)
-        if len(active) >= capacity():
-            return {"issue": ref, "at": at, "state": "busy",
-                    "reason": "capacity_full", "active_count": len(active)}
-        # Shared Git worktrees are not safe for concurrent Codex mutations.
-        # Different repositories can use separate execution slots.
-        same_repo = next((row for row in active
-                          if row[0].split("#", 1)[0].casefold() == ref.split("#", 1)[0].casefold()), None)
-        if same_repo is not None:
-            return {"issue": ref, "at": at, "state": "busy",
-                    "reason": "repository_active", "active_issue": same_repo[0]}
+        if observe(ref, at, state_dir=root)["state"] != "unknown":
+            return {"issue": ref, "at": at, "state": "already_requested"}
+        blocked = _local_admission(root, ref, at, source)
+        if blocked:
+            return {"issue": ref, "at": at, "state": "busy", **blocked}
         # The self-select task has an independently authorized, durable claim;
         # it may resolve PRs without weakening ordinary issue admission.
         if source == "self-select" and trigger == "four-hour-budget":
@@ -161,71 +206,225 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
             if reason is not None:
                 return {"issue": ref, "at": at, "state": reason}
         executable = _launch_prerequisites()
-        from .coordination import reserve_submission
+        from .coordination import configured, reserve_submission
+
+        request_record = {"issue": ref, "at": at, "state": "requested",
+                          "source": source, "trigger": trigger, "submitted_at": timestamp()}
+        if trace_id:
+            request_record["submission_trace_id"] = trace_id
+        if schedule_trace_id:
+            request_record["schedule_trace_id"] = schedule_trace_id
+        if (source, trigger) in EXPLICIT:
+            try:
+                box = configured(root)
+                if box is not None:
+                    # Never promote old mailbox-only rows, even if reserved.
+                    prior, _ = box.submission(ref, at, create=False, exact_ref=True)
+                    if prior != "absent":
+                        return {"issue": ref, "at": at, "state": "busy",
+                                "reason": "coordination_identity_owned"}
+            except _COORDINATION_FAILURE:
+                return {"issue": ref, "at": at, "state": "coordination_unavailable"}
+            if box is not None:
+                if sum(item.get("state") in DEFERRED for _, item in _request_files(requests)) >= MAX_PENDING:
+                    return {"issue": ref, "at": at, "state": "busy", "reason": "explicit_queue_full"}
+                request_record.update(state="awaiting_grant", actor_uid=os.getuid(),
+                                      submission_authority="explicit-node-execute-v1",
+                                      coordination_epoch=box.config["epoch"], coordination_node=box.node,
+                                      workspace=os.environ.get("GWAY_AGENT_WORKSPACE_ROOT"))
+                # Durable authorization precedes any coordinator-visible intent.
+                _write(marker, request_record)
+                return _outcome(_refresh_grant(root, marker, request_record)[0])
         try:
             claim = reserve_submission(ref, at, root=root)
         except Busy:
             return {"issue": ref, "at": at, "state": "busy",
                     "reason": "shared_repository_or_identity_reserved"}
-        request_record = {"issue": ref, "at": at, "state": "requested",
-                          "source": source, "trigger": trigger, "submitted_at": timestamp()}
         if claim is not None:
             request_record["coordination_claim"] = claim
-        if trace_id:
-            request_record["submission_trace_id"] = trace_id
-        if schedule_trace_id:
-            request_record["schedule_trace_id"] = schedule_trace_id
-        fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(request_record, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        directory = os.open(requests, os.O_RDONLY)
+        # Keep the existing legacy worker dispatch path unchanged.
+        _write(marker, request_record)
+        return _launch(ref, at, digest, executable, marker, request_record, runner)
+    finally:
+        os.close(descriptor)
+
+
+def _launch(ref, at, digest, executable, marker, request_record, runner):
+    # Systemd owns the lifetime, not the HTTP request or shell session.
+    # A request marker is never removed on failure: outcome becomes unknown.
+    command = [
+        "systemd-run", "--user", "--quiet", "--collect",
+        "--unit=gway-agent-" + digest[:32],
+        "--property=RuntimeMaxSec=3600",
+        "--property=KillMode=control-group",
+        "--property=Restart=no",
+        "--setenv=GWAY_AGENT_WORKSPACE_ROOT=" + os.environ.get("GWAY_AGENT_WORKSPACE_ROOT", ""),
+        "--setenv=GWAY_AGENT_SEED_CODEX_HOME=" + os.environ.get("GWAY_AGENT_SEED_CODEX_HOME", ""),
+        # The user-systemd manager does not inherit the invoking MCP
+        # provider's PATH; without this, a user-local codex executable
+        # resolves in the shell but fails with codex_unavailable in the
+        # detached worker. Pass PATH only, never the provider environment
+        # or authorization tokens. Issue payloads cannot select this PATH.
+        "--setenv=PATH=" + os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "--",
+    ]
+    # Invoke the same installed CLI used for read-only operations.
+    command.extend([executable, "issue", ref, "--at", at, "--json"])
+    # subprocess.run normally inherits its caller environment. Preserve
+    # that behavior but select the validated *same-user* systemd bus,
+    # never an arbitrary supplied DBus address or XDG path.
+    launch_env = dict(os.environ)
+    launch_env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    user_runtime = _same_user_runtime_dir()
+    if user_runtime is None:
+        launch_env.pop("XDG_RUNTIME_DIR", None)
+    else:
+        launch_env["XDG_RUNTIME_DIR"] = user_runtime
+    try:
+        result = runner(command, capture_output=True, text=True,
+                        check=False, timeout=5, env=launch_env)
+        if result.returncode == 0:
+            if request_record["state"] == "launch_unconfirmed":
+                _set_state(marker, request_record, "requested")
+            return {"issue": ref, "at": at, "state": "requested"}
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    # Persist the uncertain outcome; never retry the reserved identity.
+    _set_state(marker, request_record, "launch_unconfirmed")
+    return {"issue": ref, "at": at, "state": "launch_unconfirmed"}
+
+
+def _refresh_grant(root, marker, record):
+    """No shell work: reconcile only the exact authorized mailbox intent."""
+    ref, at = record["issue"], record["at"]
+    cancelled = record["state"] == "cancelled_unsettled"
+    from .coordination import CoordinationError
+
+    try:
+        box = _bound_mailbox(root, record)
+        state, claim = box.submission(ref, at, create=not cancelled, exact_ref=True)
+        if cancelled:
+            if state == "reserved":
+                box.terminal(ref, at, claim)
+            elif state in ("pending", "contended"):
+                return record, None
+            elif state not in ("absent", "terminal", "released", "replayed", "identity_owned"):
+                raise CoordinationError("coordination_unavailable")
+            return _set_state(marker, record, "released", record.get("submission_reason")), None
+    except _COORDINATION_FAILURE:
+        if cancelled:
+            return record, None
+        return _set_state(marker, record, "coordination_unavailable", "coordination_unavailable"), None
+    if state == "reserved":
+        reason = record.get("submission_reason") if record["state"] == "awaiting_dispatch" else None
+        return _set_state(marker, record, "awaiting_dispatch", reason), claim
+    if state in ("pending", "contended"):
+        return _set_state(marker, record, "awaiting_grant",
+                          "coordination_contention" if state == "contended" else None), None
+    if state not in ("terminal", "released", "replayed", "identity_owned"):
+        raise CoordinationError("coordination_unavailable")
+    return _set_state(marker, record, "preacceptance_failed", "coordination_identity_owned"), None
+
+
+def tick_explicit(*, state_dir=None, runner=subprocess.run, budget_reader=None, maintenance=None, now=None):
+    """Bounded native tick: at most one worker start, never GitHub discovery."""
+    from .github_issues import IssueRejected
+    from .pickup_budget import read_live_budgets
+    from .pickup_policy import budget_decision
+    from .pickup_runtime import _maintenance
+
+    root = Path(state_dir or DEFAULT_STATE)
+    requests = root / "requests"
+    if not requests.exists():
+        return {}
+    _private_directory(root)
+    _private_directory(requests)
+    descriptor = os.open(requests / "submission.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
         try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-        # Systemd owns the lifetime, not the HTTP request or shell session.
-        # A request marker is never removed on failure: outcome becomes unknown.
-        command = [
-            "systemd-run", "--user", "--quiet", "--collect",
-            "--unit=gway-agent-" + digest[:32],
-            "--property=RuntimeMaxSec=3600",
-            "--property=KillMode=control-group",
-            "--property=Restart=no",
-            "--setenv=GWAY_AGENT_WORKSPACE_ROOT=" + os.environ.get("GWAY_AGENT_WORKSPACE_ROOT", ""),
-            "--setenv=GWAY_AGENT_SEED_CODEX_HOME=" + os.environ.get("GWAY_AGENT_SEED_CODEX_HOME", ""),
-            # The user-systemd manager does not inherit the invoking MCP
-            # provider's PATH; without this, a user-local codex executable
-            # resolves in the shell but fails with codex_unavailable in the
-            # detached worker. Pass PATH only, never the provider environment
-            # or authorization tokens. Issue payloads cannot select this PATH.
-            "--setenv=PATH=" + os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
-            "--",
-        ]
-        # Invoke the same installed CLI used for read-only operations.
-        command.extend([executable, "issue", ref, "--at", at, "--json"])
-        # subprocess.run normally inherits its caller environment. Preserve
-        # that behavior but select the validated *same-user* systemd bus,
-        # never an arbitrary supplied DBus address or XDG path.
-        launch_env = dict(os.environ)
-        launch_env.pop("DBUS_SESSION_BUS_ADDRESS", None)
-        user_runtime = _same_user_runtime_dir()
-        if user_runtime is None:
-            launch_env.pop("XDG_RUNTIME_DIR", None)
-        else:
-            launch_env["XDG_RUNTIME_DIR"] = user_runtime
-        try:
-            result = runner(command, capture_output=True, text=True,
-                            check=False, timeout=5, env=launch_env)
-            if result.returncode == 0:
-                return {"issue": ref, "at": at, "state": "requested"}
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        # Persist the uncertain outcome; never retry the reserved identity.
-        from .reporting import _write
-        _write(marker, {**request_record, "state": "launch_unconfirmed"})
-        return {"issue": ref, "at": at, "state": "launch_unconfirmed"}
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"state": "submission_gate_busy"}
+        entries = [(path, record) for path, record in _request_files(requests)
+                   if record.get("state") in DEFERRED and _is_explicit(record)]
+        if len(entries) > MAX_PENDING:
+            raise ValueError("explicit_queue_limit")
+        if not entries:
+            return {}
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None or current.utcoffset() is None:
+            raise ValueError("timezone_required")
+        deadline = monotonic() + 7
+        outcomes = []
+        ordered = sorted(entries, key=lambda item: (item[0].stat().st_mtime_ns, item[0].name))
+        for marker, record in ordered:
+            if monotonic() >= deadline:
+                break
+            ref, at = record["issue"], record["at"]
+            if (marker.name != hashlib.sha256((ref + "\n" + at).encode()).hexdigest() + ".json"
+                    or not ISSUE.fullmatch(ref) or timestamp(at) != at):
+                raise ValueError("invalid request journal")
+            observed = observe(ref, at, state_dir=root)
+            if observed["state"] not in (*DEFERRED, "released"):
+                continue
+            submitted = datetime.fromisoformat(record["submitted_at"].replace("Z", "+00:00"))
+            if record["state"] != "cancelled_unsettled" and current - submitted >= MAX_WAIT:
+                record = _set_state(marker, record, "cancelled_unsettled", "explicit_wait_expired")
+            record, claim = _refresh_grant(root, marker, record)
+            outcomes.append(_outcome(record))
+            if claim is None:
+                if record["state"] == "coordination_unavailable":
+                    # Local config/SQLite is shared by all entries. Avoid
+                    # repeating a bounded lock timeout for every queued item.
+                    os.utime(marker, None, follow_symlinks=False)
+                    break
+                continue
+            blocked = _local_admission(root, ref, at, record["source"])
+            reason = blocked["reason"] if blocked else None
+            if reason is None:
+                try:
+                    if (maintenance or _maintenance)():
+                        reason = "maintenance"
+                    elif record.get("workspace") != os.environ.get("GWAY_AGENT_WORKSPACE_ROOT"):
+                        reason = "workspace_changed"
+                    else:
+                        fresh = resolve(ref)
+                        if any(label.casefold() == "on-hold" for label in fresh["labels"]):
+                            reason = "on_hold"
+                        else:
+                            quota = budget_decision((budget_reader or read_live_budgets)(),
+                                                    now=now or datetime.now(timezone.utc))
+                            if quota != "eligible":
+                                reason = quota
+                            else:
+                                executable = _launch_prerequisites()
+                except IssueRejected as exc:
+                    if exc.code in ("issue_not_open", "creator_not_allowed", "not_an_issue"):
+                        record = _set_state(marker, record, "cancelled_unsettled", "issue_no_longer_trusted")
+                        outcomes[-1] = _outcome(_refresh_grant(root, marker, record)[0])
+                        break
+                    reason = "submission_preflight_unavailable"
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError):
+                    reason = "submission_preflight_unavailable"
+            if reason is not None:
+                outcomes[-1] = _outcome(_set_state(marker, record, "awaiting_dispatch", reason))
+                # Rotate even when the reason is unchanged; don't starve later grants.
+                os.utime(marker, None, follow_symlinks=False)
+                if not blocked:
+                    break
+                continue
+            if (now or datetime.now(timezone.utc)) - submitted >= MAX_WAIT:
+                record = _set_state(marker, record, "cancelled_unsettled", "explicit_wait_expired")
+                outcomes[-1] = _outcome(_refresh_grant(root, marker, record)[0])
+                break
+            # Write the no-retry fence BEFORE talking to systemd. A process
+            # death on either side of the syscall is not safe to auto-replay.
+            fenced = _set_state(marker, {**record, "coordination_claim": claim,
+                                "launch_attempted_at": timestamp()}, "launch_unconfirmed")
+            result = _launch(ref, at, marker.stem, executable, marker, fenced, runner)
+            outcomes[-1] = result
+            break
+        return {"processed": outcomes}
     finally:
         os.close(descriptor)
 
@@ -262,6 +461,10 @@ def release(ref: str, at: str, *, state_dir: Path | None = None,
         if record.get("issue") != ref or record.get("at") != at:
             raise ValueError("invalid request journal")
         observed = observe(ref, at, state_dir=root)["state"]
+        if observed in DEFERRED and _is_explicit(record):
+            record = _set_state(marker, record, "cancelled_unsettled", "explicit_cancelled")
+            final, _ = _refresh_grant(root, marker, record)
+            return {**_outcome(final), "coordination_release_recorded": final["state"] == "released"}
         if observed in _TERMINAL:
             return {"issue": ref, "at": at, "state": "already_terminal"}
         if pending_only and observed not in ("requested", "launch_unconfirmed", "provisioning"):

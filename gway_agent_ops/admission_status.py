@@ -1,13 +1,13 @@
 """Read-only view of bounded AgentOps reservations and live work."""
 from __future__ import annotations
 
-import fcntl
-import os
+import json
 from pathlib import Path
 
 from .dispatch import DEFAULT_STATE
 from .capacity import capacity, locked, repo_lock, unresolved
 from .observation import observe
+from .submission_states import DEFERRED
 
 
 def status(*, state_dir: Path | None = None) -> dict:
@@ -15,6 +15,16 @@ def status(*, state_dir: Path | None = None) -> dict:
     requests = root / "requests"
     gate = requests / "submission.lock"
     gate_busy = locked(gate)
+    deferred = []
+    for path in sorted(requests.glob("*.json")):
+        if path.is_symlink():
+            raise ValueError("unsafe request journal")
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if record.get("state") in DEFERRED:
+            outcome = observe(record["issue"], record["at"], state_dir=root)
+            deferred.append({key: outcome[key] for key in ("issue", "at", "state", "reason",
+                             "coordination_release_pending") if key in outcome})
+    pending = {"explicit_submissions": deferred} if deferred else {}
     active = unresolved(root)
     legacy_busy = locked(root / "execution.lock")
     # A lock held without a corresponding durable identity is ambiguous:
@@ -29,7 +39,7 @@ def status(*, state_dir: Path | None = None) -> dict:
     if not active and not legacy_busy and not gate_busy and not orphan_locks:
         return {"state": "idle", "available": True,
                 "active_issue": None, "active_at": None,
-                "active_count": 0, "capacity": limit, "reservations": []}
+                "active_count": 0, "capacity": limit, "reservations": [], **pending}
     if legacy_busy or gate_busy or orphan_locks or count > limit:
         state = "uncertain"
     elif repo_busy:
@@ -53,4 +63,4 @@ def status(*, state_dir: Path | None = None) -> dict:
             "active_issue": active[0][0] if count == 1 else None,
             "active_at": active[0][1] if count == 1 else None,
             "active_count": count, "capacity": limit,
-            "reservations": reservations}
+            "reservations": reservations, **pending}
