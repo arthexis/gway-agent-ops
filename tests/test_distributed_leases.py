@@ -127,3 +127,60 @@ def test_expired_pending_and_epoch_mismatch(fixture,monkeypatch):
     with pytest.raises(ValueError,match="epoch"):
         d.retire(root,REPO)
     assert path.exists() and r.present(root,REF)
+
+
+def test_operational_adapter_routes_and_projects_pending_grant(fixture):
+    path,root,box=fixture
+    assert r.manage("acquire",REPO,owner="remote",ttl=10,token=TOKEN,root=root)["state"]=="pending"
+    assert r.manage("status",REPO,root=root)["state"]=="pending"
+    view=r.manage("list",root=root)
+    assert len(view)==1 and view[0]["state"]=="pending" and TOKEN not in str(view)
+    decision(box,"reserved")
+    assert r.manage("status",REPO,root=root)["state"]=="grant_pending_publication"
+    assert r.manage("acquire",REPO,owner="remote",ttl=10,token=TOKEN,root=root)["state"]=="reserved"
+    assert len(r.manage("list",root=root))==1
+    assert r.manage("renew",REPO,ttl=20,token=TOKEN,root=root)["state"]=="reserved"
+    with pytest.raises(ValueError,match="token_required"):
+        r.manage("release",REPO,root=root)
+    assert r.manage("release",REPO,token=TOKEN,root=root)["state"]=="release_pending"
+    assert r.manage("status",REPO,root=root)["state"]=="release_pending"
+    decision(box,"released")
+    assert d.sweep(root)["recovered"]==[REPO]
+    assert not r.present(root,REF)
+    # Even if a successor exists, a retired identity must not start another request.
+    path.mkdir()
+    with pytest.raises(ValueError,match="identity_retired"):
+        r.manage("acquire",REPO,owner="remote",ttl=10,token=TOKEN,root=root)
+
+
+def test_tokenless_wrapper_denied_after_root_flag(fixture):
+    path,root,box=fixture
+    with pytest.raises(ValueError,match="distributed_lease_required"):
+        with writer(REPO,actor="terminal",root=root,checkout=path):
+            pytest.fail("tokenless writer")
+    box.config["external_repository_leases"]=False
+    with writer(REPO,actor="terminal",root=root,checkout=path):
+        pass
+
+
+def test_scheduler_recovers_pending_without_local_lease(fixture):
+    path,root,box=fixture
+    with patch("gway_reserve.core.time.monotonic_ns",return_value=0):
+        request(root)
+    with patch("gway_reserve.core.time.monotonic_ns",return_value=11*10**9):
+        assert d.sweep(root)["unresolved"]==[REPO]
+    assert not r.path_for(root,REF).exists()
+    decision(box,"reserved")
+    assert d.sweep(root)["unresolved"]==[REPO]
+    decision(box,"released")
+    assert d.sweep(root)["recovered"]==[REPO]
+    assert path.exists() and not r.present(root,REF)
+
+
+def test_live_grant_not_published_by_sweep(fixture):
+    path,root,box=fixture
+    request(root)
+    decision(box,"reserved")
+    assert d.sweep(root)=={"recovered":[],"unresolved":[]}
+    assert not r.path_for(root,REF).exists()
+    assert r.manage("status",REPO,root=root)["state"]=="grant_pending_publication"
