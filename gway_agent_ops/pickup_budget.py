@@ -5,14 +5,12 @@ Use the same protected runtime context as AgentOps execution. Failure is
 unavailable quota, never an estimate of replenishment.
 """
 from datetime import datetime, timezone
-import json
-import os
-import select
 import subprocess
 import time
 
 from .contracts import budget_window, unavailable_budget
 from .runtime import resolve_codex_binary, runtime_context
+from .app_server_transport import Wire, _rpc, initialize, verify_version
 
 MAX_BYTES = 1024 * 1024
 TIMEOUT_SECONDS = 15
@@ -65,57 +63,51 @@ def _stop_child(process):
         return False
 
 
-def read_live_budgets():
-    """Bounded RPC over a private child process, with sanitized results only."""
+def read_live_budgets_diagnostic():
+    """Return normalized budgets and a fixed, non-sensitive diagnostic stage.
+
+    Never include exception text, provider payloads, paths or credentials.
+    A failed or unreaped child cannot yield an eligible budget.
+    """
     process = None
     result = _unavailable()
+    stage = "runtime_context"
     try:
         context = runtime_context()
+        stage = "resolve_executable"
+        executable = resolve_codex_binary(environment=context["environment"])
+        stage = "protocol_version"
+        verify_version(executable, context["environment"])
+        stage = "spawn"
         process = subprocess.Popen(
-            [resolve_codex_binary(), "app-server", "--listen", "stdio://"],
+            [executable, "app-server", "--listen", "stdio://"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env=context["environment"], start_new_session=True)
-        deadline = time.monotonic() + TIMEOUT_SECONDS
-        pending = b""
-        total = 0
-
-        def send(message):
-            process.stdin.write(json.dumps(message).encode() + b"\n")
-            process.stdin.flush()
-
-        def receive(id):
-            nonlocal pending, total
-            while time.monotonic() < deadline:
-                if b"\n" not in pending:
-                    if not select.select([process.stdout], [], [],
-                                         max(0, deadline - time.monotonic()))[0]:
-                        break
-                    chunk = os.read(process.stdout.fileno(), 65536)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > MAX_BYTES:
-                        break
-                    pending += chunk
-                    continue
-                line, pending = pending.split(b"\n", 1)
-                message = json.loads(line)
-                if isinstance(message, dict) and message.get("id") == id:
-                    if "error" in message or not isinstance(message.get("result"), dict):
-                        raise ValueError("rpc_unavailable")
-                    return message["result"]
-            raise ValueError("rpc_unavailable")
-
-        send({"id": 1, "method": "initialize",
-              "params": {"clientInfo": {"name": "gway_agent_ops",
-                                        "title": "GWay AgentOps", "version": "0.1"}}})
-        receive(1)
-        send({"method": "initialized"})
-        send({"id": 2, "method": "account/rateLimits/read"})
-        result = parse_limits(receive(2), observed=datetime.now(timezone.utc))
-    except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError):
-        pass
+        stage = "transport"
+        wire = Wire(process, time.monotonic() + TIMEOUT_SECONDS, max_total=MAX_BYTES)
+        stage = "initialize"
+        initialize(wire, version="0.1")
+        stage = "rate_limits_rpc"
+        reply = _rpc(wire, 2, "account/rateLimits/read")
+        stage = "normalize"
+        result = parse_limits(reply, observed=datetime.now(timezone.utc))
+        stage = "ok" if all(window["available"] for window in result.values()) else "incomplete_windows"
+    except (OSError, ValueError, TypeError, RuntimeError, KeyError, RecursionError,
+            subprocess.SubprocessError):
+        result = _unavailable()
     finally:
-        if process is not None and not _stop_child(process):
-            result = _unavailable()
-    return result
+        if process is not None:
+            if not _stop_child(process):
+                result = _unavailable()
+                stage = "cleanup"
+            for stream in (process.stdin, process.stdout):
+                try:
+                    stream.close()
+                except (OSError, ValueError):
+                    pass
+    return {"budgets": result, "stage": stage}
+
+
+def read_live_budgets():
+    """Preserve the scheduler's established two-window return contract."""
+    return read_live_budgets_diagnostic()["budgets"]

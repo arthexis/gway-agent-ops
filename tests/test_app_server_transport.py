@@ -1,0 +1,82 @@
+"""Protocol fixtures use the 0.173.0 generated schema (epic #157)."""
+import json
+import subprocess
+import sys
+import time
+from unittest.mock import Mock, patch
+
+import pytest
+
+from gway_agent_ops import app_server_transport as rpc, pickup_budget
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"id":1,"id":2}\n', b'{"value":NaN}\n', b'[]\n', b'{}',
+])
+def test_reject_invalid_frames(raw):
+    with pytest.raises(ValueError):
+        rpc._decode(raw)
+
+
+def test_handshake_and_quota_request_against_real_stdio():
+    script = """
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["method"] == "initialized":
+        continue
+    if message["method"] == "initialize":
+        result = {}
+    else:
+        assert message == {"id": 2, "method": "account/rateLimits/read"}
+        result = {"rateLimits": {}}
+    sys.stdout.write(json.dumps({"method":"notice","params":{}}) + "\\n")
+    sys.stdout.write(json.dumps({"id":message["id"], "result":result}) + "\\n")
+    sys.stdout.flush()
+"""
+    with subprocess.Popen([sys.executable, "-u", "-c", script],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        try:
+            wire = rpc.Wire(child, time.monotonic() + 3)
+            assert rpc.initialize(wire) == {}
+            assert rpc._rpc(wire, 2, "account/rateLimits/read") == {"rateLimits": {}}
+        finally:
+            child.terminate()
+
+
+def test_rpc_never_treats_server_request_as_response():
+    wire = Mock()
+    wire.receive.return_value = {"id": 2, "method": "item/commandExecution/requestApproval"}
+    with pytest.raises(rpc.Unconfirmed, match="unexpected_request"):
+        rpc._rpc(wire, 2, "account/rateLimits/read")
+
+
+def test_wrong_response_id_fails_closed():
+    wire = Mock()
+    wire.receive.return_value = {"id": True, "result": {}}
+    with pytest.raises(rpc.Unconfirmed, match="rpc_unconfirmed"):
+        rpc._rpc(wire, 1, "initialize", {})
+
+
+def test_quota_diagnostic_redacts_exception():
+    with patch.object(pickup_budget, "runtime_context", side_effect=ValueError("SECRET")):
+        result = pickup_budget.read_live_budgets_diagnostic()
+    assert result["stage"] == "runtime_context"
+    assert "SECRET" not in json.dumps(result)
+    assert not any(w["available"] for w in result["budgets"].values())
+
+
+def test_quota_diagnostic_rpc_stage_and_cleanup():
+    child = Mock()
+    with patch.object(pickup_budget, "runtime_context", return_value={"environment": {}}), \
+         patch.object(pickup_budget, "resolve_codex_binary", return_value="codex"), \
+         patch.object(pickup_budget, "verify_version"), \
+         patch.object(pickup_budget.subprocess, "Popen", return_value=child), \
+         patch.object(pickup_budget, "Wire"), \
+         patch.object(pickup_budget, "initialize"), \
+         patch.object(pickup_budget, "_rpc", side_effect=rpc.Unconfirmed("SECRET")):
+        result = pickup_budget.read_live_budgets_diagnostic()
+    assert result["stage"] == "rate_limits_rpc"
+    assert "SECRET" not in json.dumps(result)
+    child.terminate.assert_called_once()
+    assert not any(w["available"] for w in result["budgets"].values())

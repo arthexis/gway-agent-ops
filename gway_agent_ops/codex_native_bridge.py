@@ -16,27 +16,9 @@ import uuid
 from . import codex_native_questions as native
 from .runtime import resolve_codex_binary, runtime_context
 
-MAX_LINE = 1024 * 1024
+from .app_server_transport import _decode, _unique, MAX_LINE, SUPPORTED_VERSION, verify_version
+
 MAX_INTERCEPTED = 128
-SUPPORTED_VERSION = "codex-cli 0.173.0"
-
-
-def _unique(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate_rpc_key")
-        result[key] = value
-    return result
-
-
-def _decode(raw):
-    if len(raw) > MAX_LINE or not raw.endswith(b"\n"):
-        raise ValueError("invalid_rpc_frame")
-    message = json.loads(raw, object_pairs_hook=_unique)
-    if type(message) is not dict:
-        raise ValueError("invalid_rpc_message")
-    return message
 
 
 class Bridge:
@@ -221,10 +203,7 @@ def main():
         if not context["authentication_available"]:
             raise ValueError("codex_auth_unavailable")
         executable = resolve_codex_binary(environment=context["environment"])
-        version = subprocess.run([executable, "--version"], env=context["environment"],
-                                 capture_output=True, text=True, check=True, timeout=5).stdout.strip()
-        if version != SUPPORTED_VERSION:
-            raise ValueError("unsupported_codex_native_protocol")
+        verify_version(executable, context["environment"])
         process = subprocess.Popen([executable, "app-server", "--listen", "stdio://"],
             env=context["environment"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, start_new_session=True)

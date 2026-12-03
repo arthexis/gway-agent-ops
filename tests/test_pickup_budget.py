@@ -49,6 +49,9 @@ def test_unreaped_reader_returns_unavailable_without_raising():
     process.wait.side_effect = [subprocess.TimeoutExpired("codex", 3), subprocess.TimeoutExpired("codex", 3)]
     with patch("gway_agent_ops.pickup_budget.runtime_context", return_value={"environment": {}}), \
          patch("gway_agent_ops.pickup_budget.resolve_codex_binary", return_value="/test/codex"), \
+         patch("gway_agent_ops.pickup_budget.verify_version"), \
+         patch("gway_agent_ops.pickup_budget.Wire", side_effect=OSError("closed")), \
          patch("gway_agent_ops.pickup_budget.subprocess.Popen", return_value=process):
         result = read_live_budgets()
     assert not result["five_hour"]["available"] and not result["weekly"]["available"]
+    process.kill.assert_called_once()
