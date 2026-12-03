@@ -4,7 +4,6 @@ Only the inspected 0.173 protocol is supported. No approval RPC is answered
 by this runner, no permission settings are overridden, and no uncertain turn
 is retried using the legacy CLI. Native questions retain the execution slot.
 """
-from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -141,6 +140,7 @@ def _owned_thread(result, cwd, prior):
     if prior is not None and identity != prior:
         raise Unconfirmed("app_server_wrong_thread")
     if (thread.get("ephemeral") is not False or type(result.get("cwd")) is not str
+            or not Path(result["cwd"]).is_absolute()
             or Path(result["cwd"]).resolve() != Path(cwd).resolve()
             or thread.get("status") != {"type": "idle"}):
         raise Unconfirmed("app_server_thread_not_idle_or_workspace_changed")
@@ -191,6 +191,7 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
     session = uuid.uuid4().hex
     final = ""
     final_seen = False
+    pending_reply = None
 
     def stop_wait():
         nonlocal active
@@ -205,16 +206,25 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
             # answer after observed completion/resolution or disconnection.
             message = early.pop(0) if early else wire.receive()
             if message is None:
-                try:
-                    batch, answer = results.get_nowait()
-                except queue.Empty:
+                if pending_reply is None:
+                    try:
+                        batch, answer = results.get_nowait()
+                    except queue.Empty:
+                        continue
+                    if active is None or active[0] is not batch or active[1].is_set():
+                        continue
+                    if (not guard() or type(answer) is not dict or "error" in answer
+                            or native.rpc_key(answer.get("id")) != native.rpc_key(batch.rpc_id)
+                            or type(answer.get("result")) is not dict):
+                        raise Unconfirmed("app_server_operator_response_unconfirmed")
+                    # The fresh policy check may have taken time. Return to
+                    # the wire and drain queued lifecycle events before sending.
+                    pending_reply = (batch, answer)
                     continue
+                batch, answer = pending_reply
+                pending_reply = None
                 if active is None or active[0] is not batch or active[1].is_set():
                     continue
-                if (not guard() or type(answer) is not dict or "error" in answer
-                        or native.rpc_key(answer.get("id")) != native.rpc_key(batch.rpc_id)
-                        or type(answer.get("result")) is not dict):
-                    raise Unconfirmed("app_server_operator_response_unconfirmed")
                 wire.send(answer)
                 stop_wait()
                 continue
