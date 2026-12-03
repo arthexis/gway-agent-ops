@@ -138,6 +138,24 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
         environment = {**environment, "GWAY_AGENT_YIELD_CONTEXT": token}
         command = ([codex_executable, "exec", "resume", "--json", prior["thread"], "-"]
                    if prior else [codex_executable, "exec", "--json", "-"])
+    from . import managed_app_server
+    use_app_server = managed and managed_app_server.enabled()
+    if use_app_server:
+        try:
+            managed_app_server.verify_version(codex_executable, environment)
+        except ValueError as exc:
+            raise ExecutionError("codex_native_protocol_unavailable") from exc
+
+    def app_server_guard():
+        if not managed_app_server.enabled():
+            return False
+        try:
+            fresh = resolver(key)
+            return (continuation.eligible_issue(fresh)
+                    and continuation.policy_digest(fresh) == continuation.policy_digest(issue))
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+            return False
+
     with admission(key, at, state_dir=state_dir, comment_baseline=issue['comments']) as accepted:
         # The lock is held while reconciling old crashes. Current dispatch
         # must never be interpreted as interrupted while still running.
@@ -148,13 +166,22 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
             execution_started_at = timestamp()
             progress.mark("executing")
             try:
-                process = runner(
-                    # The adopted CODEX_HOME owns sandbox and approval policy.
-                    # Do not override its existing configuration from AgentOps.
-                    command,
-                    input=prompt, cwd=resolved, env=environment,
-                    text=True, capture_output=True, timeout=timeout_seconds, check=False,
-                )
+                if use_app_server:
+                    process = managed_app_server.run(codex_executable, prompt=prompt,
+                        cwd=resolved, environment=environment, timeout=timeout_seconds,
+                        prior=prior["thread"] if prior else None, guard=app_server_guard,
+                        on_wait=lambda waiting: progress.mark("waiting_for_operator" if waiting else "executing"))
+                else:
+                    process = runner(
+                        # The adopted CODEX_HOME owns sandbox and approval policy.
+                        # Do not override its existing configuration from AgentOps.
+                        command,
+                        input=prompt, cwd=resolved, env=environment,
+                        text=True, capture_output=True, timeout=timeout_seconds, check=False,
+                    )
+            except managed_app_server.Unconfirmed as exc:
+                progress.mark("uncertain")
+                raise ExecutionError("codex_app_server_unconfirmed") from exc
             except subprocess.TimeoutExpired as exc:
                 # Child/descendant termination is not proven by subprocess.run.
                 # The accepted identity remains unresolved until manual recovery.
