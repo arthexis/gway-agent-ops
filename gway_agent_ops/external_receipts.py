@@ -58,6 +58,9 @@ def _spec(spec):
         if set(spec)!={"kind","task_id","repository","task_digest"} or _repo(spec["repository"])!=spec["repository"] or not background.SHA.fullmatch(spec["task_digest"]):
             raise ValueError("external_watch_spec_invalid")
         _id(spec["task_id"])
+    elif kind in ("ansible","render"):
+        from .producer_receipts import validate_spec
+        validate_spec(spec)
     else:
         raise ValueError("external_watch_spec_invalid")
     return spec
@@ -134,7 +137,8 @@ def verify_digest(watch_id,context_digest,repository,spec_digest,*,root=None):
 
 def instruction():
     return ("\nFor already-started external operations only, use agent task await-ci WATCH_ID REPO RUN_ID ATTEMPT HEAD_SHA, "
-            "or agent task await-background WATCH_ID REPO TASK_ID. Return exactly AGENT_OPS_AWAIT marker, stop; do not poll or replay. "
+             "agent task await-background WATCH_ID REPO TASK_ID, agent task await-ansible WATCH_ID REPO APPLICATION REQUEST_ID SHA, "
+            "or agent task await-render WATCH_ID REPO JOB_ID MIDI_SHA. Return exactly AGENT_OPS_AWAIT marker, stop; do not poll or replay. "
             "Use a new stable 32-hex watch ID for every wait.\n")
 
 
@@ -184,7 +188,13 @@ def observe(watch_id,*,root=None,runner=subprocess.run):
         if row["state"] in TERMINAL:
             return row["receipt"]
         spec=row["spec"]
-        result=_github(spec,runner) if spec["kind"]=="github_actions" else _background(spec)
+        if spec["kind"]=="github_actions":
+            result=_github(spec,runner)
+        elif spec["kind"]=="background":
+            result=_background(spec)
+        else:
+            from .producer_receipts import observe as producer_observe
+            result=producer_observe(spec)
         if result is None:
             return None
         event={"watch_id":watch_id,"kind":spec["kind"],"repository":spec["repository"],

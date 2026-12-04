@@ -23,7 +23,7 @@ def add_arguments(parser):
         modes.add_argument("--wait", action="store_true")
         modes.add_argument("--yield", dest="yield_task", action="store_true")
         command.add_argument("--json", action="store_true")
-    for name in ("await-ci","await-background"):
+    for name in ("await-ci","await-background","await-ansible","await-render"):
         command=sub.add_parser(name,help="Await an already-started exact external receipt")
         command.add_argument("watch_id")
         command.add_argument("repository")
@@ -31,6 +31,13 @@ def add_arguments(parser):
             command.add_argument("run_id",type=int)
             command.add_argument("attempt",type=int)
             command.add_argument("head_sha")
+        elif name=="await-ansible":
+            command.add_argument("application")
+            command.add_argument("request_id")
+            command.add_argument("revision")
+        elif name=="await-render":
+            command.add_argument("job_id")
+            command.add_argument("midi_sha256")
         else:
             command.add_argument("task_id")
         command.add_argument("--json",action="store_true")
@@ -66,11 +73,13 @@ def run(args):
             print(f"slow-mode: {exc}", file=sys.stderr)
             return 1
     try:
-        if action in ("await-ci","await-background"):
+        if action in ("await-ci","await-background","await-ansible","await-render"):
             from .external_receipts import register
             from .workspace_access import _repo
-            spec={"repository":_repo(args.repository),"kind":"github_actions" if action=="await-ci" else "background"}
-            spec.update({"run_id":args.run_id,"attempt":args.attempt,"head_sha":args.head_sha} if action=="await-ci" else {"task_id":args.task_id})
+            kinds={"await-ci":("github_actions",("run_id","attempt","head_sha")),"await-background":("background",("task_id",)),
+                   "await-ansible":("ansible",("application","request_id","revision")),"await-render":("render",("job_id","midi_sha256"))}
+            kind,fields=kinds[action]
+            spec={"repository":_repo(args.repository),"kind":kind,**{k:getattr(args,k) for k in fields}}
             data=register(args.watch_id,spec)
         elif action == "ask":
             from .operator_requests import ask

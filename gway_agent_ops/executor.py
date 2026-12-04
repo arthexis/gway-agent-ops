@@ -192,7 +192,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                     from . import external_receipts, quota_resume
                     if external_receipts.enabled() and quota_resume.enabled() and accepted.get("coordination_claim"):
                         environment={**environment,"GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT":token}
-                        prompt += "\nFor already-started CI or background work, use agent task await-ci WATCH_ID REPO RUN_ID ATTEMPT HEAD_SHA or agent task await-background WATCH_ID REPO TASK_ID. Return exactly the AGENT_OPS_AWAIT marker, then stop. Do not poll, launch again, or perform more work. Use a fresh stable 32-hex watch ID.\n"
+                        prompt += external_receipts.instruction()
                     process = managed_app_server.run(codex_executable, prompt=prompt,
                         cwd=resolved, environment=environment, timeout=timeout_seconds,
                         prior=prior["thread"] if prior else None, guard=app_server_guard,
