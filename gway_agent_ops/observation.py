@@ -103,7 +103,7 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None) -> dict:
                     "exit_code": report.get("exit_code"), **_provenance(root, ref, at)}
     from .quota_resume import record_for as resume_record
     resumed = resume_record(ref, at, root)
-    if resumed is not None:
+    if resumed is not None and resumed["phase"] not in ("suspended","retryable"):
         return {"issue":ref,"at":at,"state":"quota_resume_queued" if resumed["phase"]=="queued" else "quota_resume_uncertain",
                 "execution_terminal":False, **admission, **_provenance(root,ref,at)}
     from .quota_suspension import record_for as suspended_record

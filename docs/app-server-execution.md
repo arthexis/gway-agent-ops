@@ -397,3 +397,26 @@ pre-turn quota read is a launch authorization check, not a background probe.
 No flag or deployment in this change.
 
 The scheduler rotates at most four candidates per tick with a private durable cursor, queues at most one worker, and rechecks the current runtime's canonical CODEX_HOME as well as its account at each authorization check.
+
+### P3.4b — successive quota segments and exact reconciliation
+
+Each attempt has a bounded generation (1–256), a distinct transient unit and immutable
+segment journal. Original acceptance and repository claim never change. A reaped
+quota-failed segment publishes a new suspension pointing to the exact latest turn;
+old probe receipts cannot authorize a new segment. Previous attempt records are
+archived before advancing. Late workers must match the current generation. A queued
+unit absent after a five-minute grace can be revoked under both locks; a running
+pre-launch worker requires exact inactive systemd invocation evidence. Prepared or
+absent segment evidence permits retry only after a new quota probe; launch_pending
+or acknowledged uncertainty never replays. A reaped terminal segment may recover
+its report with missing findings if output was lost. Terminal receipt precedes report
+and mailbox release, and a local repository fence remains until acknowledgement.
+Reconcile with agent quota-resume-reconcile REF --at TIMESTAMP --generation N;
+rotating scheduler recovery examines up to four records independently of activation.
+Legacy generationless records remain fenced for manual review. No activation or
+production rollout. Exact live interrupt and read-only inspection are exposed as quota-resume-interrupt
+and quota-resume-inspect with the same generation argument. An operator may
+explicitly use quota-resume-reconcile --retire for ambiguous launched work
+only after exact inactive supervision is proved. Durable retirement intent
+precedes parking; interruption report and central release are reconciled
+idempotently. No claim of remote effects or safe replay is inferred.
