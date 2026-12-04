@@ -1,5 +1,5 @@
 """Redacted, durable evidence of native operator waits, never a replay queue."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import re
 from . import background, codex_native_questions as native
 from .dispatch import timestamp
@@ -52,7 +52,10 @@ def _checked(journal,row):
     evidence=journal.read()
     if (row["thread"],row["turn"])!=(evidence.get("thread_id"),evidence.get("turn_id")):
         raise ValueError("native_wait_identity_changed")
-    timestamp(row["expires_at"])
+    expiry=datetime.fromisoformat(row["expires_at"].replace("Z","+00:00"))
+    updated=datetime.fromisoformat(row["updated_at"].replace("Z","+00:00"))
+    if expiry.tzinfo is None or updated.tzinfo is None or expiry>updated+timedelta(seconds=native.WAIT_SECONDS+5):
+        raise ValueError("native_wait_expiry_invalid")
     timestamp(row["updated_at"])
     return row
 
