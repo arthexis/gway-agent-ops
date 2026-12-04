@@ -411,8 +411,13 @@ def _settle(root,row):
         raise ValueError("quota_resume_epoch_changed")
     status="finished" if code==0 else "codex_failed"
     findings=terminal["findings"]
-    report=enqueue(ref,at,state_dir=root,status=status,exit_code=code,findings=findings,
-                   findings_state=("validated" if findings else "missing_or_invalid") if code==0 else None)
+    delivered=root/"delivered"/(_key(ref,at)+".json")
+    if delivered.exists() or delivered.is_symlink():
+        from .reporting import _validate_report
+        report=_validate_report(background._read(delivered),ref,at,delivered=True)
+    else:
+        report=enqueue(ref,at,state_dir=root,status=status,exit_code=code,findings=findings,
+                       findings_state=("validated" if findings else "missing_or_invalid") if code==0 else None)
     if report["status"]!=status or report["exit_code"]!=code:
         raise ValueError("quota_resume_report_conflict")
     row={**row,"phase":"settled"}

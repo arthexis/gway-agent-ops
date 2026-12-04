@@ -64,12 +64,17 @@ def queue(root):
     def launch(argv,**kw):
         assert not capacity.locked(capacity.repo_lock(root,REF))
         assert not capacity.locked(root/"requests/submission.lock")
-        assert argv[-4:]==["quota-resume-worker",REF,"--at",AT]
+        assert argv[-6:-2]==["quota-resume-worker",REF,"--at",AT]
+        assert argv[-2:]==["--generation",str(q.record_for(REF,AT,root)["generation"])]
         return subprocess.CompletedProcess(argv,0,"","")
     return q.schedule(REF,AT,root=root,runner=launch)
 
 
-def worker(ready,*,status="completed",turn=OTHER):
+def supervisor(ref,at,*,expected_unit):
+    return {"unit":expected_unit,"invocation_id":"d"*32,"cgroup":"/user.slice/"+expected_unit}
+
+
+def worker(ready,*,status="completed",turn=OTHER,generation=None):
     root,path,box,issue,ctx=ready
     def run(executable,**kw):
         assert kw["prior"]==THREAD and kw["guard"]()
@@ -82,7 +87,8 @@ def worker(ready,*,status="completed",turn=OTHER):
            error_code="usageLimitExceeded" if status=="failed" else None)
         on("process_reaped")
         return subprocess.CompletedProcess([],0 if status=="completed" else 1,events(""),"")
-    return q.execute(REF,AT,root=root,resolver=lambda ref:issue,runtime=lambda:ctx,runner=run)
+    generation=generation or q.record_for(REF,AT,root)["generation"]
+    return q.execute(REF,AT,generation=generation,root=root,resolver=lambda ref:issue,runtime=lambda:ctx,runner=run,supervise=supervisor)
 
 
 def test_queue_same_acceptance_and_settle(ready):
@@ -99,7 +105,7 @@ def test_queue_same_acceptance_and_settle(ready):
     assert result["state"]=="finished" and result["coordination_release_recorded"]
     assert (root/"accepted.jsonl").read_bytes()==accepted
     assert Journal(REF,AT,root=root).read()==original
-    segment=Journal(REF,AT,root=root/"quota-resume-segments"/_key(REF,AT)).confirm(0)
+    segment=Journal(REF,AT,root=root/"quota-resume-segments"/_key(REF,AT)/"1").confirm(0)
     assert segment["thread_id"]==THREAD and segment["turn_id"]==OTHER
     assert observation.observe(REF,AT,state_dir=root)["state"]=="finished"
     assert box.submission(REF,AT,create=False)[0]=="terminal"
@@ -107,11 +113,12 @@ def test_queue_same_acceptance_and_settle(ready):
         worker(ready)
 
 
-def test_second_quota_exhaustion_remains_fenced(ready):
+def test_second_quota_exhaustion_releases_slot_and_retains_claim(ready):
     root,_,box,_,_=ready
     queue(root)
-    assert worker(ready,status="failed")["state"]=="quota_resume_exhausted"
-    assert capacity.unresolved(root)==[(REF,AT,"quota_resume_uncertain")]
+    assert worker(ready,status="failed")["state"]=="quota_suspended"
+    assert capacity.unresolved(root)==[]
+    assert quota_suspension.record_for(REF,AT,root)["turn_id"]==OTHER
     assert box.submission(REF,AT,create=False)[0]=="reserved"
     assert not (root/"outbox"/(_key(REF,AT)+".json")).exists()
     with pytest.raises(ValueError,match="not_queued"):
@@ -178,7 +185,7 @@ def test_runtime_home_change_with_same_account_blocks_worker(ready):
     new.mkdir(mode=0o700)
     contexts=iter([ctx,{**ctx,"codex_home":str(new)}])
     with pytest.raises(m.Unconfirmed,match="authorization_changed"):
-        q.execute(REF,AT,root=root,resolver=lambda ref:issue,runtime=lambda:next(contexts),
+        q.execute(REF,AT,generation=1,root=root,resolver=lambda ref:issue,runtime=lambda:next(contexts),supervise=supervisor,
                   runner=lambda *a,**kw:pytest.fail("wrong runtime"))
     assert box.submission(REF,AT,create=False)[0]=="reserved"
 
@@ -200,3 +207,122 @@ def test_scheduler_rotates_past_blocked_candidates(tmp_path,monkeypatch):
     assert len(tried)==4
     assert q.tick(tmp_path)["state"]=="queued"
     assert tried==[row["issue"] for row in rows]
+
+
+def fresh_probe(root,box,nonce):
+    box.quota_submission(ACCOUNT,nonce)
+    box.apply([{**next(r for r in box.snapshot() if r.get("kind")=="quota_probe"),"state":"reserved"}])
+    _,claim=box.quota_submission(ACCOUNT,nonce)
+    box.quota_terminal(ACCOUNT,nonce,claim,"eligible")
+    box.apply([{**next(r for r in box.snapshot() if r.get("kind")=="quota_probe"),"state":"released"}])
+    probe._save(root,{"schema":1,"account":ACCOUNT,"nonce":nonce,"epoch":EPOCH,
+                      "phase":"released","outcome":"eligible","observed_at":timestamp(),"claim":claim})
+
+
+THIRD="12345678-1234-1234-1234-123456789abf"
+
+
+def test_successive_turns_and_generation_fencing(ready):
+    root,_,box,_,_=ready
+    original=(root/"accepted.jsonl").read_bytes()
+    queue(root)
+    worker(ready,status="failed")
+    with pytest.raises(ValueError,match="probe_stale"):
+        queue(root)
+    fresh_probe(root,box,"e"*64)
+    assert queue(root)["state"]=="queued"
+    assert q.record_for(REF,AT,root)["generation"]==2
+    with pytest.raises(ValueError,match="not_queued"):
+        worker(ready,generation=1)
+    assert worker(ready,turn=THIRD)["state"]=="finished"
+    assert q._segment(root,REF,AT,1).confirm(1)["turn_id"]==OTHER
+    assert q._segment(root,REF,AT,2).confirm(0)["turn_id"]==THIRD
+    assert (root/"accepted.jsonl").read_bytes()==original
+    assert (root/"quota-resume-attempts"/_key(REF,AT)/"1.json").exists()
+
+
+def test_settlement_recovers_after_report_and_fences_until_ack(ready,monkeypatch):
+    root,_,box,_,_=ready
+    queue(root)
+    with monkeypatch.context() as mp:
+        mp.setattr(box,"terminal",Mock(side_effect=OSError("lost receipt")))
+        with pytest.raises(OSError):
+            worker(ready)
+    assert observation.observe(REF,AT,state_dir=root)["state"]=="finished"
+    assert q.pending_release_repo(root,REF)
+    assert capacity.unresolved(root)==[]
+    with pytest.raises(Busy):
+        with admission("arthexis/example#20",timestamp(),state_dir=root):
+            pytest.fail("unacknowledged release bypass")
+    assert q.reconcile(REF,AT,generation=1,root=root)["coordination_release_recorded"]
+    assert q.pending_release_repo(root,REF)
+    row=next(r for r in box.snapshot() if r["state"]=="terminal")
+    box.apply([{**row,"state":"released"}])
+    assert q.reconcile(REF,AT,generation=1,root=root)["coordination_release_confirmed"]
+    assert not q.pending_release_repo(root,REF)
+
+
+def test_reaped_quota_crash_recovers_without_new_turn(ready,monkeypatch):
+    root,_,box,_,_=ready
+    queue(root)
+    with monkeypatch.context() as mp:
+        mp.setattr(q,"_suspend",Mock(side_effect=OSError("receipt interrupted")))
+        with pytest.raises(OSError):
+            worker(ready,status="failed")
+    assert capacity.unresolved(root)==[(REF,AT,"quota_resume_uncertain")]
+    assert q.reconcile(REF,AT,generation=1,root=root)["state"]=="quota_suspended"
+    assert capacity.unresolved(root)==[]
+    assert box.submission(REF,AT,create=False)[0]=="reserved"
+
+
+def test_reaped_terminal_crash_recovers_missing_findings(ready,monkeypatch):
+    root,_,box,_,_=ready
+    queue(root)
+    with monkeypatch.context() as mp:
+        mp.setattr(q,"_terminal_receipt",Mock(side_effect=OSError("receipt interrupted")))
+        with pytest.raises(OSError):
+            worker(ready)
+    assert q.reconcile(REF,AT,generation=1,root=root)["state"]=="finished"
+    assert observation.observe(REF,AT,state_dir=root)["findings_state"]=="missing_or_invalid"
+
+
+def test_queued_revocation_rejects_late_worker(ready):
+    from test_stale_recovery import ABSENT
+    root,_,box,_,_=ready
+    queue(root)
+    runner=lambda argv,**kw:subprocess.CompletedProcess(argv,0,ABSENT,"")
+    assert q.reconcile(REF,AT,generation=1,root=root,runner=runner,
+                       now=datetime.now(timezone.utc)+timedelta(minutes=6))["state"]=="retryable"
+    assert capacity.unresolved(root)==[]
+    with pytest.raises(ValueError,match="not_queued"):
+        worker(ready)
+    fresh_probe(root,box,"e"*64)
+    queue(root)
+    with pytest.raises(ValueError,match="not_queued"):
+        worker(ready,generation=1)
+    assert worker(ready,generation=2)["state"]=="finished"
+
+
+def test_exact_inactive_prelaunch_recovery_and_ambiguous_turn(ready,monkeypatch):
+    root,_,box,issue,ctx=ready
+    queue(root)
+    with pytest.raises(OSError):
+        q.execute(REF,AT,generation=1,root=root,resolver=lambda ref:issue,runtime=lambda:ctx,
+                  supervise=supervisor,runner=Mock(side_effect=OSError("before launch")))
+    segment=q._segment(root,REF,AT,1)
+    assert segment.read()["phase"]=="prepared"
+    inactive=Mock()
+    monkeypatch.setattr("gway_agent_ops.direct_recovery._systemd_inactive",inactive)
+    assert q.reconcile(REF,AT,generation=1,root=root)["state"]=="retryable"
+    inactive.assert_called_once()
+    fresh_probe(root,box,"e"*64)
+    queue(root)
+    def ambiguous(exe,**kw):
+        kw["on_identity"]("launch_pending",thread_id=THREAD)
+        raise m.Unconfirmed("lost ack")
+    with pytest.raises(m.Unconfirmed):
+        q.execute(REF,AT,generation=2,root=root,resolver=lambda ref:issue,runtime=lambda:ctx,
+                  supervise=supervisor,runner=ambiguous)
+    assert q.reconcile(REF,AT,generation=2,root=root)["state"]=="turn_unconfirmed"
+    assert capacity.unresolved(root)==[(REF,AT,"quota_resume_uncertain")]
+    assert box.submission(REF,AT,create=False)[0]=="reserved"
