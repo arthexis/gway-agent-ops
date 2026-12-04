@@ -118,4 +118,4 @@ def for_dispatch(root,ref,at,generation=0):
     from .quota_resume import _segment
     journal=_segment(root,ref,at,generation) if generation else Journal(ref,at,root=root)
     view=project(journal)
-    return {"native_wait":view} if view is not None else {}
+    return {"native_wait":{**view,"generation":generation}} if view is not None else {}

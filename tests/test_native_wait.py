@@ -77,3 +77,22 @@ def test_expired_and_mismatched_binding(tmp_path):
     with pytest.raises(m.Unconfirmed,match="identity_changed"):
         n.event(j,"reply_pending",replace(b,turn=OTHER))
     assert n.read(j)["state"]=="waiting"
+
+
+def test_admission_projects_redacted_wait_without_releasing_slot(tmp_path):
+    import json
+    from gway_agent_ops.admission_status import status
+    from gway_agent_ops.dispatch import timestamp
+    j=journal(tmp_path)
+    (tmp_path/"accepted.jsonl").write_text(json.dumps({"issue":j.ref,"at":j.at})+"\n")
+    j.transition("launch_pending",thread_id=THREAD)
+    j.transition("acknowledged",thread_id=THREAD,turn_id=TURN)
+    n.event(j,"waiting",batch())
+    view=status(state_dir=tmp_path)
+    assert view["active_count"]==1
+    wait=view["reservations"][0]["native_wait"]
+    assert wait["state"]=="waiting" and wait["generation"]==0
+    assert wait["request_count"]==2 and not wait["delivery_confirmed"]
+    assert set(wait)=={"state","generation","sequence","request_count","expires_at","updated_at","delivery_confirmed"}
+    assert "Hold" not in str(wait)
+    assert n.for_dispatch(tmp_path,j.ref,j.at,1)=={}
