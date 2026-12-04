@@ -66,9 +66,11 @@ def status(*, state_dir: Path | None = None) -> dict:
         row = {"issue": ref, "at": at, "state": observed}
         # Retain old admission fields. Progress is optional and can never
         # override an accepted/terminal identity or a repository lock.
-        progress = observe(ref, at, state_dir=root).get("progress")
-        if progress is not None:
-            row["progress"] = progress
+        snapshot = observe(ref, at, state_dir=root)
+        # Optional read-only projection; never change capacity or reservation state.
+        for field in ("progress", "native_wait"):
+            if field in snapshot:
+                row[field] = snapshot[field]
         reservations.append(row)
     return {"state": state,
             "available": (not legacy_busy and not gate_busy

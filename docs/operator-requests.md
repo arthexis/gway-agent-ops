@@ -205,3 +205,5 @@ request count, timestamps and delivery confirmation, not question text,
 answers, RPC IDs, request IDs or account data. A snapshot is not liveness
 proof; expired waits remain unconfirmed until reconciliation. No new
 credentials or approvals, no flags or deployment. Exact 0.173/0.174 supported.
+
+P4.2: admission.reservations[].native_wait reuses the same redacted observe projection, with explicit segment generation (0 for the original). This is advisory status only, not a request card, answer action, sound event or release permission. Consumers must distinguish recorded wait, expired/unconfirmed and confirmed resolution; existing authenticated request ledger remains the sole question notification source.
