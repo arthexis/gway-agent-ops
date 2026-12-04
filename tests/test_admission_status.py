@@ -11,6 +11,12 @@ from gway_agent_ops.nonblocking import submit, release
 
 
 class AdmissionStatusTests(unittest.TestCase):
+    def setUp(self):
+        # Exercise standalone admission, regardless of host enrollment.
+        coordination = patch("gway_agent_ops.coordination.configured", return_value=None)
+        coordination.start()
+        self.addCleanup(coordination.stop)
+
     def test_idle_is_read_only(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -24,9 +30,10 @@ class AdmissionStatusTests(unittest.TestCase):
             root = Path(temp)
             with patch("gway_agent_ops.nonblocking.resolve", return_value={"labels": ["gway-001"]}), \
                  patch("gway_agent_ops.nonblocking._launch_prerequisites", return_value="/usr/bin/agent"), \
-             patch("gway_agent_ops.nonblocking.subprocess.run", return_value=Mock(returncode=1)):
+                 patch("gway_agent_ops.nonblocking.subprocess.run", return_value=Mock(returncode=1)):
                 submit("owner/repo#1", "2026-10-13T15:00:00Z",
-                       allowed_repositories=("owner/repo",), state_dir=root)
+                       allowed_repositories=("owner/repo",), state_dir=root,
+                       runner=Mock(returncode=1))
                 observed = status(state_dir=root)
                 self.assertEqual(observed["state"], "uncertain")
                 self.assertTrue(observed["available"])
