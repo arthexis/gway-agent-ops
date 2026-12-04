@@ -414,5 +414,9 @@ and mailbox release, and a local repository fence remains until acknowledgement.
 Reconcile with agent quota-resume-reconcile REF --at TIMESTAMP --generation N;
 rotating scheduler recovery examines up to four records independently of activation.
 Legacy generationless records remain fenced for manual review. No activation or
-production rollout. Exact live interrupt/inspect for resume segments and manual
-retirement of ambiguous launched turns are separate follow-ups.
+production rollout. Exact live interrupt and read-only inspection are exposed as quota-resume-interrupt
+and quota-resume-inspect with the same generation argument. An operator may
+explicitly use quota-resume-reconcile --retire for ambiguous launched work
+only after exact inactive supervision is proved. Durable retirement intent
+precedes parking; interruption report and central release are reconciled
+idempotently. No claim of remote effects or safe replay is inferred.

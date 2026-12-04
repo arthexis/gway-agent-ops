@@ -326,3 +326,54 @@ def test_exact_inactive_prelaunch_recovery_and_ambiguous_turn(ready,monkeypatch)
     assert q.reconcile(REF,AT,generation=2,root=root)["state"]=="turn_unconfirmed"
     assert capacity.unresolved(root)==[(REF,AT,"quota_resume_uncertain")]
     assert box.submission(REF,AT,create=False)[0]=="reserved"
+
+
+def test_explicit_ambiguous_retirement_requires_exact_supervisor_and_preserves(ready,monkeypatch):
+    root,path,box,issue,ctx=ready
+    queue(root)
+    def ambiguous(exe,**kw):
+        kw["on_identity"]("launch_pending",thread_id=THREAD)
+        raise m.Unconfirmed("lost launch ack")
+    with pytest.raises(m.Unconfirmed):
+        q.execute(REF,AT,generation=1,root=root,resolver=lambda ref:issue,runtime=lambda:ctx,
+                  supervise=supervisor,runner=ambiguous)
+    assert q.reconcile(REF,AT,generation=1,root=root)["state"]=="turn_unconfirmed"
+    inactive=Mock(side_effect=ValueError("still active"))
+    monkeypatch.setattr("gway_agent_ops.direct_recovery._systemd_inactive",inactive)
+    with pytest.raises(ValueError,match="still active"):
+        q.reconcile(REF,AT,generation=1,root=root,retire=True)
+    assert path.exists() and box.submission(REF,AT,create=False)[0]=="reserved"
+    inactive.side_effect=None
+    with monkeypatch.context() as mp:
+        mp.setattr(q,"enqueue",Mock(side_effect=OSError("crash after archive")))
+        with pytest.raises(OSError):
+            q.reconcile(REF,AT,generation=1,root=root,retire=True)
+    assert not path.exists()
+    assert q.record_for(REF,AT,root)["phase"]=="retired"
+    assert q.reconcile(REF,AT,generation=1,root=root)["state"]=="interrupted"
+    assert q.pending_release_repo(root,REF)
+    archive=path.parent/(".parked-"+_key(REF,AT))
+    assert (archive/"new").read_text()=="untracked\\n".replace("\\n","\n")
+    box.apply([{**next(r for r in box.snapshot() if r["state"]=="terminal"),"state":"released"}])
+    assert q.reconcile(REF,AT,generation=1,root=root)["coordination_release_confirmed"]
+    assert not q.pending_release_repo(root,REF)
+
+
+def test_exact_segment_interrupt_never_targets_prior_turn(ready):
+    root,_,box,issue,ctx=ready
+    queue(root)
+    def run(exe,**kw):
+        on=kw["on_identity"]
+        on("launch_pending",thread_id=THREAD)
+        on("acknowledged",thread_id=THREAD,turn_id=OTHER)
+        assert q.interrupt_segment(REF,AT,generation=1,root=root)["state"]=="interrupt_requested"
+        assert kw["claim_interrupt"](THREAD,OTHER)
+        kw["acknowledge_interrupt"](THREAD,OTHER)
+        on("terminal_observed",thread_id=THREAD,turn_id=OTHER,status="interrupted")
+        on("process_reaped")
+        return subprocess.CompletedProcess([],1,"","")
+    assert q.execute(REF,AT,generation=1,root=root,resolver=lambda ref:issue,runtime=lambda:ctx,
+                     supervise=supervisor,runner=run)["state"]=="codex_failed"
+    assert Journal(REF,AT,root=root).read().get("interrupt") is None
+    with pytest.raises(ValueError,match="generation_changed"):
+        q.interrupt_segment(REF,AT,generation=1,root=root)

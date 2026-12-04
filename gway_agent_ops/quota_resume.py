@@ -46,7 +46,7 @@ def record_for(ref,at,root):
     _private_directory(path.parent)
     row=background._read(path)
     if (type(row) is not dict or row.get("schema")!=1 or row.get("issue")!=ref
-            or row.get("at")!=at or row.get("phase") not in ("queued","running","suspended","retryable","terminal","settled","released")
+            or row.get("at")!=at or row.get("phase") not in ("queued","running","suspended","retryable","terminal","settled","retiring","retired","released")
             or not coordination.matches(coordination.TOKEN,row.get("epoch"))
             or not coordination.matches(coordination.HEX,row.get("account"))
             or not continuation.THREAD.fullmatch(row.get("prior_turn") or "")):
@@ -122,7 +122,7 @@ def pending_release_repo(root,ref):
         checked=record_for(row["issue"],row["at"],root)
         if path!=_path(root,row["issue"],row["at"]):
             raise ValueError("quota_resume_record_invalid")
-        if checked["issue"].split("#",1)[0].casefold()==repo and checked["phase"] in ("terminal","settled"):
+        if checked["issue"].split("#",1)[0].casefold()==repo and checked["phase"] in ("terminal","settled","retiring","retired"):
             return True
     return False
 
@@ -450,10 +450,73 @@ def _absent(ref,at,generation,runner):
             and props.get("ControlGroup")=="")
 
 
-def reconcile(ref,at,*,generation,root=None,runner=subprocess.run,now=None):
+def _inactive(row,runner):
+    from .direct_recovery import direct_supervision,_systemd_inactive
+    supervisor=row.get("supervisor")
+    if type(supervisor) is not dict or direct_supervision(row["issue"],row["at"],
+            invocation=supervisor.get("invocation_id"),cgroup_text="0::"+str(supervisor.get("cgroup")),
+            expected_unit=_unit(row["issue"],row["at"],row["generation"]))!=supervisor:
+        raise ValueError("quota_resume_supervision_missing")
+    _systemd_inactive(supervisor,runner=runner)
+
+
+def _retire(root,row,runner):
+    """Explicit interruption; never infer successful or absent remote effects."""
+    ref,at=row["issue"],row["at"]
+    accepted=_accepted(root,ref,at)
+    box=coordination.configured(root)
+    if box is None or box.config["epoch"]!=row["epoch"]:
+        raise ValueError("quota_resume_epoch_changed")
+    if row["phase"]=="retiring":
+        box.verify(ref,at,accepted["coordination_claim"])
+        _inactive(row,runner)
+        archive=parking.park(ref,at,root=root)
+        row={**row,"phase":"retired","archive":archive["archive"]}
+        _save(root,row)
+    else:
+        # Revalidate the durable archive without touching a successor.
+        archive=parking.park(ref,at,root=root)
+        if archive["archive"]!=row["archive"]:
+            raise ValueError("quota_resume_archive_changed")
+    delivered=root/"delivered"/(_key(ref,at)+".json")
+    if delivered.exists() or delivered.is_symlink():
+        from .reporting import _validate_report
+        report=_validate_report(background._read(delivered),ref,at,delivered=True)
+    else:
+        report=enqueue(ref,at,state_dir=root,status="interrupted")
+    if report["status"]!="interrupted" or report.get("exit_code") is not None:
+        raise ValueError("quota_resume_report_conflict")
+    box.terminal(ref,at,accepted["coordination_claim"])
+    state,_=box.submission(ref,at,create=False)
+    if state=="released":
+        _save(root,{**row,"phase":"released"})
+    return {"state":"interrupted","workspace":archive,
+            "coordination_release_recorded":True,"coordination_release_confirmed":state=="released"}
+
+
+def inspect_segment(ref,at,*,generation,root=None):
+    from .app_server_recovery import inspect
+    root=Path(root or DEFAULT_STATE)
+    at=timestamp(at)
+    row=record_for(ref,at,root)
+    if row is None or row.get("generation")!=generation:
+        raise ValueError("quota_resume_generation_changed")
+    result=inspect(ref,at,root=_segment(root,ref,at,generation).folder.parent)
+    return {**result,"generation":generation}
+
+
+def interrupt_segment(ref,at,*,generation,root=None):
+    root=Path(root or DEFAULT_STATE)
+    at=timestamp(at)
+    row=record_for(ref,at,root)
+    if row is None or row.get("generation")!=generation or row["phase"]!="running":
+        raise ValueError("quota_resume_generation_changed")
+    return _segment(root,ref,at,generation).request_interrupt()
+
+
+def reconcile(ref,at,*,generation,root=None,runner=subprocess.run,now=None,retire=False):
     """No inference. Recover only exact generation, no ambiguous turn replay."""
     from .observation import observe
-    from .direct_recovery import direct_supervision,_systemd_inactive
     root=Path(root or DEFAULT_STATE)
     at=timestamp(at)
     with _locks(root,ref):
@@ -464,6 +527,8 @@ def reconcile(ref,at,*,generation,root=None,runner=subprocess.run,now=None):
             return {"state":row["phase"]}
         if row["phase"] in ("terminal","settled"):
             return _settle(root,row)
+        if row["phase"] in ("retiring","retired"):
+            return _retire(root,row,runner)
         if observe(ref,at,state_dir=root)["state"] not in ("quota_resume_queued","quota_resume_uncertain"):
             raise ValueError("quota_resume_state_changed")
         box=coordination.configured(root)
@@ -488,13 +553,13 @@ def reconcile(ref,at,*,generation,root=None,runner=subprocess.run,now=None):
                 code=0 if evidence["terminal_status"]=="completed" else 1
                 return _settle(root,_terminal_receipt(root,row,segment,code,None))
             if evidence and evidence["phase"]!="prepared":
-                return {"state":"turn_unconfirmed"}
-            supervisor=row.get("supervisor")
-            if type(supervisor) is not dict or direct_supervision(ref,at,
-                    invocation=supervisor.get("invocation_id"),cgroup_text="0::"+str(supervisor.get("cgroup")),
-                    expected_unit=_unit(ref,at,generation))!=supervisor:
-                raise ValueError("quota_resume_supervision_missing")
-            _systemd_inactive(supervisor,runner=runner)
+                if not retire:
+                    return {"state":"turn_unconfirmed"}
+                _inactive(row,runner)
+                row={**row,"phase":"retiring"}
+                _save(root,row)
+                return _retire(root,row,runner)
+            _inactive(row,runner)
         _save(root,{**row,"phase":"retryable","suspended_at":timestamp()})
         return {"state":"retryable"}
 
@@ -527,7 +592,7 @@ def sweep(root=None,*,limit=4):
                 if row.get("generation") is None or row["phase"] in ("released","suspended","retryable"):
                     continue
                 result=reconcile(row["issue"],row["at"],generation=row["generation"],root=root)
-                out["reconciled" if result["state"] in ("retryable","quota_suspended","finished","codex_failed") else "unresolved"].append(row["issue"])
+                out["reconciled" if result["state"] in ("retryable","quota_suspended","finished","codex_failed","interrupted") else "unresolved"].append(row["issue"])
             except (OSError,ValueError,RuntimeError,TypeError,KeyError,subprocess.SubprocessError):
                 out["unresolved"].append(path.stem)
             finally:

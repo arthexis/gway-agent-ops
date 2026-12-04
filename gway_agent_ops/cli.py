@@ -198,6 +198,12 @@ def build_parser():
     resume_reconcile.add_argument("ref")
     resume_reconcile.add_argument("--at",required=True)
     resume_reconcile.add_argument("--generation",type=int,required=True)
+    resume_reconcile.add_argument("--retire",action="store_true",help="Preserve and retire an exact inactive ambiguous generation; no replay")
+    for op in ("inspect","interrupt"):
+        command=sub.add_parser("quota-resume-"+op,help="Exact resume generation "+op+"; never releases")
+        command.add_argument("ref")
+        command.add_argument("--at",required=True)
+        command.add_argument("--generation",type=int,required=True)
     quota = sub.add_parser("quota-diagnostic", help="Read live quota and sanitized RPC diagnostics; no inference or dispatch")
     quota.add_argument("--json", action="store_true")
     ready = sub.add_parser("readiness", help="Inspect prerequisites in this process context; no dispatch")
@@ -255,10 +261,19 @@ def main(argv=None):
         except (OSError,ValueError,RuntimeError,TypeError,KeyError,sqlite3.Error):
             print(json_line({"state":"quota_resume_unconfirmed"}),file=sys.stderr)
             return 1
+    if args.command in ("quota-resume-inspect","quota-resume-interrupt"):
+        from .quota_resume import inspect_segment,interrupt_segment
+        try:
+            operation=inspect_segment if args.command=="quota-resume-inspect" else interrupt_segment
+            print(json_line(operation(args.ref,args.at,generation=args.generation)))
+            return 0
+        except (OSError,ValueError,RuntimeError,TypeError,KeyError):
+            print(json_line({"state":"quota_resume_unconfirmed"}),file=sys.stderr)
+            return 1
     if args.command == "quota-resume-reconcile":
         from .quota_resume import reconcile
         try:
-            data=reconcile(args.ref,args.at,generation=args.generation)
+            data=reconcile(args.ref,args.at,generation=args.generation,retire=args.retire)
             print(json_line(data))
             return 0
         except (OSError,ValueError,RuntimeError,TypeError,KeyError,sqlite3.Error,subprocess.SubprocessError):
