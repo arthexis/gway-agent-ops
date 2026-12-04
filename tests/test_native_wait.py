@@ -136,3 +136,43 @@ def test_concurrent_duplicate_wait_has_single_winner(tmp_path):
         futures=[pool.submit(attempt) for _ in range(2)]
         assert sorted(f.result(timeout=10) for f in futures)==['accepted','rejected']
     assert n.project(j)['sequence']==1
+
+
+def test_shared_native_wait_contract(tmp_path):
+    import json
+    from pathlib import Path
+    from dataclasses import replace
+    from unittest.mock import patch
+    cases=json.loads((Path(__file__).parent/'fixtures/native_wait_contract.json').read_text())
+    now=datetime(2026,12,4,4,tzinfo=timezone.utc)
+    # Only valid producer states, not defensive consumer-only cases.
+    for i,case in enumerate(cases):
+        expected=case['wait']
+        state=expected['state']
+        if state=='unavailable' or (state=='resolved' and not expected['delivery_confirmed']):
+            continue
+        root=tmp_path/str(i); root.mkdir()
+        j=journal(root)
+        j.transition('launch_pending',thread_id=THREAD)
+        j.transition('acknowledged',thread_id=THREAD,turn_id=TURN)
+        b=replace(batch(),expires=expected['expires_at'])
+        with patch.object(n,'timestamp',return_value=expected['updated_at']):
+            n.event(j,'waiting',b)
+            if state in ('reply_pending','reply_sent','resolved','turn_ended'):
+                n.event(j,'reply_pending',b)
+            if state in ('reply_sent','resolved','turn_ended'):
+                n.event(j,'reply_sent',b)
+            if state in ('resolved','turn_ended'):
+                n.event(j,'resolved',b)
+            if state=='abandoned':
+                n.event(j,'abandoned',b)
+        if state=='turn_ended':
+            # Terminal evidence is tested by test_exact_live_projection_and_resolution.
+            continue
+        elapsed=600 if state=='expired_unconfirmed' else case['offset']
+        projected=n.project(j,now=now+timedelta(seconds=elapsed))
+        projected['generation']=0
+        wanted=dict(expected)
+        if state=='waiting' and case['offset']==600:
+            wanted['state']='expired_unconfirmed'
+        assert projected==wanted
