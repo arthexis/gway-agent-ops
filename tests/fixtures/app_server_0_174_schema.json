@@ -1,0 +1,32 @@
+{
+  "protocol": "codex-cli 0.174.0",
+  "experimental": true,
+  "schema_sha256": {
+    "InitializeParams": "c608ff6bdd94e661423dca9b44cd1dcea7eac610f74e1310284c61eab64280bc",
+    "InitializeResponse": "62ad689c2cb6379913c1d72749cfd8de5089d35760214123518eb92eef11acc9",
+    "ThreadStartParams": "1d41b8b95bcd810592eb66a1f2a12479543b3f50b9e5fc4a46c860c44333205c",
+    "ThreadStartResponse": "bc791064b062580ff80cb00869facf10390ff469d581da294736498394585241",
+    "ThreadResumeParams": "462e7749c0ba1d3355850f495d9a7fb7763edae624ab185dbc9bc59aaf799655",
+    "ThreadResumeResponse": "a46759ae757f3b7fc81869afc44a2675db7b5afc83d9f5d2cf00f39975755637",
+    "ThreadReadParams": "dfe040c6ac71d30795b8be3f3ff232e66f362a37f883b491e5d1ea367f470db4",
+    "ThreadReadResponse": "8ea477ed560b854349708d428294e8cd25730749be4e0c72191bdafbeac740d9",
+    "ThreadTurnsListParams": "2a8b93d7d4437cc25e16a1dde16d8db3c338d39e16c5eece2a56e943a21577d7",
+    "ThreadTurnsListResponse": "15a6675d61c0ed522b77110f5b698b87d538c1220ae6e17f5ff2d04ff7e985f0",
+    "TurnStartParams": "230cfc155a9e682ea0527f296e0ffcba992b2c4c03fff68d1a4d90618bf3c29f",
+    "TurnStartResponse": "24b1d4daface084baa8260025726b11d97676a4b1c6f005f571e3a5ba931d224",
+    "TurnInterruptParams": "6dff382dae73d1dbc58406ed045605f647e7a49660e2540fbd2c6c24d60c5f2b",
+    "TurnInterruptResponse": "531de6be06fe979b5963f249bab82498a175e614bf65ac12fb2e849dfe60bcf1",
+    "ErrorNotification": "a6534b0a6ca87f5eed1f5da4ab20a0139066712dd38ccaaa4c1309c5d4600bca",
+    "TurnCompletedNotification": "a6af9794f1dd015d4a0c82d87e3e7a1c414d4f6fe62315936cd14e8d9961b049",
+    "ItemCompletedNotification": "d64dda5d5a555bff60decbb047161f541d1291939ed8c98667e5f0f1c525f04b",
+    "ThreadClosedNotification": "d504cceb70e3397ad684924b08d3bff328a927be02ef4e3d482a18e27bab73de",
+    "ServerRequestResolvedNotification": "4f03d586a5af04edd912cad08cc97eceb658e7e06744565e6d41a93e04a55966",
+    "ToolRequestUserInputParams": "fda15b62e7446105b59c8ed85c908abed2a47db70653e57c92c47a2f204fa77a",
+    "ToolRequestUserInputResponse": "5073b245f741fa8ce62ec52e4dd1809b7831f9c4284c279a78abc9b171f8e3f2",
+    "GetAccountRateLimitsResponse": "9c0def7f8ab2396122af939dffbf01b34b8d66082fe4129dd20917bfd4313fdc",
+    "NullableGetAccountRateLimitsParams": "072f813ca1c696831a7f2fbd934feaa8cad228a6b3d44a4be8877547c796341b",
+    "ClientRequest": "c16e91bb2cded483cb19b3a595b218c34ef2840fb231e5be23cb5a6d2d2ea05a",
+    "ServerNotification": "e3126baf64ce6858dfda7d5c0a35502a08d4cb434b49bd8135606290c2cb6b56",
+    "ServerRequest": "d7f70f6a36d41cc0212735bb9638d92215cabc7d24211b84073ae0055af918fd"
+  }
+}

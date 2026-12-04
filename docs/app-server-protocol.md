@@ -66,3 +66,24 @@ no reached-type, and 100%/98% remaining (receipts
 ce0974cf31f7c9316ed73a2fb8c7facd). Earlier discrepant historical
 observations cannot be retrospectively validated because those fields were
 not recorded at the time. No inference or quota-reset action was performed.
+
+## 0.174.0 compatibility gate (P3.6b)
+Only exact 0.173.0 and 0.174.0 version strings are allowed, not a version range.
+The installed 0.174.0 experimental schema was generated on gway-001 using a
+private temporary CODEX_HOME, with no inference or credential access. 26 exact
+schema fingerprints are retained in tests/fixtures/app_server_0_174_schema.json.
+The stable ErrorNotification fingerprint is unchanged from 0.173; the stable
+TurnCompletedNotification fingerprint changed (additive fields in turn/item
+schemas). Validate the previously consumed lifecycle, thread/resume/history,
+interrupt, blocking question and ordinary account quota shapes using:
+
+    codex app-server generate-json-schema --experimental --out TEMP_DIR
+    python3 scripts/validate_app_server_174.py TEMP_DIR
+
+Partial answers are not terminal marker evidence. Async delivery, async
+questions, moderated/redirected and unknown message shapes fail closed in the
+managed runner; they are not new supported operator interactions. The existing
+native proxy only intercepts known blocking non-secret requests and passes other
+RPCs to its local client. Quota still requires explicit account match and backend
+permission, both windows, and existing coordination; the schema alone does not
+establish live account or inference compatibility. No automatic rollout.

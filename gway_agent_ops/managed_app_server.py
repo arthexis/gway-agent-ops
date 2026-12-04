@@ -1,6 +1,6 @@
 """Opt-in headless app-server runner for already admitted managed turns.
 
-Only the inspected 0.173 protocol is supported. No approval RPC is answered
+Only the inspected 0.173.0 and 0.174.0 protocol versions are supported. No approval RPC is answered
 by this runner, no permission settings are overridden, and no uncertain turn
 is retried using the legacy CLI. Native questions retain the execution slot.
 """
@@ -212,7 +212,17 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
             if method == "item/completed" and p.get("turnId") == turn:
                 item = p.get("item")
                 if type(item) is dict and item.get("type") == "agentMessage":
+                    # 0.174 permits async messages/questions and moderation.
+                    # None of these is an authoritative synchronous final result.
+                    moderation = item.get("moderation")
+                    if (item.get("delivery") is not None or item.get("questions") not in (None, [])
+                            or (moderation is not None and (type(moderation) is not dict
+                                or moderation.get("moderated") is not False
+                                or moderation.get("display") is not None))):
+                        raise Unconfirmed("app_server_unsupported_agent_message")
                     phase = item.get("phase")
+                    if phase not in (None, "commentary", "partial_answer", "final_answer"):
+                        raise Unconfirmed("app_server_unsupported_message_phase")
                     if phase == "final_answer" or (phase is None and not final_seen):
                         value = item.get("text")
                         if type(value) is not str or len(value.encode("utf-8")) > MAX_FINAL:
