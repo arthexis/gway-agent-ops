@@ -1,0 +1,137 @@
+[
+  {
+    "wait": {
+      "generation": 0,
+      "sequence": 1,
+      "request_count": 2,
+      "updated_at": "2026-12-04T04:00:00Z",
+      "expires_at": "2026-12-04T04:10:00Z",
+      "delivery_confirmed": false,
+      "state": "waiting"
+    },
+    "offset": 0,
+    "lcd": "Question pending",
+    "android": "2 question(s) recorded; check operator requests"
+  },
+  {
+    "wait": {
+      "generation": 0,
+      "sequence": 1,
+      "request_count": 2,
+      "updated_at": "2026-12-04T04:00:00Z",
+      "expires_at": "2026-12-04T04:10:00Z",
+      "delivery_confirmed": false,
+      "state": "waiting"
+    },
+    "offset": 600,
+    "lcd": "Reply expired?",
+    "android": "Question expired; outcome unconfirmed"
+  },
+  {
+    "wait": {
+      "generation": 0,
+      "sequence": 1,
+      "request_count": 2,
+      "updated_at": "2026-12-04T04:00:00Z",
+      "expires_at": "2026-12-04T04:10:00Z",
+      "delivery_confirmed": false,
+      "state": "reply_pending"
+    },
+    "offset": 0,
+    "lcd": "Reply uncertain",
+    "android": "Reply delivery uncertain"
+  },
+  {
+    "wait": {
+      "generation": 0,
+      "sequence": 1,
+      "request_count": 2,
+      "updated_at": "2026-12-04T04:00:00Z",
+      "expires_at": "2026-12-04T04:10:00Z",
+      "delivery_confirmed": false,
+      "state": "reply_sent"
+    },
+    "offset": 0,
+    "lcd": "Reply sent?",
+    "android": "Reply sent; confirmation pending"
+  },
+  {
+    "wait": {
+      "generation": 0,
+      "sequence": 1,
+      "request_count": 2,
+      "updated_at": "2026-12-04T04:00:00Z",
+      "expires_at": "2026-12-04T04:10:00Z",
+      "delivery_confirmed": true,
+      "state": "resolved"
+    },
+    "offset": 0,
+    "lcd": "Reply confirmed",
+    "android": "Reply confirmed by Codex"
+  },
+  {
+    "wait": {
+      "generation": 0,
+      "sequence": 1,
+      "request_count": 2,
+      "updated_at": "2026-12-04T04:00:00Z",
+      "expires_at": "2026-12-04T04:10:00Z",
+      "delivery_confirmed": false,
+      "state": "resolved"
+    },
+    "offset": 0,
+    "lcd": "Reply unknown",
+    "android": "Question status unavailable"
+  },
+  {
+    "wait": {
+      "generation": 0,
+      "sequence": 1,
+      "request_count": 2,
+      "updated_at": "2026-12-04T04:00:00Z",
+      "expires_at": "2026-12-04T04:10:00Z",
+      "delivery_confirmed": false,
+      "state": "abandoned"
+    },
+    "offset": 0,
+    "lcd": "Wait abandoned",
+    "android": "Wait abandoned; outcome unconfirmed"
+  },
+  {
+    "wait": {
+      "generation": 0,
+      "sequence": 1,
+      "request_count": 2,
+      "updated_at": "2026-12-04T04:00:00Z",
+      "expires_at": "2026-12-04T04:10:00Z",
+      "delivery_confirmed": true,
+      "state": "turn_ended"
+    },
+    "offset": 0,
+    "lcd": "Turn ended",
+    "android": "Turn ended; check execution outcome"
+  },
+  {
+    "wait": {
+      "generation": 0,
+      "sequence": 1,
+      "request_count": 2,
+      "updated_at": "2026-12-04T04:00:00Z",
+      "expires_at": "2026-12-04T04:10:00Z",
+      "delivery_confirmed": false,
+      "state": "expired_unconfirmed"
+    },
+    "offset": 0,
+    "lcd": "Reply expired?",
+    "android": "Question expired; outcome unconfirmed"
+  },
+  {
+    "wait": {
+      "state": "unavailable",
+      "generation": 0
+    },
+    "offset": 0,
+    "lcd": "Reply unknown",
+    "android": "Question status unavailable"
+  }
+]
