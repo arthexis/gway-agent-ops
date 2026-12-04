@@ -78,7 +78,9 @@ def _public(row,state):
 
 def _demand(root):
     from .quota_suspension import active
-    return {row["account"] for row in active(root)}
+    from . import external_receipts
+    return {row["account"] for row in active(root) if row["reason"]!="external_receipt"
+            or (external_receipts.enabled() and external_receipts.receipt(row["watch_id"],row["spec_digest"],root=root) is not None)}
 
 
 def _current():

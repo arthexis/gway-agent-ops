@@ -473,7 +473,7 @@ def release(ref: str, at: str, *, state_dir: Path | None = None,
         if record.get("issue") != ref or record.get("at") != at:
             raise ValueError("invalid request journal")
         observed = observe(ref, at, state_dir=root)["state"]
-        if observed in ("quota_resume_queued","quota_resume_uncertain"):
+        if observed in ("quota_resume_queued","quota_resume_uncertain","external_waiting"):
             raise ValueError("quota_resume_requires_exact_recovery")
         if park_workspace and observed not in ("accepted", "quota_suspended"):
             raise ValueError("workspace_park_requires_accepted_dispatch")

@@ -23,15 +23,18 @@ def record_for(ref, at, root=None):
     _private_directory(folder)
     row = background._read(path)
     journal = Journal(ref, at, root=root)
-    binding = journal.confirm(1)
+    external = row.get("reason") == "external_receipt"
+    binding = journal.confirm(0 if external else 1)
     if (type(row) is not dict or row.get("schema") != 1
             or row.get("issue") != ref or row.get("at") != at
             or row.get("thread_id") != binding["thread_id"]
             or row.get("turn_id") != binding["turn_id"]
             or row.get("account") != binding["account"]
             or row.get("journal_at") != binding["updated_at"]
-            or row.get("reason") != "included_usage_exhausted"
-            or not journal.classify()["quota_recovery_candidate"]):
+            or row.get("reason") not in ("included_usage_exhausted","external_receipt")
+            or (external and (binding.get("interrupt") is not None or not background.ID.fullmatch(row.get("watch_id",""))
+                              or not background.SHA.fullmatch(row.get("spec_digest",""))))
+            or (not external and not journal.classify()["quota_recovery_candidate"])):
         raise ValueError("invalid_quota_suspension")
     timestamp(row["suspended_at"])
     from .quota_resume import latest_suspension
@@ -65,6 +68,41 @@ def persist(journal):
         raise Unconfirmed("quota_suspension_unconfirmed") from None
 
 
+def persist_external(journal,watch_id,token):
+    """Only after the exact successful, reaped App Server yield boundary."""
+    from . import external_receipts as receipts, quota_resume
+    from .observation import observe
+    from .workspace_parking import binding as workspace_binding
+    root=journal.folder.parent
+    result=journal.confirm(0)
+    if (not receipts.enabled() or not quota_resume.enabled()
+            or result.get("interrupt") is not None
+            or observe(journal.ref,journal.at,state_dir=root)["state"]!="accepted"):
+        raise Unconfirmed("external_await_boundary_unverified")
+    accepted=quota_resume._accepted(root,journal.ref,journal.at)
+    box=quota_resume.coordination.configured(root)
+    if box is None or box.config.get("quota_probe_coordination") is not True:
+        raise Unconfirmed("external_await_coordination_unavailable")
+    box.verify(journal.ref,journal.at,accepted["coordination_claim"])
+    bound=workspace_binding(journal.ref,journal.at,root)
+    if bound is None:
+        raise Unconfirmed("external_await_workspace_unbound")
+    quota_resume._workspace(journal.ref,result,bound)
+    spec_digest=receipts.verify_intent(watch_id,token,journal.ref.split("#",1)[0],root=root)
+    folder=_folder(root)
+    _private_directory(folder)
+    path=folder/(_key(journal.ref,journal.at)+".json")
+    with background._lock(folder/"suspension.lock"):
+        if path.exists() or path.is_symlink():
+            raise Unconfirmed("external_await_duplicate")
+        row={"schema":1,"issue":journal.ref,"at":journal.at,
+             "thread_id":result["thread_id"],"turn_id":result["turn_id"],"account":result["account"],
+             "journal_at":result["updated_at"],"reason":"external_receipt","suspended_at":timestamp(),
+             "watch_id":watch_id,"spec_digest":spec_digest}
+        background._atomic(path,row)
+    return row
+
+
 def active(root=None):
     """Observe only unresolved suspensions; old released identities cannot revive."""
     from .observation import observe
@@ -77,7 +115,7 @@ def active(root=None):
         row = background._read(path)
         if path.name != _key(row["issue"], row["at"]) + ".json":
             raise ValueError("invalid_quota_suspension")
-        if observe(row["issue"], row["at"], state_dir=root)["state"] == "quota_suspended":
+        if observe(row["issue"], row["at"], state_dir=root)["state"] in ("quota_suspended","external_waiting"):
             result.append(record_for(row["issue"], row["at"], root))
     return result
 
@@ -91,5 +129,5 @@ def pending_repo(ref, root=None):
 
 def public_status(root=None):
     return [{"issue": row["issue"], "at": row["at"], "suspended_at": row["suspended_at"],
-             "reason": row["reason"], "state": "quota_suspended"}
+             "reason": row["reason"], "state": "external_waiting" if row["reason"]=="external_receipt" else "quota_suspended"}
             for row in active(root)]

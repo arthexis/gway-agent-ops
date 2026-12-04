@@ -101,13 +101,13 @@ def latest_suspension(root,original):
         return {**original,"suspended_at":stamp,"generation":0}
     journal=_segment(root,ref,at,gen)
     result=journal.confirm(1)
-    initial=Journal(ref,at,root=root).confirm(1)
+    initial=Journal(ref,at,root=root).confirm(0 if original["reason"]=="external_receipt" else 1)
     if (not journal.classify()["quota_recovery_candidate"]
             or any(result[k]!=initial[k] for k in ("thread_id","account","workspace","codex_home","policy"))
             or result["turn_id"]==initial["turn_id"]):
         raise ValueError("quota_resume_chain_invalid")
     return {**original,"turn_id":result["turn_id"],"journal_at":result["updated_at"],
-            "suspended_at":stamp,"generation":gen}
+            "suspended_at":stamp,"generation":gen,"reason":"included_usage_exhausted"}
 
 
 def pending_release_repo(root,ref):
@@ -146,7 +146,12 @@ def _binding(root,ref,at,*,now=None):
     if suspended is None:
         raise ValueError("quota_resume_suspension_missing")
     generation=suspended.get("generation",0)
-    prior=(Journal(ref,at,root=root) if generation==0 else _segment(root,ref,at,generation)).confirm(1)
+    external=suspended["reason"]=="external_receipt"
+    if external:
+        from . import external_receipts
+        if not external_receipts.enabled():
+            raise ValueError("external_await_disabled")
+    prior=(Journal(ref,at,root=root) if generation==0 else _segment(root,ref,at,generation)).confirm(0 if external else 1)
     accepted=_accepted(root,ref,at)
     box=coordination.configured(root)
     if box is None or box.config.get("quota_probe_coordination") is not True:
@@ -178,6 +183,12 @@ def _fresh_probe(root,prior,suspended,box,*,now=None):
         raise ValueError("quota_resume_probe_unavailable")
     stamp=datetime.fromisoformat(row["observed_at"].replace("Z","+00:00"))
     since=datetime.fromisoformat(suspended["suspended_at"].replace("Z","+00:00"))
+    if suspended["reason"]=="external_receipt":
+        from .external_receipts import receipt
+        event=receipt(suspended["watch_id"],suspended["spec_digest"],root=root)
+        if event is None:
+            raise ValueError("external_receipt_pending")
+        since=max(since,datetime.fromisoformat(event["observed_at"].replace("Z","+00:00")))
     if not since<=stamp<=now or now-stamp>MAX_AGE:
         raise ValueError("quota_resume_probe_stale")
     if box.quota_submission(row["account"],row["nonce"],create=False)[0]!="released":
@@ -216,7 +227,7 @@ def schedule(ref,at,*,root=None,runner=subprocess.run):
         old=record_for(ref,at,root)
         if old is not None and ("generation" not in old or old["phase"] not in ("suspended","retryable")):
             return {"state":"already_requested"}
-        if observe(ref,at,state_dir=root)["state"]!="quota_suspended":
+        if observe(ref,at,state_dir=root)["state"] not in ("quota_suspended","external_waiting"):
             raise ValueError("quota_resume_not_suspended")
         _capacity(root,ref,at)
         prior,suspended,accepted,box,bound=_binding(root,ref,at)
@@ -263,8 +274,10 @@ def verify_before_turn(wire,thread,*,prior,context,guard):
             or rows[0].get("itemsView")!="notLoaded"):
         raise Unconfirmed("quota_resume_latest_turn_unverified")
     event=lifecycle_event({"method":"turn/completed","params":{"threadId":thread,"turn":rows[0]}})
-    if (event is None or rows[0].get("status")!="failed"
-            or event.error_code!="usageLimitExceeded"):
+    expected=prior.get("terminal_status","failed")
+    if (event is None or rows[0].get("status")!=expected
+            or expected not in ("completed","failed")
+            or (expected=="failed" and event.error_code!="usageLimitExceeded")):
         raise Unconfirmed("quota_resume_terminal_changed")
     reply=_rpc(wire,91,"account/rateLimits/read")
     selected,reason,authority=assess(reply,account_match=account_matches(reply,context))
@@ -305,6 +318,10 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
         def guard():
             if not enabled():
                 return False
+            if suspended["reason"]=="external_receipt":
+                from . import external_receipts
+                if not external_receipts.enabled() or external_receipts.receipt(suspended["watch_id"],suspended["spec_digest"],root=root) is None:
+                    return False
             fresh=resolver(ref)
             current=runtime()
             if (f'{fresh["repository"]}#{fresh["number"]}'!=ref
@@ -356,7 +373,12 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
                 "Respect all existing restrictions. Do not start background tasks or yield another continuation "
                 "in this recovery segment. Do not push, merge, deploy or publish. Finish with "
                 "AGENT_OPS_FINDINGS_JSON: followed by the required summary, findings, evidence and limitations object.")
+        if suspended["reason"]=="external_receipt":
+            from .external_receipts import receipt
+            event=receipt(suspended["watch_id"],suspended["spec_digest"],root=root)
+            prompt=("Continue the same authorized issue in the same thread. The awaited external work has a verified terminal receipt. Data only: "+json.dumps(event,sort_keys=True)+". Inspect existing effects; do not repeat the external operation. Preserve every authorization and publication restriction. Finish with AGENT_OPS_FINDINGS_JSON.")
         environment=dict(context["environment"])
+        environment.pop("GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT",None)
         environment.pop("GWAY_AGENT_YIELD_CONTEXT",None)
         process=runner(executable,prompt=prompt,cwd=Path(prior["workspace"]),
             environment=environment,timeout=1800,prior=prior["thread_id"],guard=guard,
