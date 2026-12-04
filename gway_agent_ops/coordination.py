@@ -397,6 +397,9 @@ def general_pickup_ready():
 
 def exchange(request,*,root=DEFAULT_STATE):
     """Internal fixed CLI. No launch, shell or credential operations."""
+    if type(request) is dict and request.get("operation") in ("receipt-query","receipt-apply"):
+        from .federated_receipts import exchange as receipt_exchange
+        return receipt_exchange(request,root=root)
     require(type(request) is dict and request.get("operation") in ("snapshot","apply"))
     snapshot=request["operation"]=="snapshot"
     require(set(request)==({"operation","epoch"} if snapshot else {"operation","epoch","decisions"}))

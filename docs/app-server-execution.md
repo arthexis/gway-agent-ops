@@ -455,3 +455,6 @@ node only; requires private render-receipt-principals.json with schema 1 and an
 explicit list of allowed 24-hex principals. Verifies job identity and MIDI digest,
 not artifact availability. No new credentials, sudo, job launch or status mutation.
 Remote producer federation/read projection and live validation remain gated.
+
+### P3.5c — protected producer federation
+Ansible/render watches are no longer locally read by the scheduler. Fixed internal receipt-query/receipt-apply operations use the same authenticated Watchtower coordination relay and epoch. Only a durably suspended exact watch with retained issue claim can be observed/applied; terminal receipts are immutable and duplicate terminal delivery is safe. The operator must explicitly delegate the exact watch, source/target and existing producer principal in Watchtower; no principal or bearer is accepted from AgentOps. No new public MCP action. No fallback to private producer files. No activation or deployment.
