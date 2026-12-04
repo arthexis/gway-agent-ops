@@ -187,3 +187,60 @@ def test_retire_original_wait_only_after_external_terminal(waiting):
     box.apply([{**next(r for r in box.snapshot() if r["state"]=="terminal"),"state":"released"}])
     assert q.reconcile(REF,AT,generation=0,root=root)["coordination_release_confirmed"]
     assert not q.pending_release_repo(root,REF)
+
+
+def test_original_marker_crash_fence_and_recovery(waiting,monkeypatch):
+    from gway_agent_ops import initial_await
+    from gway_agent_ops.reporting import _key
+    from test_background_continuation import events
+    root,path,box,_,_=waiting
+    # Reconstruct the exact original worker boundary in a temporary fixture.
+    (suspension._folder(root)/(_key(REF,AT)+".json")).unlink()
+    journal=Journal(REF,AT,root=root)
+    evidence=journal.read()
+    background._atomic(journal.path,{**evidence,"phase":"terminal_observed"})
+    initial_await.arm(journal,TOKEN)
+    assert observation.observe(REF,AT,state_dir=root)["state"]=="quota_resume_uncertain"
+    assert capacity.unresolved(root)==[(REF,AT,"quota_resume_uncertain")]
+    with pytest.raises(ValueError,match="not_recoverable"):
+        q.reconcile(REF,AT,generation=0,root=root)
+    initial_await.capture(journal,subprocess.CompletedProcess([],0,events("AGENT_OPS_AWAIT: "+WATCH),""),TOKEN)
+    with pytest.raises(m.Unconfirmed):
+        q.reconcile(REF,AT,generation=0,root=root)
+    journal.transition("process_reaped")
+    # Recovered even with execution flags disabled; no inference starts.
+    monkeypatch.setattr(e,"enabled",lambda:False)
+    monkeypatch.setattr(q,"enabled",lambda:False)
+    assert q.sweep(root)["reconciled"]==[REF]
+    assert observation.observe(REF,AT,state_dir=root)["state"]=="external_waiting"
+    assert capacity.unresolved(root)==[]
+    assert box.submission(REF,AT,create=False)[0]=="reserved"
+    assert q.sweep(root)["reconciled"]==[]
+    assert TOKEN not in initial_await.path_for(root,REF,AT).read_text()
+
+
+def test_external_epoch_change_fences_resume(waiting):
+    root,_,box,_,_=waiting
+    from gway_agent_ops.reporting import _key
+    path=suspension._folder(root)/(_key(REF,AT)+".json")
+    background._atomic(path,{**background._read(path),"epoch":"f"*32})
+    e.sweep(root,runner=Mock(return_value=github()))
+    fresh_probe(root,box,"c"*64)
+    with pytest.raises(ValueError,match="epoch_changed"):
+        queue(root)
+
+
+def test_retirement_receipt_rechecked_after_crash(waiting,monkeypatch):
+    root,path,box,_,_=waiting
+    e.sweep(root,runner=Mock(return_value=github()))
+    with monkeypatch.context() as mp:
+        mp.setattr(parking,"park",Mock(side_effect=OSError("crash before archive")))
+        with pytest.raises(OSError):
+            q.reconcile(REF,AT,generation=0,root=root,retire=True)
+    row=e._load(root,WATCH)
+    event={**row["receipt"],"state":"failed","conclusion":"failure"}
+    background._atomic(e._root(root)/(WATCH+".json"),{**row,"state":"failed","receipt":event,"receipt_digest":e.digest(event)})
+    with pytest.raises(ValueError,match="receipt_changed"):
+        q.reconcile(REF,AT,generation=0,root=root)
+    assert path.exists()
+    assert box.submission(REF,AT,create=False)[0]=="reserved"

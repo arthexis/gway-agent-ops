@@ -75,7 +75,10 @@ def capture(journal,process,token):
 
 def recover(ref,at,root):
     """Caller holds original repository lock, no launch or external operation."""
-    from .quota_suspension import publish_external
+    from .quota_suspension import publish_external, record_for as suspension
+    from .quota_resume import record_for as resume_record
+    if resume_record(ref,at,root) is not None or suspension(ref,at,root) is not None:
+        raise ValueError("initial_await_already_suspended")
     row=read(root,ref,at)
     if row is None or row["phase"]!="await":
         raise ValueError("initial_await_not_recoverable")
@@ -114,7 +117,8 @@ def sweep(root=None,*,limit=4):
                 ref,at=row["issue"],row["at"]
                 if path!=path_for(root,ref,at):
                     raise ValueError("initial_await_invalid")
-                if observe(ref,at,state_dir=root)["state"]!="quota_resume_uncertain":
+                from .quota_suspension import record_for as suspension
+                if suspension(ref,at,root) is not None or observe(ref,at,state_dir=root)["state"]!="quota_resume_uncertain":
                     continue
                 with _locks(root,ref):
                     recover(ref,at,root)
