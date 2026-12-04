@@ -156,13 +156,18 @@ def schedule(ref,at,*,root=None,runner=subprocess.run):
         _save(root,row)
         # Never retry systemd-run after writing this intent, even if the
         # return code or receipt is missing. The exact worker may arrive late.
-        cmd=["systemd-run","--user","--quiet","--collect",
+    cmd=["systemd-run","--user","--quiet","--collect","--no-block",
              "--unit=gway-agent-quota-resume-"+_key(ref,at)[:32],
              "--property=RuntimeMaxSec=3600","--property=KillMode=control-group",
-             "--property=Restart=no","--",executable,"quota-resume-worker",ref,"--at",at]
-        result=runner(cmd,capture_output=True,text=True,check=False,timeout=10,
-                      env=systemd_user_environment())
-        return {"state":"queued" if result.returncode==0 else "launch_unconfirmed"}
+             "--property=Restart=no",
+             "--setenv=GWAY_AGENT_WORKSPACE_ROOT="+os.environ.get("GWAY_AGENT_WORKSPACE_ROOT",""),
+             "--setenv=GWAY_AGENT_SEED_CODEX_HOME="+os.environ.get("GWAY_AGENT_SEED_CODEX_HOME",""),
+             "--setenv=PATH="+os.environ.get("PATH","/usr/local/bin:/usr/bin:/bin"),
+             "--",executable,"quota-resume-worker",ref,"--at",at]
+    # The worker must not race the parent's still-held admission locks.
+    result=runner(cmd,capture_output=True,text=True,check=False,timeout=10,
+                  env=systemd_user_environment())
+    return {"state":"queued" if result.returncode==0 else "launch_unconfirmed"}
 
 
 def verify_before_turn(wire,thread,*,prior,context,guard):
@@ -290,7 +295,7 @@ def tick(root=None):
     root=Path(root or DEFAULT_STATE)
     if not enabled():
         return {"state":"disabled"}
-    for row in active(root):
+    for row in active(root)[:4]:
         try:
             return schedule(row["issue"],row["at"],root=root)
         except (OSError,ValueError,RuntimeError,TypeError,KeyError):
