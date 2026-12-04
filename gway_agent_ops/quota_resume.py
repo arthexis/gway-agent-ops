@@ -100,14 +100,21 @@ def latest_suspension(root,original):
     if gen==0:
         return {**original,"suspended_at":stamp,"generation":0}
     journal=_segment(root,ref,at,gen)
-    result=journal.confirm(1)
+    source=row if row["generation"]==gen else background._read(root/"quota-resume-attempts"/_key(ref,at)/(str(gen)+".json"))
+    if source["generation"]!=gen or source["phase"]!="suspended":
+        raise ValueError("quota_resume_chain_invalid")
+    external=source.get("wait")
+    result=journal.confirm(0 if external else 1)
     initial=Journal(ref,at,root=root).confirm(0 if original["reason"]=="external_receipt" else 1)
-    if (not journal.classify()["quota_recovery_candidate"]
+    if ((not external and not journal.classify()["quota_recovery_candidate"])
+            or (external and (result.get("interrupt") is not None or external["turn_id"]!=result["turn_id"]
+                or external["journal_at"]!=result["updated_at"]))
             or any(result[k]!=initial[k] for k in ("thread_id","account","workspace","codex_home","policy"))
             or result["turn_id"]==initial["turn_id"]):
         raise ValueError("quota_resume_chain_invalid")
     return {**original,"turn_id":result["turn_id"],"journal_at":result["updated_at"],
-            "suspended_at":stamp,"generation":gen,"reason":"included_usage_exhausted"}
+            "suspended_at":stamp,"generation":gen,"reason":"external_receipt" if external else "included_usage_exhausted",
+            **({"watch_id":external["watch_id"],"spec_digest":external["spec_digest"]} if external else {})}
 
 
 def pending_release_repo(root,ref):
@@ -370,8 +377,7 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
         prompt=("Continue the existing authorized issue "+ref+" in this same thread. "
                 "The previous turn ended because ordinary quota was exhausted. Inspect the current workspace "
                 "and prior actions before continuing; do not repeat side effects without verifying their result. "
-                "Respect all existing restrictions. Do not start background tasks or yield another continuation "
-                "in this recovery segment. Do not push, merge, deploy or publish. Finish with "
+                "Respect all existing restrictions. Do not push, merge, deploy or publish. Finish with "
                 "AGENT_OPS_FINDINGS_JSON: followed by the required summary, findings, evidence and limitations object.")
         if suspended["reason"]=="external_receipt":
             from .external_receipts import receipt
@@ -380,10 +386,29 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
         environment=dict(context["environment"])
         environment.pop("GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT",None)
         environment.pop("GWAY_AGENT_YIELD_CONTEXT",None)
+        from . import external_receipts as receipts
+        token=None
+        if receipts.enabled():
+            import secrets
+            token=secrets.token_hex(16)
+            environment["GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT"]=token
+            prompt += receipts.instruction()
+            row={**row,"await_context":receipts.digest(token)}
+            _save(root,row)
+        def final_evidence(process):
+            if token is None or process.returncode!=0:
+                return
+            thread,output=continuation.parse_events(process.stdout)
+            match=receipts.MARKER.fullmatch(output.strip())
+            if match:
+                if thread!=prior["thread_id"]:
+                    raise Unconfirmed("external_await_thread_changed")
+                spec=receipts.verify_intent(match[1],token,ref.split("#",1)[0],root=root)
+                _save(root,{**row,"await_intent":{"watch_id":match[1],"spec_digest":spec}})
         process=runner(executable,prompt=prompt,cwd=Path(prior["workspace"]),
             environment=environment,timeout=1800,prior=prior["thread_id"],guard=guard,
             before_turn=lambda wire,thread:verify_before_turn(wire,thread,prior=prior,context=context,guard=guard),
-            on_identity=identity,claim_interrupt=segment.claim_interrupt,
+            before_reaped=final_evidence,on_identity=identity,claim_interrupt=segment.claim_interrupt,
             acknowledge_interrupt=segment.acknowledge_interrupt)
         result=segment.confirm(process.returncode)
         if result["turn_id"]==prior["turn_id"] or result["thread_id"]!=prior["thread_id"]:
@@ -394,11 +419,28 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
         if process.returncode==0:
             thread,output=continuation.parse_events(process.stdout)
             from .external_receipts import MARKER
-            if thread!=prior["thread_id"] or continuation.YIELD.fullmatch(output.strip()) or continuation.ASK.fullmatch(output.strip()) or MARKER.fullmatch(output.strip()):
+            if thread!=prior["thread_id"] or continuation.YIELD.fullmatch(output.strip()) or continuation.ASK.fullmatch(output.strip()):
                 raise Unconfirmed("quota_resume_output_unconfirmed")
+            if MARKER.fullmatch(output.strip()):
+                if token is None:
+                    raise Unconfirmed("external_await_disabled")
+                final_evidence(process)
+                return _suspend_external(root,record_for(ref,at,root),segment)
             findings=parse_findings(output)
         row=_terminal_receipt(root,row,segment,process.returncode,findings)
         return _settle(root,row)
+
+
+def _suspend_external(root,row,segment):
+    from . import external_receipts as receipts
+    result=segment.confirm(0)
+    intent=row.get("await_intent")
+    if not intent or result.get("interrupt") is not None:
+        raise Unconfirmed("external_await_boundary_unverified")
+    receipts.verify_digest(intent["watch_id"],row["await_context"],row["issue"].split("#",1)[0],intent["spec_digest"],root=root)
+    wait={**intent,"turn_id":result["turn_id"],"journal_at":result["updated_at"]}
+    _save(root,{**row,"phase":"suspended","suspended_at":timestamp(),"wait":wait})
+    return {"state":"external_waiting","generation":row["generation"]}
 
 
 def _suspend(root,row,segment):
@@ -571,6 +613,8 @@ def reconcile(ref,at,*,generation,root=None,runner=subprocess.run,now=None,retir
             if evidence and evidence["phase"]=="process_reaped":
                 if segment.classify()["quota_recovery_candidate"]:
                     return _suspend(root,row,segment)
+                if row.get("await_intent"):
+                    return _suspend_external(root,row,segment)
                 # Final output lost, not fabricated. Durable terminal evidence
                 # proves only the Codex result, not independent admin effects.
                 code=0 if evidence["terminal_status"]=="completed" else 1
@@ -615,7 +659,7 @@ def sweep(root=None,*,limit=4):
                 if row.get("generation") is None or row["phase"] in ("released","suspended","retryable"):
                     continue
                 result=reconcile(row["issue"],row["at"],generation=row["generation"],root=root)
-                out["reconciled" if result["state"] in ("retryable","quota_suspended","finished","codex_failed","interrupted") else "unresolved"].append(row["issue"])
+                out["reconciled" if result["state"] in ("retryable","quota_suspended","external_waiting","finished","codex_failed","interrupted") else "unresolved"].append(row["issue"])
             except (OSError,ValueError,RuntimeError,TypeError,KeyError,subprocess.SubprocessError):
                 out["unresolved"].append(path.stem)
             finally:

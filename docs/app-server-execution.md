@@ -440,3 +440,6 @@ Initial external wait can be followed by quota suspension chains; additional awa
 inside a resumed turn, exact Ansible/render receipt adapters, operator retirement
 of initial waits and live integration acceptance remain follow-up increments.
 No flag changes or deployment.
+
+### P3.5b.1 — chained external waits
+A resumed segment may register a new watch with a fresh context. The exact final marker intent is retained before process_reaped; reconciliation consumes that marker without replay. A source generation is archived and bound to its terminal turn. No deployment or activation.

@@ -90,7 +90,7 @@ def register(watch_id,spec,*,root=None,token=None):
     """Register an already-started job and emit a single safe-boundary marker."""
     if not enabled():
         raise ValueError("external_await_disabled")
-    token=continuation.require_yield_context() if token is None else token
+    token=os.environ.get("GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT","") if token is None else token
     if not background.ID.fullmatch(token):
         raise ValueError("external_watch_context_invalid")
     binding=os.environ.get("GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT")
@@ -123,6 +123,19 @@ def verify_intent(watch_id,token,repository,*,root=None):
     if row["context_digest"]!=digest(token) or row["spec"]["repository"]!=repository.casefold():
         raise ValueError("external_watch_binding_changed")
     return row["spec_digest"]
+
+
+def verify_digest(watch_id,context_digest,repository,spec_digest,*,root=None):
+    row=_load(root,watch_id)
+    if (row["context_digest"]!=context_digest or row["spec"]["repository"]!=repository.casefold()
+            or row["spec_digest"]!=spec_digest):
+        raise ValueError("external_watch_binding_changed")
+
+
+def instruction():
+    return ("\nFor already-started external operations only, use agent task await-ci WATCH_ID REPO RUN_ID ATTEMPT HEAD_SHA, "
+            "or agent task await-background WATCH_ID REPO TASK_ID. Return exactly AGENT_OPS_AWAIT marker, stop; do not poll or replay. "
+            "Use a new stable 32-hex watch ID for every wait.\n")
 
 
 def receipt(watch_id,spec_digest,*,root=None):
