@@ -13,7 +13,7 @@ ANSIBLE_ROOT=Path("/var/lib/gway-mcp-deploy")
 RENDER_ROOT=Path.home()/".local/share/aeon-score"
 RENDER_CONFIG=Path.home()/".config/gway-agent-ops/render-receipt-principals.json"
 HEX40=re.compile(r"[0-9a-f]{40}\Z")
-APP=re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
+APP=re.compile(r"[a-z][a-z0-9_]{1,39}\Z")
 PRINCIPAL=re.compile(r"[0-9a-f]{24}\Z")
 
 

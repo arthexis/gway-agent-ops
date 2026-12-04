@@ -193,8 +193,9 @@ def observe(watch_id,*,root=None,runner=subprocess.run):
         elif spec["kind"]=="background":
             result=_background(spec)
         else:
-            from .producer_receipts import observe as producer_observe
-            result=producer_observe(spec)
+            # Protected producers are observed only by the authorized relay.
+            # No fallback to reading their private local files.
+            return None
         if result is None:
             return None
         event={"watch_id":watch_id,"kind":spec["kind"],"repository":spec["repository"],
