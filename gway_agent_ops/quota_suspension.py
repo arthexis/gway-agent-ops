@@ -34,7 +34,8 @@ def record_for(ref, at, root=None):
             or not journal.classify()["quota_recovery_candidate"]):
         raise ValueError("invalid_quota_suspension")
     timestamp(row["suspended_at"])
-    return row
+    from .quota_resume import latest_suspension
+    return latest_suspension(Path(root or DEFAULT_STATE),row)
 
 
 def persist(journal):
@@ -83,7 +84,9 @@ def active(root=None):
 
 def pending_repo(ref, root=None):
     repo = ref.split("#", 1)[0].casefold()
-    return any(row["issue"].split("#", 1)[0].casefold() == repo for row in active(root))
+    from .quota_resume import pending_release_repo
+    return (pending_release_repo(Path(root or DEFAULT_STATE),ref)
+            or any(row["issue"].split("#", 1)[0].casefold() == repo for row in active(root)))
 
 
 def public_status(root=None):

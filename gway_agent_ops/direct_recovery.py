@@ -30,7 +30,7 @@ def direct_unit(issue: str, at: str) -> str:
         (issue + "\n" + at).encode("utf-8")).hexdigest()[:32] + ".service"
 
 
-def direct_supervision(issue: str, at: str, *, invocation=None, cgroup_text=None):
+def direct_supervision(issue: str, at: str, *, invocation=None, cgroup_text=None, expected_unit=None):
     """Capture actual kernel cgroup membership, never trust a caller-provided unit.
 
     Invocations from ordinary shells or shared user services cannot later be
@@ -48,7 +48,9 @@ def direct_supervision(issue: str, at: str, *, invocation=None, cgroup_text=None
             return None
     if type(cgroup_text) is not str:
         return None
-    unit = direct_unit(issue, at)
+    unit = expected_unit or direct_unit(issue, at)
+    if expected_unit is not None and not re.fullmatch(r"gway-agent-quota-resume-[0-9a-f]{32}\.service",unit):
+        return None
     matches = [row[3:].strip() for row in cgroup_text.splitlines()
                if row.startswith("0::")]
     if len(matches) != 1:

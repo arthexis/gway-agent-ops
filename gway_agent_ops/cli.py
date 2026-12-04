@@ -193,6 +193,11 @@ def build_parser():
     resume_worker = sub.add_parser("quota-resume-worker", help=argparse.SUPPRESS)
     resume_worker.add_argument("ref")
     resume_worker.add_argument("--at",required=True)
+    resume_worker.add_argument("--generation",type=int,required=True)
+    resume_reconcile = sub.add_parser("quota-resume-reconcile",help="Reconcile exact stopped resume generation; never replay a turn")
+    resume_reconcile.add_argument("ref")
+    resume_reconcile.add_argument("--at",required=True)
+    resume_reconcile.add_argument("--generation",type=int,required=True)
     quota = sub.add_parser("quota-diagnostic", help="Read live quota and sanitized RPC diagnostics; no inference or dispatch")
     quota.add_argument("--json", action="store_true")
     ready = sub.add_parser("readiness", help="Inspect prerequisites in this process context; no dispatch")
@@ -244,10 +249,19 @@ def main(argv=None):
     if args.command == "quota-resume-worker":
         from .quota_resume import execute as resume_quota
         try:
-            data=resume_quota(args.ref,args.at)
+            data=resume_quota(args.ref,args.at,generation=args.generation)
             print(json_line(data))
             return 0 if data["state"]=="finished" else 1
         except (OSError,ValueError,RuntimeError,TypeError,KeyError,sqlite3.Error):
+            print(json_line({"state":"quota_resume_unconfirmed"}),file=sys.stderr)
+            return 1
+    if args.command == "quota-resume-reconcile":
+        from .quota_resume import reconcile
+        try:
+            data=reconcile(args.ref,args.at,generation=args.generation)
+            print(json_line(data))
+            return 0
+        except (OSError,ValueError,RuntimeError,TypeError,KeyError,sqlite3.Error,subprocess.SubprocessError):
             print(json_line({"state":"quota_resume_unconfirmed"}),file=sys.stderr)
             return 1
     if args.command == "quota-diagnostic":
@@ -378,7 +392,10 @@ def main(argv=None):
                 except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
                     data["quota_probe_error"] = "quota_probe_unavailable"
                 try:
-                    from .quota_resume import tick as tick_quota_resume
+                    from .quota_resume import tick as tick_quota_resume, sweep as sweep_quota_resume
+                    recovered=sweep_quota_resume(DEFAULT_STATE)
+                    if recovered["reconciled"] or recovered["unresolved"]:
+                        data["quota_resume_recovery"]=recovered
                     resumed=tick_quota_resume(DEFAULT_STATE)
                     if resumed["state"]!="disabled":
                         data["quota_resume"]=resumed
