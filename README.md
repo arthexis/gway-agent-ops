@@ -878,3 +878,22 @@ can race them. Stop typing during an external trigger. The sender reports
 submission only, not that the requested operation succeeded. Choose distinct
 names when multiple terminals are open. This interface does not itself bind a
 physical button or alter the separate `agent voice` session.
+
+`agent terminal voice [NAME]` uses Codex's native F8 voice shortcut without
+editing the composer, and reports success only after the voice panel says it
+is listening. It refuses to toggle an existing call. It selects the latest
+attached session if NAME is omitted. A custom or conflicting Codex F8 binding
+may prevent startup. F8 during a native question and voice-to-question response
+semantics require separate acceptance testing; do not infer a question was
+answered from a listening indicator.
+
+For RPi Connect's login shell, `agent terminal rpi-install` adds an idempotent
+origin-gated block to `~/.profile`, preserving a private backup. It refuses if
+`.bash_profile` or `.bash_login` takes precedence. A new interactive shell
+started directly by `rpi-connectd` attaches session `desk` (override with
+`GWAY_RPI_TERMINAL_NAME`); if attaching fails or the user detaches, the normal
+shell remains available. SSH and nested tmux shells do not auto-attach. Set
+`GWAY_RPI_TERMINAL_SKIP=1` before login to skip. This does not change the current
+shell or prove an RPi Connect browser session has been exercised. To undo,
+remove only the block between `BEGIN GWAY RPI CONNECT TERMINAL` and its END
+marker from `~/.profile`, preserving other changes.
