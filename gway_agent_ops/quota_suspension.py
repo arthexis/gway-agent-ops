@@ -73,24 +73,32 @@ def persist(journal):
 def persist_external(journal,watch_id,token):
     """Only after the exact successful, reaped App Server yield boundary."""
     from . import external_receipts as receipts, quota_resume
+    if not receipts.enabled() or not quota_resume.enabled():
+        raise Unconfirmed("external_await_disabled")
+    spec_digest=receipts.verify_intent(watch_id,token,journal.ref.split("#",1)[0],root=journal.folder.parent)
+    return publish_external(journal,watch_id,spec_digest)
+
+
+def publish_external(journal,watch_id,spec_digest,*,expected_epoch=None):
+    from . import quota_resume
     from .observation import observe
     from .workspace_parking import binding as workspace_binding
     root=journal.folder.parent
     result=journal.confirm(0)
-    if (not receipts.enabled() or not quota_resume.enabled()
-            or result.get("interrupt") is not None
-            or observe(journal.ref,journal.at,state_dir=root)["state"]!="accepted"):
+    if (result.get("interrupt") is not None
+            or observe(journal.ref,journal.at,state_dir=root)["state"] not in ("accepted","quota_resume_uncertain")):
         raise Unconfirmed("external_await_boundary_unverified")
     accepted=quota_resume._accepted(root,journal.ref,journal.at)
     box=quota_resume.coordination.configured(root)
     if box is None or box.config.get("quota_probe_coordination") is not True:
         raise Unconfirmed("external_await_coordination_unavailable")
+    if expected_epoch is not None and box.config["epoch"]!=expected_epoch:
+        raise Unconfirmed("external_await_epoch_changed")
     box.verify(journal.ref,journal.at,accepted["coordination_claim"])
     bound=workspace_binding(journal.ref,journal.at,root)
     if bound is None:
         raise Unconfirmed("external_await_workspace_unbound")
     quota_resume._workspace(journal.ref,result,bound)
-    spec_digest=receipts.verify_intent(watch_id,token,journal.ref.split("#",1)[0],root=root)
     folder=_folder(root)
     _private_directory(folder)
     path=folder/(_key(journal.ref,journal.at)+".json")

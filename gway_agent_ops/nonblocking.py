@@ -499,6 +499,8 @@ def release(ref: str, at: str, *, state_dir: Path | None = None,
             # Codex may have persisted its terminal result while we waited
             # for execution.lock. Do not stop or relabel a completed process.
             observed = observe(ref, at, state_dir=root)["state"]
+            if observed in ("quota_resume_queued","quota_resume_uncertain","external_waiting"):
+                raise ValueError("quota_resume_requires_exact_recovery")
             if observed in _TERMINAL:
                 return {"issue": ref, "at": at, "state": "already_terminal"}
             if pending_only and observed not in ("requested", "launch_unconfirmed", "provisioning"):

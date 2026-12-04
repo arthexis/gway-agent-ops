@@ -189,15 +189,18 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                         workspace=resolved, codex_home=context["codex_home"],
                         policy=continuation.policy_digest(issue), account=account,
                         prior=prior["thread"] if prior else None)
-                    from . import external_receipts, quota_resume
+                    from . import external_receipts, quota_resume, initial_await
+                    capture_await=lambda result: None
                     if external_receipts.enabled() and quota_resume.enabled() and accepted.get("coordination_claim"):
                         environment={**environment,"GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT":token}
                         prompt += external_receipts.instruction()
+                        initial_await.arm(journal,token)
+                        capture_await=lambda result: initial_await.capture(journal,result,token)
                     process = managed_app_server.run(codex_executable, prompt=prompt,
                         cwd=resolved, environment=environment, timeout=timeout_seconds,
                         prior=prior["thread"] if prior else None, guard=app_server_guard,
                         on_wait=lambda waiting: progress.mark("waiting_for_operator" if waiting else "executing"),
-                        on_identity=journal.transition, claim_interrupt=journal.claim_interrupt,
+                        before_reaped=capture_await, on_identity=journal.transition, claim_interrupt=journal.claim_interrupt,
                         acknowledge_interrupt=journal.acknowledge_interrupt)
                     binding = journal.confirm(process.returncode)
                     if journal.classify()["quota_recovery_candidate"]:
@@ -249,8 +252,8 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                     if awaited:
                         if not use_app_server or environment.get("GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT")!=token:
                             raise ValueError("external_await_managed_context_required")
-                        from .quota_suspension import persist_external
-                        waiting=persist_external(journal,awaited[1],token)
+                        from .initial_await import recover as recover_await
+                        waiting=recover_await(key,accepted["at"],journal.folder.parent)
                         return {"issue":key,"at":accepted["at"],"url":issue["url"],"status":"external_waiting",
                                 "exit_code":0,"watch_id":waiting["watch_id"],"admin_work_state":"not_attested"}
                     yielded = continuation.YIELD.fullmatch(output.strip())
