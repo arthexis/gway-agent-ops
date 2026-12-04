@@ -850,3 +850,31 @@ an issue or creating a ledger. It reports the calling process context only;
 running it from an interactive shell does not establish the environment or
 success of a separate transient worker. GitHub authentication status is not a
 repository access check, and this command never runs Codex or tests a checkout.
+
+### Named interactive Codex terminals
+
+`agent terminal open NAME [--thread UUID]` creates and attaches to a named tmux
+session running Codex, or attaches to an existing named session. Run it from an
+interactive SSH terminal or Raspberry Pi Connect remote shell. Detach with
+Ctrl-B, D; reconnect with `agent terminal open NAME`. To continue a particular
+conversation, supply its thread UUID on the first open. A session already
+running cannot be rebound with `--thread`. The shell and Codex process run on
+this GWAY host; their environment and working directory come from the tmux
+server and session at creation. This does not move an already running CLI.
+
+`agent terminal active` reports the most recently active attached managed
+terminal. It uses tmux client input activity; it cannot tell which SSH window
+or browser tab is visible. Detached terminals are excluded, and if two
+sessions share the latest timestamp, specify a name instead.
+
+`agent terminal send /voice` selects that terminal and submits the slash
+command. Use `agent terminal send NAME /voice` to choose a particular terminal,
+or another single slash command with simple arguments, for example
+`agent terminal send '/voice stop'`. It requires a pane whose
+foreground command is Codex, checks the visible composer is empty and Codex is
+not visibly working, then verifies the typed command before pressing Enter.
+These screen-based checks are best effort: another client typing concurrently
+can race them. Stop typing during an external trigger. The sender reports
+submission only, not that the requested operation succeeded. Choose distinct
+names when multiple terminals are open. This interface does not itself bind a
+physical button or alter the separate `agent voice` session.
