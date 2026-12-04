@@ -127,3 +127,63 @@ def test_wait_no_inference_claim_retained_and_same_thread_wake(waiting):
     queue(root)
     assert worker(waiting,turn="12345678-1234-1234-1234-123456789abf")["state"]=="finished"
     assert (root/"accepted.jsonl").read_bytes()==accepted
+
+
+WATCH2="4"*32
+
+def _second_wait(ready,*,crash=False,monkeypatch=None):
+    root,path,box,issue,ctx=ready
+    def run(exe,**kw):
+        token=kw["environment"]["GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT"]
+        with monkeypatch.context() as mp:
+            mp.setenv("GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT",token)
+            e.register(WATCH2,{**SPEC,"run_id":124},root=root,token=token)
+        on=kw["on_identity"]
+        on("launch_pending",thread_id=THREAD)
+        on("acknowledged",thread_id=THREAD,turn_id=OTHER)
+        on("terminal_observed",thread_id=THREAD,turn_id=OTHER,status="completed")
+        from test_background_continuation import events
+        process=subprocess.CompletedProcess([],0,events("AGENT_OPS_AWAIT: "+WATCH2),"")
+        kw["before_reaped"](process)
+        on("process_reaped")
+        if crash:
+            raise OSError("lost worker result")
+        return process
+    return q.execute(REF,AT,generation=1,root=root,resolver=lambda ref:issue,runtime=lambda:ctx,
+                     supervise=supervisor,runner=run)
+
+
+@pytest.mark.parametrize("crash",[False,True])
+def test_successive_external_waits(waiting,monkeypatch,crash):
+    root,path,box,_,_=waiting
+    e.sweep(root,runner=Mock(return_value=github()))
+    fresh_probe(root,box,"c"*64)
+    queue(root)
+    if crash:
+        with pytest.raises(OSError):
+            _second_wait(waiting,crash=True,monkeypatch=monkeypatch)
+        assert q.reconcile(REF,AT,generation=1,root=root)["state"]=="external_waiting"
+    else:
+        assert _second_wait(waiting,monkeypatch=monkeypatch)["state"]=="external_waiting"
+    assert capacity.unresolved(root)==[]
+    assert box.submission(REF,AT,create=False)[0]=="reserved"
+    assert suspension.record_for(REF,AT,root)["watch_id"]==WATCH2
+    assert probe._demand(root)==set()
+    with pytest.raises(ValueError,match="receipt_pending"):
+        queue(root)
+    e.sweep(root,runner=Mock(return_value=github(id=124)))
+    fresh_probe(root,box,"d"*64)
+    queue(root)
+    assert worker(waiting,turn="12345678-1234-1234-1234-123456789abf")["state"]=="finished"
+
+
+def test_retire_original_wait_only_after_external_terminal(waiting):
+    root,path,box,_,_=waiting
+    with pytest.raises(ValueError,match="still_pending"):
+        q.reconcile(REF,AT,generation=0,root=root,retire=True,runner=Mock(return_value=github(status="in_progress",conclusion=None)))
+    assert path.exists()
+    assert q.reconcile(REF,AT,generation=0,root=root,retire=True,runner=Mock(return_value=github()))["state"]=="interrupted"
+    assert not path.exists() and q.pending_release_repo(root,REF)
+    box.apply([{**next(r for r in box.snapshot() if r["state"]=="terminal"),"state":"released"}])
+    assert q.reconcile(REF,AT,generation=0,root=root)["coordination_release_confirmed"]
+    assert not q.pending_release_repo(root,REF)

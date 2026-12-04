@@ -443,3 +443,5 @@ No flag changes or deployment.
 
 ### P3.5b.1 — chained external waits
 A resumed segment may register a new watch with a fresh context. The exact final marker intent is retained before process_reaped; reconciliation consumes that marker without replay. A source generation is archived and bound to its terminal turn. No deployment or activation.
+
+Explicit quota-resume-reconcile --retire on generation zero or a suspended generation requires the exact external producer's terminal receipt. It never cancels the provider, never infers inactivity from age, and parks only after local writer checks. Generation zero is an original reaped wait, with epoch pinned when the wait is registered; older initial waits without epoch remain fenced. Durable retirement/report/central acknowledgement reuse the P3.4 path.

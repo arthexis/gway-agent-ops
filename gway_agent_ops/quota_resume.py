@@ -54,7 +54,7 @@ def record_for(ref,at,root):
     timestamp(row["queued_at"])
     if "generation" in row:
         gen,source=row["generation"],row.get("source_generation")
-        if type(gen) is not int or type(source) is not int or not 0<=source<gen<=MAX_GENERATIONS:
+        if type(gen) is not int or type(source) is not int or not (0<=source<gen<=MAX_GENERATIONS or (gen==source==0 and row.get("wait_retirement") is True and row["phase"] in ("retiring","retired","released"))):
             raise ValueError("quota_resume_generation_invalid")
         timestamp(row["source_suspended_at"])
         if row["phase"] in ("suspended","retryable"):
@@ -534,7 +534,8 @@ def _retire(root,row,runner):
         raise ValueError("quota_resume_epoch_changed")
     if row["phase"]=="retiring":
         box.verify(ref,at,accepted["coordination_claim"])
-        _inactive(row,runner)
+        if not row.get("wait_retirement"):
+            _inactive(row,runner)
         archive=parking.park(ref,at,root=root)
         row={**row,"phase":"retired","archive":archive["archive"]}
         _save(root,row)
@@ -579,6 +580,35 @@ def interrupt_segment(ref,at,*,generation,root=None):
     return _segment(root,ref,at,generation).request_interrupt()
 
 
+def _retire_wait(root,ref,at,row,runner):
+    from .quota_suspension import record_for as suspension
+    from . import external_receipts as receipts
+    from .observation import observe
+    if observe(ref,at,state_dir=root)["state"]!="external_waiting":
+        raise ValueError("external_wait_missing")
+    current=suspension(ref,at,root)
+    if current is None or current["reason"]!="external_receipt":
+        raise ValueError("external_wait_missing")
+    event=receipts.receipt(current["watch_id"],current["spec_digest"],root=root)
+    if event is None:
+        event=receipts.observe(current["watch_id"],root=root,runner=runner)
+    if event is None:
+        raise ValueError("external_wait_still_pending")
+    box=coordination.configured(root)
+    accepted=_accepted(root,ref,at)
+    epoch=row["epoch"] if row is not None else current.get("epoch")
+    if box is None or epoch!=box.config["epoch"]:
+        raise ValueError("quota_resume_epoch_changed")
+    box.verify(ref,at,accepted["coordination_claim"])
+    if row is None:
+        row={"schema":1,"issue":ref,"at":at,"generation":0,"source_generation":0,
+             "source_suspended_at":current["suspended_at"],"queued_at":timestamp(),
+             "prior_turn":current["turn_id"],"account":current["account"],"epoch":epoch}
+    row={**row,"phase":"retiring","wait_retirement":True}
+    _save(root,row)
+    return _retire(root,row,runner)
+
+
 def reconcile(ref,at,*,generation,root=None,runner=subprocess.run,now=None,retire=False):
     """No inference. Recover only exact generation, no ambiguous turn replay."""
     from .observation import observe
@@ -586,9 +616,13 @@ def reconcile(ref,at,*,generation,root=None,runner=subprocess.run,now=None,retir
     at=timestamp(at)
     with _locks(root,ref):
         row=record_for(ref,at,root)
+        if row is None and generation==0 and retire:
+            return _retire_wait(root,ref,at,None,runner)
         if row is None or row.get("generation")!=generation:
             raise ValueError("quota_resume_generation_changed")
         if row["phase"] in ("released","suspended","retryable"):
+            if retire and row["phase"] in ("suspended","retryable"):
+                return _retire_wait(root,ref,at,row,runner)
             return {"state":row["phase"]}
         if row["phase"] in ("terminal","settled"):
             return _settle(root,row)
