@@ -4,8 +4,8 @@ import pytest
 from gway_agent_ops import producer_receipts as p,background
 
 def test_ansible_exact_terminal(monkeypatch):
-    spec={"kind":"ansible","repository":"arthexis/example","application":"agent-ops","request_id":"a"*32,"revision":"b"*40}
-    row={"application":"agent-ops","request_id":"a"*32,"revision":"b"*40,"state":"running","declaration_sha256":"c"*64}
+    spec={"kind":"ansible","repository":"arthexis/example","application":"agentops","request_id":"a"*32,"revision":"b"*40}
+    row={"application":"agentops","request_id":"a"*32,"revision":"b"*40,"state":"running","declaration_sha256":"c"*64}
     read=Mock(return_value=row)
     monkeypatch.setattr(p,"_read",read)
     assert p.observe(spec) is None

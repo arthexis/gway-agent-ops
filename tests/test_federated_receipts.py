@@ -8,7 +8,7 @@ from gway_agent_ops import background,observation
 
 def test_exact_federated_receipt(waiting):
     root,_,box,_,_=waiting
-    spec={"kind":"ansible","repository":REPO,"application":"agent-ops","request_id":"a"*32,"revision":"b"*40}
+    spec={"kind":"ansible","repository":REPO,"application":"agentops","request_id":"a"*32,"revision":"b"*40}
     row=e._load(root,WATCH)
     # Rebind fixture before observing; real registration is immutable.
     digest=e.digest(spec)
@@ -21,7 +21,7 @@ def test_exact_federated_receipt(waiting):
     query={"operation":"receipt-query","epoch":EPOCH,"watch_id":WATCH,"spec_digest":digest}
     assert f.exchange(query,root=root)["spec"]==spec
     assert e.observe(WATCH,root=root) is None
-    result={"application":"agent-ops","request_id":"a"*32,"revision":"b"*40,"state":"succeeded","exit_code":0}
+    result={"application":"agentops","request_id":"a"*32,"revision":"b"*40,"state":"succeeded","exit_code":0}
     apply={**query,"operation":"receipt-apply","receipt":result}
     with pytest.raises(ValueError):
         f.exchange({**apply,"epoch":"f"*32},root=root)
