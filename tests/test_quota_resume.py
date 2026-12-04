@@ -169,3 +169,34 @@ def test_exact_latest_turn_and_authoritative_windows(monkeypatch):
     with patch.object(q,"_rpc",return_value=page):
         with pytest.raises(m.Unconfirmed,match="latest_turn"):
             q.verify_before_turn(None,THREAD,prior=prior,context={},guard=lambda:True)
+
+
+def test_runtime_home_change_with_same_account_blocks_worker(ready):
+    root,_,box,issue,ctx=ready
+    queue(root)
+    new=root/"other-home"
+    new.mkdir(mode=0o700)
+    contexts=iter([ctx,{**ctx,"codex_home":str(new)}])
+    with pytest.raises(m.Unconfirmed,match="authorization_changed"):
+        q.execute(REF,AT,root=root,resolver=lambda ref:issue,runtime=lambda:next(contexts),
+                  runner=lambda *a,**kw:pytest.fail("wrong runtime"))
+    assert box.submission(REF,AT,create=False)[0]=="reserved"
+
+
+def test_scheduler_rotates_past_blocked_candidates(tmp_path,monkeypatch):
+    from gway_agent_ops.reporting import _key
+    rows=[{"issue":f"arthexis/example#{i}","at":AT} for i in range(1,7)]
+    rows.sort(key=lambda row:_key(row["issue"],row["at"]))
+    tried=[]
+    def schedule(ref,at,*,root):
+        tried.append(ref)
+        if ref!=rows[-1]["issue"]:
+            raise ValueError("blocked")
+        return {"state":"queued"}
+    monkeypatch.setattr(q,"enabled",lambda:True)
+    monkeypatch.setattr(quota_suspension,"active",lambda root:rows)
+    monkeypatch.setattr(q,"schedule",schedule)
+    assert q.tick(tmp_path)["state"]=="idle"
+    assert len(tried)==4
+    assert q.tick(tmp_path)["state"]=="queued"
+    assert tried==[row["issue"] for row in rows]

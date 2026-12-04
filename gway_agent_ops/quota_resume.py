@@ -46,8 +46,10 @@ def record_for(ref,at,root):
     if (type(row) is not dict or row.get("schema")!=1 or row.get("issue")!=ref
             or row.get("at")!=at or row.get("phase") not in ("queued","running","settled")
             or not coordination.matches(coordination.TOKEN,row.get("epoch"))
-            or not coordination.matches(coordination.HEX,row.get("account"))):
+            or not coordination.matches(coordination.HEX,row.get("account"))
+            or not continuation.THREAD.fullmatch(row.get("prior_turn") or "")):
         raise ValueError("quota_resume_record_invalid")
+    timestamp(row["queued_at"])
     return row
 
 
@@ -221,13 +223,16 @@ def execute(ref,at,*,root=None,resolver=resolve,runtime=runtime_context,
             if not enabled():
                 return False
             fresh=resolver(ref)
+            current=runtime()
             if (f'{fresh["repository"]}#{fresh["number"]}'!=ref
                     or not continuation.eligible_issue(fresh)
                     or continuation.policy_digest(fresh)!=prior["policy"]
                     or not context["authentication_available"]
                     or str(Path(context["codex_home"]).resolve(strict=True))!=prior["codex_home"]
                     or context_id(runtime=lambda:context)!=prior["account"]
-                    or context_id(runtime=runtime)!=prior["account"]):
+                    or not current["authentication_available"]
+                    or str(Path(current["codex_home"]).resolve(strict=True))!=prior["codex_home"]
+                    or context_id(runtime=lambda:current)!=prior["account"]):
                 return False
             _workspace(ref,prior,bound)
             latest=coordination.configured(root)
@@ -290,14 +295,30 @@ def execute(ref,at,*,root=None,resolver=resolve,runtime=runtime_context,
 
 
 def tick(root=None):
-    """One bounded scheduling attempt; no implicit replay of a queued worker."""
+    """Rotate at most four candidates, queue at most one worker per tick."""
     from .quota_suspension import active
     root=Path(root or DEFAULT_STATE)
     if not enabled():
         return {"state":"disabled"}
-    for row in active(root)[:4]:
+    _private_directory(root)
+    cursor_path=root/"quota-resume-cursor.json"
+    with background._lock(root/"quota-resume-scheduler.lock",nonblocking=True):
+        rows=sorted(active(root),key=lambda row:_key(row["issue"],row["at"]))
+        if not rows:
+            return {"state":"idle"}
         try:
-            return schedule(row["issue"],row["at"],root=root)
-        except (OSError,ValueError,RuntimeError,TypeError,KeyError):
-            continue
+            cursor=background._read(cursor_path)
+        except FileNotFoundError:
+            cursor={"schema":1,"last":""}
+        if (type(cursor) is not dict or cursor.get("schema")!=1
+                or type(cursor.get("last")) is not str):
+            raise ValueError("quota_resume_cursor_invalid")
+        index=next((i for i,row in enumerate(rows) if _key(row["issue"],row["at"])>cursor["last"]),0)
+        for row in (rows[index:]+rows[:index])[:4]:
+            try:
+                return schedule(row["issue"],row["at"],root=root)
+            except (OSError,ValueError,RuntimeError,TypeError,KeyError):
+                continue
+            finally:
+                background._atomic(cursor_path,{"schema":1,"last":_key(row["issue"],row["at"])})
     return {"state":"idle"}

@@ -395,3 +395,5 @@ Follow-up: chained quota suspensions, exact worker recovery and interrupt,
 durable reporting/release reconciliation and integration acceptance. The
 pre-turn quota read is a launch authorization check, not a background probe.
 No flag or deployment in this change.
+
+The scheduler rotates at most four candidates per tick with a private durable cursor, queues at most one worker, and rechecks the current runtime's canonical CODEX_HOME as well as its account at each authorization check.
