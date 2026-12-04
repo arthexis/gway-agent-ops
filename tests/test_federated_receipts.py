@@ -1,9 +1,9 @@
 from unittest.mock import Mock
 import pytest
 from gway_agent_ops import external_receipts as e, federated_receipts as f, quota_suspension as s
-from test_external_receipts import waiting,WATCH,TOKEN,REPO
+from test_external_receipts import waiting,activation,WATCH,TOKEN,REPO
 from test_quota_resume import EPOCH
-from test_workspace_parking import REF,AT
+from test_workspace_parking import managed,REF,AT
 from gway_agent_ops import background,observation
 
 def test_exact_federated_receipt(waiting):
