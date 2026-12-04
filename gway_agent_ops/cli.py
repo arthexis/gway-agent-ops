@@ -400,6 +400,13 @@ def main(argv=None):
                 except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
                     data["workspace_session_recovery_error"] = "workspace_session_recovery_failed"
                 try:
+                    from .external_receipts import sweep as sweep_external_receipts
+                    receipts=sweep_external_receipts(DEFAULT_STATE)
+                    if receipts["observed"]:
+                        data["external_receipts"]=receipts
+                except (OSError,ValueError,RuntimeError,KeyError,TypeError,subprocess.SubprocessError):
+                    data["external_receipts_error"]="external_receipts_unavailable"
+                try:
                     from .quota_probe import tick as tick_quota_probe
                     probe = tick_quota_probe(DEFAULT_STATE)
                     if probe["state"] != "disabled":

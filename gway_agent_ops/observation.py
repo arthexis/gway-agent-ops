@@ -109,8 +109,8 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None) -> dict:
     from .quota_suspension import record_for as suspended_record
     suspended = suspended_record(ref, at, root)
     if suspended is not None:
-        return {"issue": ref, "at": at, "state": "quota_suspended",
-                "exit_code": 1, "segment_terminal": True, "execution_terminal": False,
+        return {"issue": ref, "at": at, "state": "external_waiting" if suspended["reason"]=="external_receipt" else "quota_suspended",
+                "exit_code": 0 if suspended["reason"]=="external_receipt" else 1, "segment_terminal": True, "execution_terminal": False,
                 "suspended_at": suspended["suspended_at"], "reason": suspended["reason"],
                 **admission, **_provenance(root, ref, at)}
     from .continuation import record_for

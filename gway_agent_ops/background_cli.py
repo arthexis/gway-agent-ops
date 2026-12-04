@@ -23,6 +23,17 @@ def add_arguments(parser):
         modes.add_argument("--wait", action="store_true")
         modes.add_argument("--yield", dest="yield_task", action="store_true")
         command.add_argument("--json", action="store_true")
+    for name in ("await-ci","await-background"):
+        command=sub.add_parser(name,help="Await an already-started exact external receipt")
+        command.add_argument("watch_id")
+        command.add_argument("repository")
+        if name=="await-ci":
+            command.add_argument("run_id",type=int)
+            command.add_argument("attempt",type=int)
+            command.add_argument("head_sha")
+        else:
+            command.add_argument("task_id")
+        command.add_argument("--json",action="store_true")
     ask = sub.add_parser("ask", help="Yield a managed turn for an operator response")
     ask.add_argument("title")
     ask.add_argument("--message", required=True)
@@ -55,7 +66,13 @@ def run(args):
             print(f"slow-mode: {exc}", file=sys.stderr)
             return 1
     try:
-        if action == "ask":
+        if action in ("await-ci","await-background"):
+            from .external_receipts import register
+            from .workspace_access import _repo
+            spec={"repository":_repo(args.repository),"kind":"github_actions" if action=="await-ci" else "background"}
+            spec.update({"run_id":args.run_id,"attempt":args.attempt,"head_sha":args.head_sha} if action=="await-ci" else {"task_id":args.task_id})
+            data=register(args.watch_id,spec)
+        elif action == "ask":
             from .operator_requests import ask
             data = {"yield_marker": ask(request_id=args.request_id, expires_at=args.expires_at,
                     title=args.title, message=args.message, choices=args.choice,

@@ -420,3 +420,23 @@ explicitly use quota-resume-reconcile --retire for ambiguous launched work
 only after exact inactive supervision is proved. Durable retirement intent
 precedes parking; interruption report and central release are reconciled
 idempotently. No claim of remote effects or safe replay is inferred.
+
+### P3.5a — retained-claim external receipt waits
+
+An optional private external-await.enabled flag (also requires quota-resume.enabled,
+managed App Server and coordinated account/repository authority) exposes await-ci and
+await-background to the original managed turn. Register an already-started exact
+GitHub run ID, attempt and full SHA, or an existing background download/extract ID,
+with a fresh 32-hex watch ID. Return exactly AGENT_OPS_AWAIT: WATCH_ID. No external
+work is launched by this interface. A successful reaped non-interrupted turn binds
+the watch to its context, authorized repository and original checkout, retains the
+central claim and frees the local inference slot. Scheduler reads at most four
+unresolved watches per pass using fixed read-only providers, pins terminal receipts
+immutably, then demands a fresh eligible coordinated quota observation after the
+receipt. Resume uses the original acceptance and exact same-thread generation worker;
+failed/cancelled external outcomes are data, not permission to retry. No raw logs,
+credentials or arbitrary command input. Previous legacy AGENT_OPS_YIELD remains unchanged.
+Initial external wait can be followed by quota suspension chains; additional awaits
+inside a resumed turn, exact Ansible/render receipt adapters, operator retirement
+of initial waits and live integration acceptance remain follow-up increments.
+No flag changes or deployment.
