@@ -60,6 +60,21 @@ bash -n scripts/gway/operator-log.sh
 git diff --check
 ```
 
+For changes to the shared native-wait contract, the development acceptance
+check must also compare the committed fixtures in the three sibling repositories
+(`gway-agent-ops`, `gway-remote`, `gway-lcd-sound`). Use existing authorized Git
+clones, fetch their reviewed `main` refs, then run from AgentOps:
+
+```bash
+python3 scripts/verify_native_wait_contract.py ..
+```
+
+A missing ref or different hash blocks acceptance. This offline check does not
+fetch, publish, install or activate anything. CI tests the verifier itself;
+cross-repository acceptance runs in the existing authorized development checkout.
+For coordinated candidate branches, compare the corresponding reviewed refs
+before merging, then repeat against `origin/main` after all merges.
+
 ## On-demand agent CLI (A1 foundation)
 
 Install locally with `python3 -m pip install .` (prefer an isolated environment),
