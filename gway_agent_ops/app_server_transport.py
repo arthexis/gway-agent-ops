@@ -1,4 +1,4 @@
-"""Bounded local Codex 0.173 JSON-RPC primitives; no payload logging.
+"""Bounded local Codex 0.173/0.174 JSON-RPC primitives; no payload logging.
 
 Callers own process lifecycle, policy, and server-request handling. No implicit
 reconnect or turn replay. A new connection requires explicit reconciliation.
@@ -13,7 +13,8 @@ import time
 MAX_LINE = 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
 MAX_START_EVENTS = 128
-SUPPORTED_VERSION = "codex-cli 0.173.0"
+SUPPORTED_VERSION = "codex-cli 0.173.0"  # historical fixture baseline
+SUPPORTED_VERSIONS = frozenset({SUPPORTED_VERSION, "codex-cli 0.174.0"})
 
 
 class Unconfirmed(RuntimeError):
@@ -74,7 +75,7 @@ def verify_version(executable, environment):
     try:
         result = subprocess.run([executable, "--version"], env=environment, capture_output=True,
                                 text=True, timeout=5, check=True)
-        if result.stdout.strip() != SUPPORTED_VERSION:
+        if result.stdout.strip() not in SUPPORTED_VERSIONS:
             raise ValueError("unsupported_codex_native_protocol")
     except (OSError, subprocess.SubprocessError):
         raise ValueError("codex_native_protocol_unavailable") from None

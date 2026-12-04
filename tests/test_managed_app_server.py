@@ -319,3 +319,27 @@ def test_error_notification_does_not_override_terminal_outcome(tmp_path, notice_
         on_identity=lambda phase, **kw: stages.append((phase, kw)))
     assert result.returncode == 1
     assert stages[-1][1]["error_code"] == "serverOverloaded"
+
+
+@pytest.mark.parametrize("fields", [
+    {"delivery":"async"}, {"questions":[{"title":"Unanswered"}]},
+    {"moderation":{"moderated":True}}, {"moderation":{"moderated":False,"display":{}}},
+    {"moderation":{}}, {"phase":"future_phase"},
+])
+def test_174_unsupported_final_message_never_becomes_terminal_receipt(tmp_path, fields):
+    wire=FakeWire(tmp_path,question=False,extra=[notice("item/completed",threadId=THREAD,
+        turnId=TURN,item={"type":"agentMessage","phase":"final_answer",
+        "text":"AGENT_OPS_AWAIT: "+"a"*32,**fields})])
+    transitions=[]
+    with pytest.raises(m.Unconfirmed,match="unsupported_"):
+        m.run_turn(wire,cwd=tmp_path,prompt="work",on_identity=lambda phase,**kw:transitions.append(phase))
+    assert transitions==["launch_pending","acknowledged"]
+
+
+def test_174_partial_answer_does_not_authorize_await(tmp_path):
+    wire=FakeWire(tmp_path,question=False,extra=[notice("item/completed",threadId=THREAD,
+        turnId=TURN,item={"type":"agentMessage","phase":"partial_answer",
+        "text":"AGENT_OPS_AWAIT: "+"a"*32,"delivery":None,"questions":None,
+        "moderation":{"moderated":False}})])
+    result=m.run_turn(wire,cwd=tmp_path,prompt="work")
+    assert c.parse_events(result.stdout)==(THREAD,"Final answer")
