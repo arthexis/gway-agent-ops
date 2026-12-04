@@ -19,6 +19,8 @@ def _bound(root,box,watch_id,spec_digest):
     if len(matches)!=1:
         raise ValueError("federated_receipt_wait_missing")
     suspended=matches[0]
+    if suspended.get("epoch")!=box.config["epoch"]:
+        raise ValueError("federated_receipt_epoch_changed")
     if suspended["issue"].split("#",1)[0].casefold()!=row["spec"]["repository"]:
         raise ValueError("federated_receipt_repository_changed")
     box.verify(suspended["issue"],suspended["at"],_accepted(root,suspended["issue"],suspended["at"])["coordination_claim"])

@@ -113,7 +113,7 @@ def latest_suspension(root,original):
             or result["turn_id"]==initial["turn_id"]):
         raise ValueError("quota_resume_chain_invalid")
     return {**original,"turn_id":result["turn_id"],"journal_at":result["updated_at"],
-            "suspended_at":stamp,"generation":gen,"reason":"external_receipt" if external else "included_usage_exhausted",
+            "suspended_at":stamp,"generation":gen,"epoch":source["epoch"],"reason":"external_receipt" if external else "included_usage_exhausted",
             **({"watch_id":external["watch_id"],"spec_digest":external["spec_digest"]} if external else {})}
 
 
@@ -163,6 +163,8 @@ def _binding(root,ref,at,*,now=None):
     box=coordination.configured(root)
     if box is None or box.config.get("quota_probe_coordination") is not True:
         raise ValueError("quota_resume_coordination_unavailable")
+    if ("epoch" in suspended and suspended["epoch"]!=box.config["epoch"]) or (external and "epoch" not in suspended):
+        raise ValueError("quota_resume_epoch_changed")
     box.verify(ref,at,accepted["coordination_claim"])
     bound=parking.binding(ref,at,root)
     if bound is None or bound["path"]!=prior["workspace"]:
@@ -532,6 +534,12 @@ def _retire(root,row,runner):
     box=coordination.configured(root)
     if box is None or box.config["epoch"]!=row["epoch"]:
         raise ValueError("quota_resume_epoch_changed")
+    if row.get("wait_retirement"):
+        from . import external_receipts as receipts
+        binding=row["wait_receipt"]
+        event=receipts.receipt(binding["watch_id"],binding["spec_digest"],root=root)
+        if event is None or receipts.digest(event)!=binding["digest"]:
+            raise ValueError("external_wait_retirement_receipt_changed")
     if row["phase"]=="retiring":
         box.verify(ref,at,accepted["coordination_claim"])
         if not row.get("wait_retirement"):
@@ -604,7 +612,8 @@ def _retire_wait(root,ref,at,row,runner):
         row={"schema":1,"issue":ref,"at":at,"generation":0,"source_generation":0,
              "source_suspended_at":current["suspended_at"],"queued_at":timestamp(),
              "prior_turn":current["turn_id"],"account":current["account"],"epoch":epoch}
-    row={**row,"phase":"retiring","wait_retirement":True}
+    row={**row,"phase":"retiring","wait_retirement":True,
+         "wait_receipt":{"watch_id":current["watch_id"],"spec_digest":current["spec_digest"],"digest":receipts.digest(event)}}
     _save(root,row)
     return _retire(root,row,runner)
 
@@ -616,8 +625,12 @@ def reconcile(ref,at,*,generation,root=None,runner=subprocess.run,now=None,retir
     at=timestamp(at)
     with _locks(root,ref):
         row=record_for(ref,at,root)
-        if row is None and generation==0 and retire:
-            return _retire_wait(root,ref,at,None,runner)
+        if row is None and generation==0:
+            if retire:
+                return _retire_wait(root,ref,at,None,runner)
+            from .initial_await import recover
+            recover(ref,at,root)
+            return {"state":"external_waiting","generation":0}
         if row is None or row.get("generation")!=generation:
             raise ValueError("quota_resume_generation_changed")
         if row["phase"] in ("released","suspended","retryable"):
@@ -668,11 +681,12 @@ def reconcile(ref,at,*,generation,root=None,runner=subprocess.run,now=None,retir
 def sweep(root=None,*,limit=4):
     """Bounded reconciliation independent of activation; never starts inference."""
     root=Path(root or DEFAULT_STATE)
+    from .initial_await import sweep as sweep_initial
+    out=sweep_initial(root,limit=limit)
     folder=root/"quota-resumes"
     if not folder.exists() and not folder.is_symlink():
-        return {"reconciled":[],"unresolved":[]}
+        return out
     _private_directory(folder)
-    out={"reconciled":[],"unresolved":[]}
     with background._lock(root/"quota-resume-recovery.lock",nonblocking=True):
         paths=sorted(folder.glob("*.json"))
         if len(paths)>4096:

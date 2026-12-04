@@ -113,6 +113,10 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None) -> dict:
                 "exit_code": 0 if suspended["reason"]=="external_receipt" else 1, "segment_terminal": True, "execution_terminal": False,
                 "suspended_at": suspended["suspended_at"], "reason": suspended["reason"],
                 **admission, **_provenance(root, ref, at)}
+    from .initial_await import read as initial_await_record
+    intent=initial_await_record(root,ref,at)
+    if intent is not None and intent["phase"]!="ordinary":
+        return {"issue":ref,"at":at,"state":"quota_resume_uncertain","execution_terminal":False,**admission,**_provenance(root,ref,at)}
     from .continuation import record_for
     yielded = record_for(ref, at, root)
     if yielded is not None:
