@@ -5,8 +5,9 @@ coordination write. AgentOps keeps local owner-private SQLite intent state;
 Watchtower is the only global reservation authority and uses its existing
 pinned relay to fetch/apply bounded data. See GWay Remote #786.
 
-Before any local systemd launch or direct/audit acceptance, the same
-repository/issue/frozen UTC identity must have an exact acknowledged grant.
+In the coordinated path, a local systemd launch or direct/audit acceptance
+requires an exact acknowledged grant for the repository/issue/frozen UTC
+identity. The separately enabled destination-owned MCP path is below.
 For explicit MCP `submit`, the node first durably records the authenticated
 execute entry point, its local node execution account, the issue, original
 frozen timestamp, workspace, and provider trace when present. The existing
@@ -18,7 +19,8 @@ OAuth identity. Tokens and mailbox epochs are not returned by status/observe.
 `awaiting_grant` indicates no grant; reason `coordination_contention`
 indicates a Watchtower busy decision. `coordination_unavailable` reports
 a local inability to verify the mailbox. `awaiting_dispatch` means the
-grant is present but a local gate or quota may still defer launch. These
+grant is present (for coordinated requests) or the node owns admission; a
+local gate or quota may still defer launch. These
 states do not occupy a worker slot. Replays with the original issue and
 timestamp report the existing state and keep the original provenance.
 Existing mailbox-only rows do not grant permission to resume. Direct
@@ -66,3 +68,29 @@ mailbox even when the repository is identical. Local repository/workspace
 admission locks are deliberately unchanged until independent invocation
 workspaces are implemented and accepted. A legacy central coordinator can
 still defer distinct identities, so coordinate rollout with Watchtower.
+
+## Opt-in destination-owned admission for explicit MCP sends
+
+The root-owned coordination configuration may set the optional boolean
+`explicit_mcp_local_admission` on the selected destination. Omitted or false
+preserves the existing grant flow. The setting applies only to the existing
+authenticated AgentOps MCP `submit` entry point on that destination, not CLI,
+Android's separate submission adapter, automatic pickup, scheduled work, or
+continuation. There is no request argument that selects this policy.
+
+In node-local mode the provider records the authorized `(issue, at)` and
+returns `awaiting_dispatch` with `admission_owner: node`. The existing native
+tick rechecks issue trust, maintenance, quota, local capacity and workspace
+locks before recording a launch fence and starting a worker. It never creates
+a Watchtower grant for this path. A local read of the old mailbox checks exact
+identity ownership; any prior row or unavailable migration evidence fails
+closed. Existing centrally owned requests continue on their original path.
+
+Retry only against the same destination, issue and timestamp. A different
+destination has independent receipts and is not an automatic failover path.
+The worker still validates the local launch fence, policy, node, epoch,
+workspace and exact identity. Cancel/expiry of a queued local request does not
+release a central lease. Repository/workspace locks on the same node and
+existing physical-resource controls are unchanged. The managed App Server backend still needs central claims for native external
+receipts and quota resumption. While it is enabled, new sends use the existing
+coordinated path; already-local queued sends remain fenced. No configuration change or production rollout is part of this PR.

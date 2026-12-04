@@ -239,3 +239,150 @@ def test_scheduler_command_connects_explicit_tick(monkeypatch, capsys):
     assert cli.main(["schedule-tick", "--json"]) == 0
     pump.assert_called_once_with()
     assert json.loads(capsys.readouterr().out)["data"]["explicit_submissions"] == pump.return_value
+
+
+@pytest.fixture
+def on_node(lab, monkeypatch):
+    from gway_agent_ops import managed_app_server
+    root = lab[0]
+    policy = {**CONFIG, "explicit_mcp_local_admission": True}
+    monkeypatch.setattr(coordination, "configured",
+                        lambda _: coordination.Mailbox(root, policy, node="gway-001"))
+    monkeypatch.setattr(managed_app_server, "enabled", lambda: False)
+    return policy
+
+
+def test_destination_admits_without_a_central_grant(lab, on_node):
+    root, _, runner, submit, tick, _ = lab
+    with patch.object(coordination.Mailbox, "reserve", side_effect=AssertionError("central reserve")):
+        assert submit() == {"issue": REF, "at": AT, "state": "awaiting_dispatch",
+                            "admission_owner": "node", "mcp_trace_id": "a" * 32}
+        assert submit(trace="b" * 32)["state"] == "awaiting_dispatch"
+        assert submit(ref=REF.upper())["state"] == "already_requested"
+        runner.assert_not_called()
+        assert status(state_dir=root)["explicit_submissions"][0]["admission_owner"] == "node"
+        with pytest.raises(coordination.CoordinationError), admission(REF, AT, state_dir=root):
+            pytest.fail("queued request is not launch authority")
+        assert tick()["processed"][0]["state"] == "requested"
+        assert tick() == {}
+        runner.assert_called_once()
+        with pytest.raises(coordination.CoordinationError), admission(REF, AT, state_dir=root, allow_local=False):
+            pytest.fail("managed App Server must not accept a local launch fence")
+        with admission(REF, AT, state_dir=root) as receipt:
+            assert "coordination_claim" not in receipt
+            assert observe(REF, AT, state_dir=root)["submission_trace_id"] == "a" * 32
+            enqueue(REF, AT, state_dir=root, status="finished", exit_code=0)
+    assert coordination.configured(root).snapshot() == []
+    assert observe(REF, AT, state_dir=root)["state"] == "finished"
+
+
+def test_local_queue_waits_for_slot_maintenance_and_quota(lab, on_node):
+    root, _, runner, submit, tick, _ = lab
+    with patch.object(nonblocking, "_local_admission", return_value={"reason": "capacity_full"}):
+        assert submit()["reason"] == "capacity_full"
+        assert tick()["processed"][0]["reason"] == "capacity_full"
+    assert tick(maintenance=lambda: True)["processed"][0]["reason"] == "maintenance"
+    assert tick(remaining=0)["processed"][0]["reason"] == "budget_exhausted"
+    assert observe(REF, AT, state_dir=root)["state"] == "awaiting_dispatch"
+    runner.assert_not_called()
+    assert tick()["processed"][0]["state"] == "requested"
+    runner.assert_called_once()
+
+
+def test_local_policy_does_not_convert_a_legacy_identity(lab, on_node):
+    root, _, runner, submit, tick, decision = lab
+    current = coordination.configured(root)
+    current.reserve(REF, AT)
+    grant = decision()
+    assert submit()["reason"] == "coordination_identity_owned"
+    assert tick() == {}
+    assert current.submission(REF, AT, create=False) == (
+        "reserved", {"identity": grant["identity"], "token": grant["token"], "node": "gway-001"})
+    assert observe(REF, AT, state_dir=root)["state"] == "unknown"
+    runner.assert_not_called()
+
+
+def test_existing_central_queue_keeps_original_route_after_opt_in(lab, monkeypatch):
+    root, box, runner, submit, tick, decision = lab
+    assert submit()["state"] == "awaiting_grant"
+    config = {**CONFIG, "explicit_mcp_local_admission": True}
+    monkeypatch.setattr(coordination, "configured",
+                        lambda _: coordination.Mailbox(root, config, node="gway-001"))
+    decision()
+    assert tick()["processed"][0]["state"] == "requested"
+    with admission(REF, AT, state_dir=root) as receipt:
+        assert receipt["coordination_claim"]
+        enqueue(REF, AT, state_dir=root, status="finished", exit_code=0)
+    assert box().snapshot()[0]["state"] == "terminal"
+    runner.assert_called_once()
+
+
+def test_local_cancel_and_policy_revocation_are_fail_closed(lab, on_node):
+    root, _, runner, submit, tick, _ = lab
+    submit()
+    on_node["explicit_mcp_local_admission"] = False
+    assert tick()["processed"][0]["state"] == "coordination_unavailable"
+    cancelled = nonblocking.release(REF, AT, pending_only=True, state_dir=root, runner=runner)
+    assert cancelled["state"] == "released"
+    assert "coordination_release_recorded" not in cancelled
+    on_node["explicit_mcp_local_admission"] = True
+    assert tick() == {}
+    assert submit()["state"] == "released"
+    assert coordination.configured(root).snapshot() == []
+    runner.assert_not_called()
+
+
+def test_local_uncertain_launch_and_restart_never_replay(lab, on_node):
+    root, _, runner, submit, tick, _ = lab
+    submit()
+    interrupted = Mock(side_effect=KeyboardInterrupt)
+    with pytest.raises(KeyboardInterrupt):
+        tick(supervisor=interrupted)
+    assert tick() == {}
+    assert submit()["state"] == "already_requested"
+    assert observe(REF, AT, state_dir=root)["state"] == "launch_unconfirmed"
+    interrupted.assert_called_once()
+    runner.assert_not_called()
+
+
+def test_managed_app_server_stays_coordinated(lab, on_node, monkeypatch):
+    from gway_agent_ops import managed_app_server
+    root, _, runner, submit, tick, _ = lab
+    monkeypatch.setattr(managed_app_server, "enabled", lambda: True)
+    assert submit()["state"] == "awaiting_grant"
+    assert len(coordination.configured(root).snapshot()) == 1
+    assert tick()["processed"][0]["state"] == "awaiting_grant"
+    runner.assert_not_called()
+
+
+def test_local_policy_never_enables_central_cli_bypass(lab, on_node):
+    root, _, runner, _, _, _ = lab
+    result = nonblocking.submit(REF, AT, state_dir=root, runner=runner)
+    assert result["state"] == "busy"
+    assert len(coordination.configured(root).snapshot()) == 1
+    runner.assert_not_called()
+
+
+def test_two_destinations_admit_distinct_issues_in_same_repo(lab, on_node, monkeypatch):
+    root, _, runner, submit, tick, _ = lab
+    other = root / "other"
+    other.mkdir(mode=0o700)
+    monkeypatch.setattr(coordination, "configured", lambda p: coordination.Mailbox(
+        p, on_node, node="gway-004" if p == other else "gway-001"))
+    other_ref = REF.replace("#140", "#141")
+    other_runner = Mock(return_value=Mock(returncode=0))
+    assert submit()["state"] == "awaiting_dispatch"
+    assert nonblocking.submit(other_ref, AT, state_dir=other, runner=other_runner,
+                              source="remote-api", trigger="mcp-submit")["state"] == "awaiting_dispatch"
+    assert tick()["processed"][0]["state"] == "requested"
+    sample = {"available": True, "source": "fixture", "remaining_percent": 90,
+              "observed_at": NOW.isoformat(), "resets_at": (NOW + timedelta(hours=1)).isoformat()}
+    result = nonblocking.tick_explicit(state_dir=other, runner=other_runner, now=NOW,
+                                      budget_reader=lambda: {x: sample for x in ("five_hour", "weekly")},
+                                      maintenance=lambda: False)
+    assert result["processed"] == [{"issue": other_ref, "at": AT, "state": "requested",
+                                    "admission_owner": "node"}]
+    with admission(REF, AT, state_dir=root), admission(other_ref, AT, state_dir=other):
+        assert coordination.configured(root).snapshot() == coordination.configured(other).snapshot() == []
+    runner.assert_called_once()
+    other_runner.assert_called_once()

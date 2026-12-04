@@ -165,7 +165,8 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
         except (OSError, ValueError, TypeError, KeyError, RuntimeError):
             return False
 
-    with admission(key, at, state_dir=state_dir, comment_baseline=issue['comments']) as accepted:
+    with admission(key, at, state_dir=state_dir, comment_baseline=issue['comments'],
+                   allow_local=not use_app_server) as accepted:
         try:
             bind(key, accepted["at"], checkout=resolved, initial=initial_workspace, root=state_dir)
         except (OSError, ValueError):

@@ -23,7 +23,7 @@ def status(*, state_dir: Path | None = None) -> dict:
         if record.get("state") in DEFERRED:
             outcome = observe(record["issue"], record["at"], state_dir=root)
             deferred.append({key: outcome[key] for key in ("issue", "at", "state", "reason",
-                             "coordination_release_pending") if key in outcome})
+                             "coordination_release_pending", "admission_owner") if key in outcome})
     pending = {"explicit_submissions": deferred} if deferred else {}
     from .repository_leases import inventory
     leases = inventory(root)

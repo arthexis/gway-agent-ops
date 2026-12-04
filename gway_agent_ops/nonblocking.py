@@ -133,6 +133,7 @@ def _outcome(record):
     if state == "cancelled_unsettled":
         state = "released"
     return {"issue": record["issue"], "at": record["at"], "state": state,
+            **({"admission_owner": "node"} if record.get("coordination_mode") == "node-local" else {}),
             **({"reason": record["submission_reason"]}
                if record.get("submission_reason") in REASONS else {})}
 
@@ -145,6 +146,46 @@ def _bound_mailbox(root, record):
     require(box is not None and box.config["epoch"] == record.get("coordination_epoch")
             and box.node == record.get("coordination_node"))
     return box
+
+
+def _local_mode(box):
+    from .managed_app_server import enabled as app_server_enabled
+
+    # The managed backend can suspend an invocation whose resumption still
+    # requires a central claim. Do not create an unrecoverable local wait.
+    return (box is not None and box.config.get("explicit_mcp_local_admission") is True
+            and not app_server_enabled())
+
+
+def _local_mailbox(root, record):
+    """Authorize via this node's policy, never by requesting a grant."""
+    from .coordination import require
+
+    require(record.get("coordination_mode") == "node-local"
+            and "coordination_claim" not in record)
+    box = _bound_mailbox(root, record)
+    require(_local_mode(box))
+    # Read local ownership only. A pre-existing central identity must not
+    # silently enter the new route, regardless of its reservation state.
+    state, _ = box.submission(record["issue"], record["at"], create=False, exact_ref=True)
+    return box if state == "absent" else None
+
+
+def _case_variant_owned(root, ref, at):
+    """Fence case-only aliases before either version can reach the launcher."""
+    identity = (ref.casefold(), at)
+    def aliases(record):
+        return (record["issue"] != ref and
+                (record["issue"].casefold(), record["at"]) == identity)
+    if any(aliases(record) for _, record in _request_files(root / "requests")):
+        return True
+    ledger = root / "accepted.jsonl"
+    if ledger.is_symlink():
+        raise ValueError("unsafe dispatch journal")
+    if not ledger.exists():
+        return False
+    with ledger.open(encoding="utf-8") as stream:
+        return any(aliases(json.loads(line)) for line in stream)
 
 
 def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = None,
@@ -171,7 +212,14 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
         raise ValueError("unsafe_dispatch_path")
     # A replay must not contact systemd. Read/validate its marker only after
     # acquiring the submission gate to avoid observing an unflushed JSON file.
-    if not marker.exists():
+    from .coordination import configured, reserve_submission
+    local = False
+    if not marker.exists() and (source, trigger) in EXPLICIT:
+        try:
+            local = _local_mode(configured(root))
+        except _COORDINATION_FAILURE:
+            return {"issue": ref, "at": at, "state": "coordination_unavailable"}
+    if not marker.exists() and not local:
         from .stale_recovery import reconcile_pending, reconcile_orphan_grants
         reconcile_pending(state_dir=root, runner=runner)
         reconcile_orphan_grants(state_dir=root, exclude=(ref, at))
@@ -194,12 +242,23 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
             if _is_explicit(existing) and (source, trigger) in EXPLICIT:
                 observed = observe(ref, at, state_dir=root)
                 if existing["state"] in DEFERRED or observed["state"] in ("released", "preacceptance_failed"):
-                    return {k: v for k, v in observed.items() if k in ("issue", "at", "state", "reason")}
+                    return {k: v for k, v in observed.items() if k in ("issue", "at", "state", "reason", "admission_owner")}
             return {"issue": ref, "at": at, "state": "already_requested"}
         if observe(ref, at, state_dir=root)["state"] != "unknown":
             return {"issue": ref, "at": at, "state": "already_requested"}
+        # Re-read under the same lock as the durable marker, so a config
+        # change cannot turn a stale policy observation into new authority.
+        box = None
+        if (source, trigger) in EXPLICIT:
+            try:
+                box = configured(root)
+                local = _local_mode(box)
+            except _COORDINATION_FAILURE:
+                return {"issue": ref, "at": at, "state": "coordination_unavailable"}
+        if local and _case_variant_owned(root, ref, at):
+            return {"issue": ref, "at": at, "state": "already_requested"}
         blocked = _local_admission(root, ref, at, source)
-        if blocked:
+        if blocked and not local:
             return {"issue": ref, "at": at, "state": "busy", **blocked}
         # The self-select task has an independently authorized, durable claim;
         # it may resolve PRs without weakening ordinary issue admission.
@@ -217,8 +276,6 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
             if reason is not None:
                 return {"issue": ref, "at": at, "state": reason}
         executable = _launch_prerequisites()
-        from .coordination import configured, reserve_submission
-
         request_record = {"issue": ref, "at": at, "state": "requested",
                           "source": source, "trigger": trigger, "submitted_at": timestamp()}
         if trace_id:
@@ -227,7 +284,6 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
             request_record["schedule_trace_id"] = schedule_trace_id
         if (source, trigger) in EXPLICIT:
             try:
-                box = configured(root)
                 if box is not None:
                     # Never promote old mailbox-only rows, even if reserved.
                     prior, _ = box.submission(ref, at, create=False, exact_ref=True)
@@ -243,9 +299,15 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
                                       submission_authority="explicit-node-execute-v1",
                                       coordination_epoch=box.config["epoch"], coordination_node=box.node,
                                       workspace=os.environ.get("GWAY_AGENT_WORKSPACE_ROOT"))
+                if local:
+                    request_record.update(coordination_mode="node-local", state="awaiting_dispatch")
+                    if blocked:
+                        request_record["submission_reason"] = blocked["reason"]
+                    _write(marker, request_record)
+                    return _outcome(request_record)
                 # Durable authorization precedes any coordinator-visible intent.
                 _write(marker, request_record)
-                return _outcome(_refresh_grant(root, marker, request_record)[0])
+                return _outcome(_refresh_explicit(root, marker, request_record)[0])
         try:
             claim = reserve_submission(ref, at, root=root)
         except Busy:
@@ -305,12 +367,21 @@ def _launch(ref, at, digest, executable, marker, request_record, runner):
     return {"issue": ref, "at": at, "state": "launch_unconfirmed"}
 
 
-def _refresh_grant(root, marker, record):
-    """No shell work: reconcile only the exact authorized mailbox intent."""
+def _refresh_explicit(root, marker, record):
+    """No worker work: reconcile only the exact authorized queued request."""
     ref, at = record["issue"], record["at"]
     cancelled = record["state"] == "cancelled_unsettled"
     from .coordination import CoordinationError
 
+    if record.get("coordination_mode") == "node-local":
+        if cancelled:
+            return _set_state(marker, record, "released", record.get("submission_reason")), None
+        try:
+            if _local_mailbox(root, record) is None or _case_variant_owned(root, ref, at):
+                return _set_state(marker, record, "preacceptance_failed", "coordination_identity_owned"), None
+        except _COORDINATION_FAILURE:
+            return _set_state(marker, record, "coordination_unavailable", "coordination_unavailable"), None
+        return _set_state(marker, record, "awaiting_dispatch"), None
     try:
         box = _bound_mailbox(root, record)
         state, claim = box.submission(ref, at, create=not cancelled, exact_ref=True)
@@ -381,9 +452,11 @@ def tick_explicit(*, state_dir=None, runner=subprocess.run, budget_reader=None, 
             submitted = datetime.fromisoformat(record["submitted_at"].replace("Z", "+00:00"))
             if record["state"] != "cancelled_unsettled" and current - submitted >= MAX_WAIT:
                 record = _set_state(marker, record, "cancelled_unsettled", "explicit_wait_expired")
-            record, claim = _refresh_grant(root, marker, record)
+            record, claim = _refresh_explicit(root, marker, record)
             outcomes.append(_outcome(record))
-            if claim is None:
+            local_ready = (record.get("coordination_mode") == "node-local"
+                           and record["state"] == "awaiting_dispatch")
+            if claim is None and not local_ready:
                 if record["state"] == "coordination_unavailable":
                     # Local config/SQLite is shared by all entries. Avoid
                     # repeating a bounded lock timeout for every queued item.
@@ -412,7 +485,7 @@ def tick_explicit(*, state_dir=None, runner=subprocess.run, budget_reader=None, 
                 except IssueRejected as exc:
                     if exc.code in ("issue_not_open", "creator_not_allowed", "not_an_issue"):
                         record = _set_state(marker, record, "cancelled_unsettled", "issue_no_longer_trusted")
-                        outcomes[-1] = _outcome(_refresh_grant(root, marker, record)[0])
+                        outcomes[-1] = _outcome(_refresh_explicit(root, marker, record)[0])
                         break
                     reason = "submission_preflight_unavailable"
                 except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError):
@@ -426,14 +499,14 @@ def tick_explicit(*, state_dir=None, runner=subprocess.run, budget_reader=None, 
                 continue
             if (now or datetime.now(timezone.utc)) - submitted >= MAX_WAIT:
                 record = _set_state(marker, record, "cancelled_unsettled", "explicit_wait_expired")
-                outcomes[-1] = _outcome(_refresh_grant(root, marker, record)[0])
+                outcomes[-1] = _outcome(_refresh_explicit(root, marker, record)[0])
                 break
             # Write the no-retry fence BEFORE talking to systemd. A process
             # death on either side of the syscall is not safe to auto-replay.
-            fenced = _set_state(marker, {**record, "coordination_claim": claim,
+            fenced = _set_state(marker, {**record, **({"coordination_claim": claim} if claim else {}),
                                 "launch_attempted_at": timestamp()}, "launch_unconfirmed")
             result = _launch(ref, at, marker.stem, executable, marker, fenced, runner)
-            outcomes[-1] = result
+            outcomes[-1] = {**result, **({"admission_owner": "node"} if local_ready else {})}
             break
         return {"processed": outcomes}
     finally:
@@ -479,7 +552,9 @@ def release(ref: str, at: str, *, state_dir: Path | None = None,
             raise ValueError("workspace_park_requires_accepted_dispatch")
         if observed in DEFERRED and _is_explicit(record):
             record = _set_state(marker, record, "cancelled_unsettled", "explicit_cancelled")
-            final, _ = _refresh_grant(root, marker, record)
+            final, _ = _refresh_explicit(root, marker, record)
+            if final.get("coordination_mode") == "node-local":
+                return _outcome(final)
             return {**_outcome(final), "coordination_release_recorded": final["state"] == "released"}
         if observed in _TERMINAL:
             return {"issue": ref, "at": at, "state": "already_terminal"}

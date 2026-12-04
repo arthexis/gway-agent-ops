@@ -59,9 +59,10 @@ def load_config(path=CONFIG,*,node=None):
         require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022
                 and info.st_nlink==1 and info.st_size<=4096)
         data=json.loads(stream.read(4097))
-    require(type(data) is dict and {"schema","epoch","members","general_pickup_accepted"} <= set(data) <= {"schema","epoch","members","general_pickup_accepted","external_repository_leases","quota_probe_coordination"}
+    require(type(data) is dict and {"schema","epoch","members","general_pickup_accepted"} <= set(data) <= {"schema","epoch","members","general_pickup_accepted","external_repository_leases","quota_probe_coordination","explicit_mcp_local_admission"}
             and type(data.get("external_repository_leases", False)) is bool
             and type(data.get("quota_probe_coordination", False)) is bool
+            and type(data.get("explicit_mcp_local_admission", False)) is bool
             and data["schema"]==1 and matches(TOKEN,data["epoch"])
             and type(data["members"]) is list and 1<=len(data["members"])<=32
             and all(matches(NODE,n) for n in data["members"])
@@ -350,8 +351,7 @@ def reserve_submission(ref,at,*,root):
     return claim
 
 
-def reserve_admission(ref,at,*,marker):
-    box=configured(marker.parent.parent)
+def reserve_admission(ref,at,*,marker,allow_local=True):
     require(not marker.is_symlink())
     if marker.exists():
         record=json.loads(marker.read_text())
@@ -359,6 +359,18 @@ def reserve_admission(ref,at,*,marker):
         require(record.get("state") not in DEFERRED
                 and record.get("state") not in ("released", "preacceptance_failed"))
         claim=record.get("coordination_claim")
+        if record.get("coordination_mode") == "node-local":
+            # Only the authenticated provider may create a node-local queue
+            # marker. A pre-fence, revoked or legacy marker is not authority.
+            from .nonblocking import _local_mailbox
+            require(allow_local is True and claim is None
+                    and record["state"] in ("requested", "launch_unconfirmed")
+                    and record.get("workspace") == os.environ.get("GWAY_AGENT_WORKSPACE_ROOT")
+                    and type(record.get("launch_attempted_at")) is str
+                    and timestamp(record["launch_attempted_at"]) == record["launch_attempted_at"])
+            require(_local_mailbox(marker.parent.parent, record) is not None)
+            return None
+        box=configured(marker.parent.parent)
         if box is None:
             require(claim is None)
             return None
