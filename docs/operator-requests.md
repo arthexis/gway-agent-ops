@@ -189,3 +189,19 @@ credentials, physical Android replies and cross-process thread resumption
 still require an integrated canary. P4b does not promise recoverability of
 a lost live native RPC, nor does it suspend a live native turn across
 process restart.
+
+## P4.1 — durable native-wait observation
+The original managed turn and every resume generation use the same exact
+journal binding. Before publishing cards, persist a redacted wait snapshot
+with batch identity, request IDs, expiry and sequence; before sending the
+single live response, persist reply_pending. A successful pipe write is
+reply_sent, not delivery confirmation; only the matching serverRequest/resolved
+changes it to resolved. Failed writes leave pending uncertainty; no replay
+or inference-slot release. On normal cancellation before sending, mark
+abandoned; server expiry/cleanup of remote cards remains authoritative.
+A matching terminal turn supersedes the wait for observation purposes.
+The read-only dispatch projection native_wait exposes only state, sequence,
+request count, timestamps and delivery confirmation, not question text,
+answers, RPC IDs, request IDs or account data. A snapshot is not liveness
+proof; expired waits remain unconfirmed until reconciliation. No new
+credentials or approvals, no flags or deployment. Exact 0.173/0.174 supported.
