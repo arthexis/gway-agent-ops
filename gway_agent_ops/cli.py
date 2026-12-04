@@ -941,10 +941,8 @@ def main(argv=None):
     if args.command == "issues-page":
         from .issue_views import list_issue_page
         from .github_issues import IssueRejected
-        from .github_search import assignment_repositories_from_env
         try:
-            allowed = assignment_repositories_from_env(os.environ.get("GWAY_AGENT_ALLOWED_REPOS"))
-            data = list_issue_page(allowed_repositories=allowed, limit=args.limit, cursor=args.cursor,
+            data = list_issue_page(limit=args.limit, cursor=args.cursor,
                                    node_filter=args.node_filter, issue_label=args.issue_label)
             result = envelope("issues-page", "ok", data=data)
             code = 0

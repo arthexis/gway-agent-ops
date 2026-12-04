@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 import re
@@ -104,8 +103,6 @@ CURSOR_TTL_SECONDS = 900
 ASSIGNMENT_LIMIT = 25
 MAX_ASSIGNMENT_LIMIT = 50
 GITHUB_SEARCH_LIMIT = 1000
-MAX_ASSIGNMENT_REPOSITORIES = 256
-MAX_ASSIGNMENT_REPOSITORY_BYTES = 201
 
 
 def _encode_cursor(fields):
@@ -133,30 +130,7 @@ def _cursor_fields(cursor, scope, now, limit):
         raise IssueRejected("invalid_issue_cursor") from exc
 
 
-def _repository_scope(repositories):
-    if (not isinstance(repositories, (tuple, list))
-            or not 1 <= len(repositories) <= MAX_ASSIGNMENT_REPOSITORIES
-            or any(not isinstance(repo, str) or len(repo) > MAX_ASSIGNMENT_REPOSITORY_BYTES
-                   or not REPOSITORY.fullmatch(repo)
-                   or any(part in (".", "..") for part in repo.split("/"))
-                   for repo in repositories)):
-        raise IssueRejected("issue_repository_allowlist_unavailable")
-    normalized = sorted({repo.casefold() for repo in repositories})
-    fingerprint = hashlib.sha256("\n".join(normalized).encode("ascii")).hexdigest()
-    return frozenset(normalized), fingerprint
-
-
-def assignment_repositories_from_env(value):
-    """Parse the trusted adapter's exact comma-separated export, not a user filter."""
-    if (not isinstance(value, str) or not value
-            or len(value) > MAX_ASSIGNMENT_REPOSITORIES * (MAX_ASSIGNMENT_REPOSITORY_BYTES + 1)):
-        raise IssueRejected("issue_repository_allowlist_unavailable")
-    repositories = tuple(value.split(","))
-    _repository_scope(repositories)
-    return repositories
-
-
-def search_issue_page(*, allowed_repositories=None, limit=ASSIGNMENT_LIMIT, cursor=None, node_filter=None,
+def search_issue_page(*, limit=ASSIGNMENT_LIMIT, cursor=None, node_filter=None,
                       issue_label=None, creator="arthexis", runner=subprocess.run,
                       clock=time.time):
     """Fetch one upstream page; a cursor is only a bounded read position."""
@@ -169,8 +143,7 @@ def search_issue_page(*, allowed_repositories=None, limit=ASSIGNMENT_LIMIT, curs
                 or not issue_label.isprintable() or '"' in issue_label or "\\" in issue_label))):
         raise IssueRejected("invalid_issue_search")
 
-    allowed, repository_scope = _repository_scope(allowed_repositories)
-    scope = [creator, limit, node_filter, issue_label, repository_scope]
+    scope = [creator, limit, node_filter, issue_label]
     fields = _cursor_fields(cursor, scope, int(clock()), limit)
     _, page, at, _ = fields
     cutoff = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -213,8 +186,6 @@ def search_issue_page(*, allowed_repositories=None, limit=ASSIGNMENT_LIMIT, curs
             if key in seen or (issue_label is not None and issue_label not in row["labels"]):
                 raise ValueError("untrusted search result")
             seen.add(key)
-            if row["repository"].casefold() not in allowed:
-                continue
             if node_filter != "unassigned" or not any(
                     ASSIGNMENT_NODE.fullmatch(label) for label in row["labels"]):
                 rows.append(row)
