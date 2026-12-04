@@ -68,7 +68,8 @@ def _terminal_output(thread, final, status):
 
 def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=lambda: True,
              on_wait=lambda waiting: None, on_identity=lambda *a, **kw: None,
-             claim_interrupt=lambda *a: False, acknowledge_interrupt=lambda *a: None):
+             claim_interrupt=lambda *a: False, acknowledge_interrupt=lambda *a: None,
+             before_turn=lambda wire, thread: None):
     """Return legacy JSONL evidence only after the exact turn is terminal.
 
     A native server request is not a continuation marker. It is handled on
@@ -84,6 +85,7 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
     thread = _owned_thread(_rpc(wire, 2, method, params), cwd, prior)
     if not guard():
         raise Unconfirmed("app_server_authorization_changed")
+    before_turn(wire, thread)
     # Persist exact identity and ambiguous-launch boundary before sending a
     # potentially side-effecting request. Failure here must not send it.
     on_identity("launch_pending", thread_id=thread)
@@ -259,7 +261,9 @@ def _stop(process):
 
 
 def run(executable, *, prompt, cwd, environment, timeout, prior=None, guard=enabled,
-        on_wait=lambda waiting: None, on_identity=lambda *a, **kw: None):
+        on_wait=lambda waiting: None, on_identity=lambda *a, **kw: None,
+        claim_interrupt=lambda *a: False, acknowledge_interrupt=lambda *a: None,
+        before_turn=lambda wire, thread: None):
     if not guard():
         raise Unconfirmed("app_server_disabled")
     deadline = time.monotonic() + timeout
@@ -269,7 +273,8 @@ def run(executable, *, prompt, cwd, environment, timeout, prior=None, guard=enab
     try:
         result = run_turn(Wire(process, deadline), cwd=cwd, prompt=prompt, prior=prior,
                           guard=guard, on_wait=on_wait, on_identity=on_identity,
-                          claim_interrupt=claim_interrupt, acknowledge_interrupt=acknowledge_interrupt)
+                          claim_interrupt=claim_interrupt, acknowledge_interrupt=acknowledge_interrupt,
+                          before_turn=before_turn)
     except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError):
         raise Unconfirmed("app_server_transport_unconfirmed") from None
     finally:

@@ -190,6 +190,9 @@ def build_parser():
     interrupt_turn.add_argument("ref")
     interrupt_turn.add_argument("--at", required=True)
     interrupt_turn.add_argument("--json", action="store_true")
+    resume_worker = sub.add_parser("quota-resume-worker", help=argparse.SUPPRESS)
+    resume_worker.add_argument("ref")
+    resume_worker.add_argument("--at",required=True)
     quota = sub.add_parser("quota-diagnostic", help="Read live quota and sanitized RPC diagnostics; no inference or dispatch")
     quota.add_argument("--json", action="store_true")
     ready = sub.add_parser("readiness", help="Inspect prerequisites in this process context; no dispatch")
@@ -238,6 +241,15 @@ def main(argv=None):
         print(json_line(envelope(args.command, "ok" if ok else "degraded", data=data))
               if args.json else "App Server interruption: " + data["state"])
         return 0 if ok else 1
+    if args.command == "quota-resume-worker":
+        from .quota_resume import execute as resume_quota
+        try:
+            data=resume_quota(args.ref,args.at)
+            print(json_line(data))
+            return 0 if data["state"]=="finished" else 1
+        except (OSError,ValueError,RuntimeError,TypeError,KeyError,sqlite3.Error):
+            print(json_line({"state":"quota_resume_unconfirmed"}),file=sys.stderr)
+            return 1
     if args.command == "quota-diagnostic":
         from .pickup_budget import read_live_budgets_diagnostic
         data = read_live_budgets_diagnostic()
@@ -365,6 +377,13 @@ def main(argv=None):
                         data["quota_probe"] = probe
                 except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
                     data["quota_probe_error"] = "quota_probe_unavailable"
+                try:
+                    from .quota_resume import tick as tick_quota_resume
+                    resumed=tick_quota_resume(DEFAULT_STATE)
+                    if resumed["state"]!="disabled":
+                        data["quota_resume"]=resumed
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError):
+                    data["quota_resume_error"]="quota_resume_unavailable"
                 try:
                     from .nonblocking import tick_explicit
                     explicit = tick_explicit()
