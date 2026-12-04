@@ -103,6 +103,12 @@ def build_parser():
     history_parser.add_argument("--json", action="store_true")
     for name in ("issues", "status"):
         sub.add_parser(name).add_argument("--json", action="store_true")
+    issues_page = sub.add_parser("issues-page", help="Read a single bounded GitHub issue page")
+    issues_page.add_argument("--limit", type=int, default=25, help="Page size (1-50)")
+    issues_page.add_argument("--cursor", help="Continuation returned for the same options")
+    issues_page.add_argument("--node-filter")
+    issues_page.add_argument("--issue-label")
+    issues_page.add_argument("--json", action="store_true")
     adopt = sub.add_parser("adopt")
     modes = adopt.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true")
@@ -931,6 +937,29 @@ def main(argv=None):
         else:
             for row in data["issues"]:
                 print(f'{row["repository"]}#{row["number"]} {row["state"]} ({row["comments"]} comments): {row["title"]}')
+        return code
+    if args.command == "issues-page":
+        from .issue_views import list_issue_page
+        from .github_issues import IssueRejected
+        try:
+            data = list_issue_page(limit=args.limit, cursor=args.cursor,
+                                   node_filter=args.node_filter, issue_label=args.issue_label)
+            result = envelope("issues-page", "ok", data=data)
+            code = 0
+        except (IssueRejected, OSError, ValueError, KeyError, TypeError) as exc:
+            result = envelope("issues-page", "error", error={
+                "code": getattr(exc, "code", "issues_unavailable"),
+                "message": "Issue page unavailable"})
+            code = 1
+        if args.json:
+            print(json_line(result))
+        elif code:
+            print("agent issues-page: issue page unavailable", file=sys.stderr)
+        else:
+            for row in data["issues"]:
+                print(f'{row["repository"]}#{row["number"]} {row["state"]}: {row["title"]}')
+            if data["next_cursor"]:
+                print("Next cursor:", data["next_cursor"])
         return code
     if args.command == "notify":
         from .sound_notify import dispatch
