@@ -371,3 +371,29 @@ started probe without a cleanup receipt remains fenced; never infer
 termination from elapsed time, node loss or a restarted process.
 New claims require explicit quota_probe_coordination configuration.
 No activation, resume or deployment.
+
+
+### P3.4a — first same-thread quota recovery segment (disabled)
+
+The owner-local quota-resume.enabled file is additionally required, as are
+managed App Server, an active exact Watchtower repository claim, an unchanged
+implementation issue policy, the original account/CODEX_HOME and enrolled
+checkout, and a centrally acknowledged eligible quota probe after suspension
+(max age 120 seconds). The scheduler can queue one fixed transient systemd
+worker under the original repository and capacity locks. Its durable queued
+intent counts against inference capacity and fences stale/manual legacy release;
+no second acceptance, no new issue claim and no repeated systemd launch.
+The worker resumes the exact thread, verifies the latest turn is the exact
+reaped quota-failed turn, and rechecks backend ordinary permission plus both
+fresh windows on the same App Server connection before sending turn/start.
+The prompt is continuation, not replay of the original task. The new turn
+has a separate immutable journal under quota-resume-segments and cannot
+reuse the previous turn ID. Only verified reaped completion may report and
+settle the original claim. No legacy fallback. A second quota exhaustion,
+ambiguous launch or preflight rejection stays fenced; no blind retries.
+Follow-up: chained quota suspensions, exact worker recovery and interrupt,
+durable reporting/release reconciliation and integration acceptance. The
+pre-turn quota read is a launch authorization check, not a background probe.
+No flag or deployment in this change.
+
+The scheduler rotates at most four candidates per tick with a private durable cursor, queues at most one worker, and rechecks the current runtime's canonical CODEX_HOME as well as its account at each authorization check.
