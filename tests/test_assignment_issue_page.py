@@ -42,7 +42,8 @@ class AssignmentPageTests(unittest.TestCase):
             self.calls.append(parse_qs(urlparse(argv[2]).query))
             data = {"items": items, "total_count": total, "incomplete_results": incomplete}
             return subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
-        return list_issue_page(state_dir=self.root, runner=runner, clock=lambda: now, **opts)
+        args = {"allowed_repositories": ("arthexis/example", "a/repo", "z/repo")} | opts
+        return list_issue_page(state_dir=self.root, runner=runner, clock=lambda: now, **args)
 
     def test_one_upstream_page_and_preserved_order_even_over_old_300_cap(self):
         rows = [issue(n, repository=("z/repo" if n % 2 else "a/repo")) for n in range(80, 55, -1)]
@@ -124,12 +125,51 @@ class AssignmentPageTests(unittest.TestCase):
 
     def test_cli_json_envelope(self):
         expected = {"issues": [], "next_cursor": "opaque"}
-        with patch("gway_agent_ops.issue_views.list_issue_page", return_value=expected) as load:
+        with (patch.dict("os.environ", {"GWAY_AGENT_ALLOWED_REPOS": "arthexis/example"}),
+              patch("gway_agent_ops.issue_views.list_issue_page", return_value=expected) as load):
             output = io.StringIO()
             with redirect_stdout(output):
                 self.assertEqual(cli.main(["issues-page", "--limit", "15", "--cursor",
                                            "token", "--node-filter", "gway-001", "--issue-label",
                                            "help wanted", "--json"]), 0)
         self.assertEqual(json.loads(output.getvalue())["data"], expected)
-        load.assert_called_once_with(limit=15, cursor="token", node_filter="gway-001",
-                                     issue_label="help wanted")
+        load.assert_called_once_with(allowed_repositories=("arthexis/example",), limit=15,
+                                     cursor="token", node_filter="gway-001", issue_label="help wanted")
+
+    def test_out_of_scope_repositories_never_project_and_keep_continuation(self):
+        allowed = ("ARTHEXIS/example", "a/repo")
+        first = self.run_page([issue(2, repository="other/private", title="private title",
+                                     labels=("private label",))], 2,
+                              limit=1, allowed_repositories=allowed)
+        self.assertEqual(first["issues"], [])
+        self.assertIsNotNone(first["next_cursor"])
+        self.assertNotIn("private", json.dumps(first))
+        for changed in (("other/private",), ("arthexis/example",), ("arthexis/example", "a/repo", "z/repo")):
+            with self.subTest(changed=changed), self.assertRaisesRegex(IssueRejected, "invalid_issue_cursor"):
+                self.run_page([], 0, limit=1, cursor=first["next_cursor"],
+                              allowed_repositories=changed)
+        self.assertEqual(len(self.calls), 1)
+        second = self.run_page([issue(1, repository="arthexis/example")], 2,
+                              limit=1, cursor=first["next_cursor"],
+                              allowed_repositories=("a/repo", "arthexis/example", "a/repo"))
+        self.assertEqual([r["number"] for r in second["issues"]], [1])
+        self.assertIsNone(second["next_cursor"])
+
+    def test_invalid_authorized_repository_scope_never_queries_github(self):
+        for scope in (None, (), ("*",), ("arthexis/../other",), ("arthexis/other repo:x/y",),
+                      ("arthexis/example", ""), (5,)):
+            with self.subTest(scope=scope), self.assertRaisesRegex(
+                    IssueRejected, "issue_repository_allowlist_unavailable"):
+                self.run_page([], 0, allowed_repositories=scope)
+        self.assertEqual(self.calls, [])
+
+    def test_cli_requires_configured_repository_scope(self):
+        for invalid_env in ({}, {"GWAY_AGENT_ALLOWED_REPOS": ""},
+                            {"GWAY_AGENT_ALLOWED_REPOS": "arthexis/example,other/*"}):
+            with self.subTest(env=invalid_env), patch.dict("os.environ", invalid_env, clear=True):
+                output = io.StringIO()
+                with patch("gway_agent_ops.issue_views.list_issue_page") as read, redirect_stdout(output):
+                    self.assertEqual(cli.main(["issues-page", "--json"]), 1)
+                read.assert_not_called()
+                error = json.loads(output.getvalue())["error"]
+                self.assertEqual(error["code"], "issue_repository_allowlist_unavailable")

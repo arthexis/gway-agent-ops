@@ -43,11 +43,12 @@ def list_issues(*, allowed_repositories: tuple[str, ...] | None = None,
                   key=lambda row: (row["repository"], row["number"]))
 
 
-def list_issue_page(*, limit=ASSIGNMENT_LIMIT, cursor=None, node_filter=None,
+def list_issue_page(*, allowed_repositories=None, limit=ASSIGNMENT_LIMIT, cursor=None, node_filter=None,
                     issue_label=None, state_dir: Path | None = None, runner=None,
                     creator="arthexis", clock=None) -> dict:
     """One stable candidate page; local accepted evidence is not fleet history."""
-    opts = {"limit": limit, "cursor": cursor, "node_filter": node_filter,
+    opts = {"allowed_repositories": allowed_repositories, "limit": limit,
+            "cursor": cursor, "node_filter": node_filter,
             "issue_label": issue_label, "creator": creator}
     if runner is not None:
         opts["runner"] = runner
