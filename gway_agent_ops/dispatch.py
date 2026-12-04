@@ -48,7 +48,7 @@ class Duplicate(Exception):
 
 
 @contextlib.contextmanager
-def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_baseline: int | None = None):
+def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_baseline: int | None = None, allow_local: bool = True):
     """Atomically deduplicate and accept under an exclusive one-shot lock.
 
     A previously accepted key always reports Duplicate, even after restart.
@@ -127,7 +127,7 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
                 from .coordination import reserve_admission
                 from .reporting import _key
                 marker = requests / (_key(issue, at) + ".json")
-                claim = reserve_admission(issue, at, marker=marker)
+                claim = reserve_admission(issue, at, marker=marker, allow_local=allow_local)
                 record = {"issue": issue, "at": at, "accepted_at": timestamp()}
                 if claim is not None:
                     record["coordination_claim"] = claim
