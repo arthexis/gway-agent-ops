@@ -10,7 +10,7 @@ import time
 
 from .contracts import budget_window, unavailable_budget
 from .runtime import resolve_codex_binary, runtime_context
-from .app_server_transport import Wire, _rpc, initialize, verify_version, diagnostic_reason
+from .app_server_transport import Wire, _rpc, initialize, diagnostic_reason
 from .quota_authority import assess, account_matches
 
 MAX_BYTES = 1024 * 1024
@@ -80,8 +80,6 @@ def read_live_budgets_diagnostic(*, context=None):
         context = runtime_context() if context is None else context
         stage = "resolve_executable"
         executable = resolve_codex_binary(environment=context["environment"])
-        stage = "protocol_version"
-        verify_version(executable, context["environment"])
         stage = "spawn"
         process = subprocess.Popen(
             [executable, "app-server", "--listen", "stdio://"],

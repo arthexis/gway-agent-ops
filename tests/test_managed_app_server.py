@@ -145,7 +145,6 @@ def settle(kw, status="completed"):
 def test_executor_uses_existing_admission_and_report(fixture, monkeypatch):
     state, _, issue, runtime = fixture
     monkeypatch.setattr(m, "enabled", lambda: True)
-    monkeypatch.setattr(m, "verify_version", lambda *a: None)
     monkeypatch.setattr("gway_agent_ops.adaptive_budget.context_id", lambda **kw: "a" * 64)
     def run(executable, **kw):
         assert executable == "/verified/codex"
@@ -168,7 +167,6 @@ def test_executor_uses_existing_admission_and_report(fixture, monkeypatch):
 def test_executor_uncertain_never_falls_back(fixture, monkeypatch):
     state, _, issue, runtime = fixture
     monkeypatch.setattr(m, "enabled", lambda: True)
-    monkeypatch.setattr(m, "verify_version", lambda *a: None)
     monkeypatch.setattr("gway_agent_ops.adaptive_budget.context_id", lambda **kw: "a" * 64)
     def run(*a, **kw):
         kw["on_identity"]("launch_pending", thread_id=THREAD)
@@ -188,7 +186,6 @@ def test_executor_uncertain_never_falls_back(fixture, monkeypatch):
 def test_managed_runner_preserves_explicit_p3_yield(fixture, monkeypatch):
     state, task, issue, runtime = fixture
     monkeypatch.setattr(m, "enabled", lambda: True)
-    monkeypatch.setattr(m, "verify_version", lambda *a: None)
     monkeypatch.setattr("gway_agent_ops.adaptive_budget.context_id", lambda **kw: "a" * 64)
     def run(executable, **kw):
         monkeypatch.setenv("GWAY_AGENT_YIELD_CONTEXT", kw["environment"]["GWAY_AGENT_YIELD_CONTEXT"])
@@ -241,7 +238,6 @@ def test_matching_terminal_is_journaled_without_raw_error(tmp_path):
 def test_executor_refuses_unjournaled_success(fixture, monkeypatch):
     state, _, issue, runtime = fixture
     monkeypatch.setattr(m, "enabled", lambda: True)
-    monkeypatch.setattr(m, "verify_version", lambda *a: None)
     monkeypatch.setattr("gway_agent_ops.adaptive_budget.context_id", lambda **kw: "a" * 64)
     monkeypatch.setattr(m, "run", lambda *a, **kw:
         subprocess.CompletedProcess([], 0, events("unverified"), ""))

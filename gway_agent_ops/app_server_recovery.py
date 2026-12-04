@@ -11,7 +11,7 @@ import time
 from .adaptive_budget import context_id
 from .app_server_journal import Journal, TERMINAL, _uuid
 from .app_server_events import lifecycle_event
-from .app_server_transport import Wire, _rpc, initialize, verify_version
+from .app_server_transport import Wire, _rpc, initialize
 from .managed_app_server import _stop
 from .runtime import runtime_context, resolve_codex_binary
 
@@ -134,7 +134,6 @@ def _paged_history(wire, row):
 
 def _read_history(row, context):
     executable = resolve_codex_binary(environment=context["environment"])
-    verify_version(executable, context["environment"])
     child = subprocess.Popen([executable, "app-server", "--listen", "stdio://"],
         cwd=row["workspace"], env=context["environment"], stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)

@@ -14,7 +14,6 @@ from test_managed_app_server import TURN
 def test_quota_suspends_and_retains_repo_without_using_local_slot(fixture, monkeypatch):
     state, _, issue, runtime = fixture
     monkeypatch.setattr(m, "enabled", lambda: True)
-    monkeypatch.setattr(m, "verify_version", lambda *a: None)
     monkeypatch.setattr("gway_agent_ops.adaptive_budget.context_id", lambda **kw: "a"*64)
     def run(*a, **kw):
         on = kw["on_identity"]

@@ -18,7 +18,7 @@ from . import background, continuation, codex_native_questions as native
 from .app_server_events import lifecycle_event
 from . import native_wait
 from .app_server_transport import (Unconfirmed, Wire, _rpc, initialize,
-                                   verify_version, MAX_LINE, SUPPORTED_VERSION,
+                                   MAX_LINE,
                                    MAX_TOTAL, MAX_START_EVENTS)
 
 FLAG = Path.home() / ".config/gway-agent-ops/managed-app-server.enabled"

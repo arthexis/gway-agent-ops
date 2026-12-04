@@ -70,7 +70,7 @@ def test_quota_diagnostic_rpc_stage_and_cleanup():
     child = Mock()
     with patch.object(pickup_budget, "runtime_context", return_value={"environment": {}}), \
          patch.object(pickup_budget, "resolve_codex_binary", return_value="codex"), \
-         patch.object(pickup_budget, "verify_version"), \
+         patch.object(pickup_budget.subprocess,"run",side_effect=AssertionError("no version subprocess")), \
          patch.object(pickup_budget.subprocess, "Popen", return_value=child), \
          patch.object(pickup_budget, "Wire"), \
          patch.object(pickup_budget, "initialize"), \
@@ -145,22 +145,3 @@ def test_initial_buffer_bound_and_provider_error_redaction():
     wire.receive.return_value = {"id": 1, "error": {"message": "private payload"}}
     with pytest.raises(rpc.Unconfirmed, match="^app_server_rpc_error$"):
         rpc._rpc(wire, 1, "initialize", {})
-
-
-def test_version_guard_rejects_drift_without_raw_output():
-    with patch.object(rpc.subprocess, "run", return_value=Mock(stdout="future version private")):
-        with pytest.raises(ValueError, match="^unsupported_codex_native_protocol$"):
-            rpc.verify_version("codex", {})
-
-
-@pytest.mark.parametrize("version", ["codex-cli 0.173.0", "codex-cli 0.174.0"])
-def test_version_guard_accepts_exact_verified_versions(version):
-    with patch.object(rpc.subprocess, "run", return_value=Mock(stdout=version+"\n")):
-        rpc.verify_version("codex", {})
-
-
-@pytest.mark.parametrize("version", ["codex-cli 0.174.1","codex-cli 0.175.0","codex-cli 0.174.0-dev"])
-def test_version_guard_rejects_unverified_patch_and_future_versions(version):
-    with patch.object(rpc.subprocess, "run", return_value=Mock(stdout=version)):
-        with pytest.raises(ValueError, match="unsupported_codex_native_protocol"):
-            rpc.verify_version("codex", {})

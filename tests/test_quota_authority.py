@@ -85,7 +85,6 @@ def test_live_probe_separates_observation_from_admission(permission):
     child = Mock()
     with patch.object(probe, "runtime_context", return_value={"environment": {}}), \
          patch.object(probe, "resolve_codex_binary", return_value="codex"), \
-         patch.object(probe, "verify_version"), \
          patch.object(probe.subprocess, "Popen", return_value=child), \
          patch.object(probe, "Wire"), patch.object(probe, "initialize"), \
          patch.object(probe, "_rpc", return_value=data), \

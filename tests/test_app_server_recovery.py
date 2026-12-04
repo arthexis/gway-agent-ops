@@ -112,7 +112,7 @@ def test_only_read_rpc_and_bounded_cleanup(tmp_path):
     child = Mock()
     wire = Mock()
     with patch.object(r, "resolve_codex_binary", return_value="codex"), \
-         patch.object(r, "verify_version"), patch.object(r.subprocess, "Popen", return_value=child), \
+         patch.object(r.subprocess, "Popen", return_value=child), \
          patch.object(r, "Wire", return_value=wire), patch.object(r, "initialize"), \
          patch.object(r, "_rpc", side_effect=[metadata(tmp_path),
              page(tmp_path, (0,), "next"), page(tmp_path, (1,)), metadata(tmp_path)]) as rpc, \

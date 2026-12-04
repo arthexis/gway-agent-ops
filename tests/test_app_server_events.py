@@ -3,7 +3,6 @@ from dataclasses import asdict
 from pathlib import Path
 
 from gway_agent_ops.app_server_events import lifecycle_event
-from gway_agent_ops.app_server_transport import SUPPORTED_VERSION
 
 
 def fixtures():
@@ -12,7 +11,7 @@ def fixtures():
 
 def test_pinned_quota_events_are_distinct_from_terminal():
     data = fixtures()
-    assert data["protocol"] == SUPPORTED_VERSION
+    assert data["protocol"] == "codex-cli 0.173.0"
     for key in ("error", "retry"):
         event = lifecycle_event(data[key])
         assert event.error_code == "usageLimitExceeded"

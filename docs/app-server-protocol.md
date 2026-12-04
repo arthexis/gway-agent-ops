@@ -1,6 +1,6 @@
 # App Server protocol baseline (#157 P1)
 
-Pinned executable: `codex-cli 0.173.0`. Existing native bridge and managed execution remain opt-in. Local stdio only. No automatic reconnect, turn replay, or approval.
+Historical fixture baseline: `codex-cli 0.173.0`. Runtime admission does not compare version strings; it uses the bounded stdio handshake and validates the specific RPC response and identity needed by each operation. Existing native bridge and managed execution remain opt-in. Local stdio only. No automatic reconnect, turn replay, or approval.
 
 P0 generated stable and experimental schema bundles on gway-001; see [epic evidence](https://github.com/arthexis/gway-agent-ops/issues/157#issuecomment-7370710095). The synthetic lifecycle fixture records the exact stable schema fingerprints; it is not a captured provider response. Regenerate using `codex app-server generate-json-schema --out TEMP_DIR` on the pinned executable. Validate shape and compatibility before upgrading. The fixture intentionally uses only the lifecycle fields consumed by the projection, not a full wire capture.
 

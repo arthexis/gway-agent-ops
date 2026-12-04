@@ -16,7 +16,7 @@ import uuid
 from . import codex_native_questions as native
 from .runtime import resolve_codex_binary, runtime_context
 
-from .app_server_transport import _decode, _unique, MAX_LINE, SUPPORTED_VERSION, verify_version
+from .app_server_transport import _decode, _unique, MAX_LINE
 
 MAX_INTERCEPTED = 128
 
@@ -203,7 +203,6 @@ def main():
         if not context["authentication_available"]:
             raise ValueError("codex_auth_unavailable")
         executable = resolve_codex_binary(environment=context["environment"])
-        verify_version(executable, context["environment"])
         process = subprocess.Popen([executable, "app-server", "--listen", "stdio://"],
             env=context["environment"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, start_new_session=True)
