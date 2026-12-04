@@ -96,3 +96,43 @@ def test_admission_projects_redacted_wait_without_releasing_slot(tmp_path):
     assert set(wait)=={"state","generation","sequence","request_count","expires_at","updated_at","delivery_confirmed"}
     assert "Hold" not in str(wait)
     assert n.for_dispatch(tmp_path,j.ref,j.at,1)=={}
+
+
+def test_restart_and_duplicate_transitions_preserve_snapshot(tmp_path):
+    j=journal(tmp_path)
+    j.transition('launch_pending',thread_id=THREAD)
+    j.transition('acknowledged',thread_id=THREAD,turn_id=TURN)
+    b=batch()
+    n.event(j,'waiting',b)
+    n.event(j,'reply_pending',b)
+    restored=Journal(j.ref,j.at,root=tmp_path)
+    before=n._path(j).read_bytes()
+    assert n.project(restored)['state']=='reply_pending'
+    for phase in ('waiting','reply_pending','resolved'):
+        with pytest.raises(m.Unconfirmed):
+            n.event(restored,phase,b)
+        assert n._path(j).read_bytes()==before
+    n.event(restored,'reply_sent',b)
+    assert not n.project(restored)['delivery_confirmed']
+    n.event(restored,'resolved',b)
+    assert n.project(j)['delivery_confirmed']
+
+
+def test_concurrent_duplicate_wait_has_single_winner(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    j=journal(tmp_path)
+    j.transition('launch_pending',thread_id=THREAD)
+    j.transition('acknowledged',thread_id=THREAD,turn_id=TURN)
+    b=batch(); gate=Barrier(2)
+    def attempt():
+        gate.wait(timeout=5)
+        try:
+            n.event(Journal(j.ref,j.at,root=tmp_path),'waiting',b)
+            return 'accepted'
+        except m.Unconfirmed:
+            return 'rejected'
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures=[pool.submit(attempt) for _ in range(2)]
+        assert sorted(f.result(timeout=10) for f in futures)==['accepted','rejected']
+    assert n.project(j)['sequence']==1
