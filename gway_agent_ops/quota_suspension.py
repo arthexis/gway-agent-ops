@@ -22,6 +22,8 @@ def record_for(ref, at, root=None):
         return None
     _private_directory(folder)
     row = background._read(path)
+    if type(row) is not dict:
+        raise ValueError("invalid_quota_suspension")
     journal = Journal(ref, at, root=root)
     external = row.get("reason") == "external_receipt"
     binding = journal.confirm(0 if external else 1)

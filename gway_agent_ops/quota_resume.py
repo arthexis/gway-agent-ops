@@ -393,7 +393,8 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
         findings=None
         if process.returncode==0:
             thread,output=continuation.parse_events(process.stdout)
-            if thread!=prior["thread_id"] or continuation.YIELD.fullmatch(output.strip()) or continuation.ASK.fullmatch(output.strip()):
+            from .external_receipts import MARKER
+            if thread!=prior["thread_id"] or continuation.YIELD.fullmatch(output.strip()) or continuation.ASK.fullmatch(output.strip()) or MARKER.fullmatch(output.strip()):
                 raise Unconfirmed("quota_resume_output_unconfirmed")
             findings=parse_findings(output)
         row=_terminal_receipt(root,row,segment,process.returncode,findings)

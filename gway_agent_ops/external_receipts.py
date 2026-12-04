@@ -55,7 +55,7 @@ def _spec(spec):
                 or type(spec["head_sha"]) is not str or not re.fullmatch("[0-9a-f]{40}",spec["head_sha"])):
             raise ValueError("external_watch_spec_invalid")
     elif kind=="background":
-        if set(spec)!={"kind","task_id","repository"} or _repo(spec["repository"])!=spec["repository"]:
+        if set(spec)!={"kind","task_id","repository","task_digest"} or _repo(spec["repository"])!=spec["repository"] or not background.SHA.fullmatch(spec["task_digest"]):
             raise ValueError("external_watch_spec_invalid")
         _id(spec["task_id"])
     else:
@@ -96,6 +96,9 @@ def register(watch_id,spec,*,root=None,token=None):
     binding=os.environ.get("GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT")
     if binding!=token:
         raise ValueError("external_await_managed_context_required")
+    if type(spec) is dict and spec.get("kind")=="background" and set(spec)=={"kind","task_id","repository"}:
+        task=background._read(background._task_dir(spec["task_id"])/"record.json")
+        spec={**spec,"task_digest":task["digest"]}
     spec=_spec(spec)
     folder=_root(root)
     _private_directory(folder.parent)
@@ -150,8 +153,8 @@ def _github(spec,runner):
 
 
 def _background(spec):
-    row=background.status(spec["task_id"])
-    if row.get("task_id")!=spec["task_id"] or row.get("operation") not in ("download","extract"):
+    row=background._read(background._task_dir(spec["task_id"])/"record.json")
+    if row.get("task_id")!=spec["task_id"] or row.get("digest")!=spec["task_digest"] or row.get("operation") not in ("download","extract"):
         raise ValueError("external_background_identity_changed")
     if row.get("state") not in TERMINAL:
         return None
