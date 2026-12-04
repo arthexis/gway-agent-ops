@@ -322,7 +322,6 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
             raise ValueError("quota_resume_identity_changed")
         context=runtime()
         executable=resolve_codex_binary(environment=context["environment"])
-        managed_app_server.verify_version(executable,context["environment"])
 
         def guard():
             if not enabled():

@@ -148,10 +148,6 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
     use_app_server = managed and managed_app_server.enabled()
     account = None
     if use_app_server:
-        try:
-            managed_app_server.verify_version(codex_executable, environment)
-        except ValueError as exc:
-            raise ExecutionError("codex_native_protocol_unavailable") from exc
         from .adaptive_budget import context_id
         try:
             account = context_id(runtime=lambda: context)

@@ -7,14 +7,11 @@ import json
 import math
 import os
 import select
-import subprocess
 import time
 
 MAX_LINE = 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
 MAX_START_EVENTS = 128
-SUPPORTED_VERSION = "codex-cli 0.173.0"  # historical fixture baseline
-SUPPORTED_VERSIONS = frozenset({SUPPORTED_VERSION, "codex-cli 0.174.0"})
 
 
 class Unconfirmed(RuntimeError):
@@ -27,7 +24,6 @@ DIAGNOSTIC_REASONS = frozenset({
     "app_server_write_failed", "app_server_frame_limit", "app_server_disconnected",
     "app_server_output_limit", "app_server_rpc_unconfirmed",
     "app_server_unexpected_request", "app_server_start_event_limit",
-    "unsupported_codex_native_protocol", "codex_native_protocol_unavailable",
     "duplicate_rpc_key", "invalid_rpc_constant", "invalid_rpc_frame", "invalid_rpc_message",
     "app_server_rpc_error",
 })
@@ -69,16 +65,6 @@ def _decode(raw):
     if type(message) is not dict:
         raise ValueError("invalid_rpc_message")
     return message
-
-
-def verify_version(executable, environment):
-    try:
-        result = subprocess.run([executable, "--version"], env=environment, capture_output=True,
-                                text=True, timeout=5, check=True)
-        if result.stdout.strip() not in SUPPORTED_VERSIONS:
-            raise ValueError("unsupported_codex_native_protocol")
-    except (OSError, subprocess.SubprocessError):
-        raise ValueError("codex_native_protocol_unavailable") from None
 
 
 class Wire:
