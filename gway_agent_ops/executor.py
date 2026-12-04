@@ -200,6 +200,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                         cwd=resolved, environment=environment, timeout=timeout_seconds,
                         prior=prior["thread"] if prior else None, guard=app_server_guard,
                         on_wait=lambda waiting: progress.mark("waiting_for_operator" if waiting else "executing"),
+                        on_question=lambda phase,batch: managed_app_server.native_wait.event(journal,phase,batch),
                         before_reaped=capture_await, on_identity=journal.transition, claim_interrupt=journal.claim_interrupt,
                         acknowledge_interrupt=journal.acknowledge_interrupt)
                     binding = journal.confirm(process.returncode)

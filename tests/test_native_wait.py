@@ -1,0 +1,79 @@
+from datetime import datetime,timedelta,timezone
+import pytest
+from gway_agent_ops import native_wait as n, managed_app_server as m, codex_native_questions as native
+from gway_agent_ops.app_server_journal import Journal
+from test_managed_app_server import FakeWire, answer, notice, THREAD, TURN, OTHER
+from test_codex_native_bridge import request
+from test_background_continuation import REF,AT
+
+
+def journal(tmp_path):
+    j=Journal(REF,AT,root=tmp_path).create(workspace=tmp_path,codex_home=tmp_path,policy="a"*64,account="b"*64)
+    return j
+
+
+def batch():
+    q=request()
+    q["params"].update(threadId=THREAD,turnId=TURN)
+    return native.parse(q,session="test")
+
+
+def test_exact_live_projection_and_resolution(tmp_path):
+    j=journal(tmp_path)
+    class Wire(FakeWire):
+        def send(self,msg):
+            if msg.get("id")==7:
+                assert n.read(j)["state"]=="reply_pending"
+                self.inbox.append(notice("serverRequest/resolved",threadId=THREAD,requestId=7))
+            super().send(msg)
+    def worker(b,stop):
+        assert n.read(j)["state"]=="waiting"
+        return answer(b,stop)
+    result=m.run_turn(Wire(tmp_path),cwd=tmp_path,prompt="work",worker=worker,
+        on_identity=j.transition,on_question=lambda phase,b:n.event(j,phase,b))
+    assert result.returncode==0
+    assert n.read(j)["state"]=="resolved"
+    assert n.project(j)["state"]=="turn_ended"
+    assert n.project(j)["delivery_confirmed"]
+    data=n._path(j).read_text()
+    assert "Hold" not in data and "None" not in data and "target" not in data
+    assert "request_ids" not in n.project(j)
+
+
+def test_lost_reply_write_remains_uncertain(tmp_path):
+    j=journal(tmp_path)
+    class Wire(FakeWire):
+        def send(self,msg):
+            if msg.get("id")==7:
+                raise m.Unconfirmed("lost write")
+            super().send(msg)
+    with pytest.raises(m.Unconfirmed,match="lost write"):
+        m.run_turn(Wire(tmp_path),cwd=tmp_path,prompt="work",worker=answer,
+            on_identity=j.transition,on_question=lambda phase,b:n.event(j,phase,b))
+    assert n.project(j)["state"]=="reply_pending"
+    assert not n.project(j)["delivery_confirmed"]
+    assert j.read()["phase"]=="acknowledged"
+
+
+def test_invalid_answer_never_sent(tmp_path):
+    j=journal(tmp_path); wire=FakeWire(tmp_path)
+    def bad(b,stop):
+        return {"id":b.rpc_id,"result":{"answers":{"target":{"answers":["Hold"]}}}}
+    with pytest.raises(m.Unconfirmed,match="response_unconfirmed"):
+        m.run_turn(wire,cwd=tmp_path,prompt="work",worker=bad,
+            on_identity=j.transition,on_question=lambda phase,b:n.event(j,phase,b))
+    assert n.read(j)["state"]=="abandoned"
+    assert not any(x.get("id")==7 for x in wire.sent)
+
+
+def test_expired_and_mismatched_binding(tmp_path):
+    from dataclasses import replace
+    j=journal(tmp_path)
+    j.transition("launch_pending",thread_id=THREAD)
+    j.transition("acknowledged",thread_id=THREAD,turn_id=TURN)
+    b=batch()
+    n.event(j,"waiting",b)
+    assert n.project(j,now=datetime.now(timezone.utc)+timedelta(minutes=11))["state"]=="expired_unconfirmed"
+    with pytest.raises(m.Unconfirmed,match="identity_changed"):
+        n.event(j,"reply_pending",replace(b,turn=OTHER))
+    assert n.read(j)["state"]=="waiting"

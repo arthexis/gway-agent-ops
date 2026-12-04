@@ -16,6 +16,7 @@ import uuid
 
 from . import background, continuation, codex_native_questions as native
 from .app_server_events import lifecycle_event
+from . import native_wait
 from .app_server_transport import (Unconfirmed, Wire, _rpc, initialize,
                                    verify_version, MAX_LINE, SUPPORTED_VERSION,
                                    MAX_TOTAL, MAX_START_EVENTS)
@@ -69,7 +70,7 @@ def _terminal_output(thread, final, status):
 def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=lambda: True,
              on_wait=lambda waiting: None, on_identity=lambda *a, **kw: None,
              claim_interrupt=lambda *a: False, acknowledge_interrupt=lambda *a: None,
-             before_turn=lambda wire, thread: None):
+             before_turn=lambda wire, thread: None, on_question=lambda phase,batch: None):
     """Return legacy JSONL evidence only after the exact turn is terminal.
 
     A native server request is not a continuation marker. It is handled on
@@ -107,16 +108,22 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
     final = ""
     final_seen = False
     pending_reply = None
+    last_reply = None
     interrupt_sent = False
     interrupt_acked = False
     next_interrupt_poll = 0.0
 
-    def stop_wait():
+    def stop_wait(*, abandoned=True):
         nonlocal active
         if active is not None:
-            active[1].set()
+            batch,stop=active
+            stop.set()
             active = None
-            on_wait(False)
+            try:
+                if abandoned:
+                    on_question("abandoned",batch)
+            finally:
+                on_wait(False)
 
     try:
         while True:
@@ -151,6 +158,9 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
                             or native.rpc_key(answer.get("id")) != native.rpc_key(batch.rpc_id)
                             or type(answer.get("result")) is not dict):
                         raise Unconfirmed("app_server_operator_response_unconfirmed")
+                    native_wait.validate_answer(batch,answer)
+                    if native_wait.expired(batch):
+                        raise Unconfirmed("app_server_operator_response_expired")
                     # The fresh policy check may have taken time. Return to
                     # the wire and drain queued lifecycle events before sending.
                     pending_reply = (batch, answer)
@@ -159,8 +169,16 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
                 pending_reply = None
                 if active is None or active[0] is not batch or active[1].is_set():
                     continue
-                wire.send(answer)
-                stop_wait()
+                if native_wait.expired(batch):
+                    raise Unconfirmed("app_server_operator_response_expired")
+                on_question("reply_pending",batch)
+                try:
+                    wire.send(answer)
+                    on_question("reply_sent",batch)
+                    last_reply=batch
+                finally:
+                    # A failed send or receipt write must preserve uncertainty.
+                    stop_wait(abandoned=False)
                 continue
             method = message.get("method")
             p = message.get("params")
@@ -188,7 +206,9 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
                     raise Unconfirmed("app_server_duplicate_request")
                 handled.add(key)
                 stop = threading.Event()
+                on_question("waiting",batch)
                 active = (batch, stop)
+                last_reply=None
                 on_wait(True)
 
                 def answer_worker(batch=batch, stop=stop):
@@ -209,6 +229,10 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
             if method == "serverRequest/resolved" and active is not None:
                 if native.rpc_key(p.get("requestId")) == native.rpc_key(active[0].rpc_id):
                     raise Unconfirmed("app_server_question_resolved_elsewhere")
+            if method == "serverRequest/resolved" and last_reply is not None:
+                if native.rpc_key(p.get("requestId")) == native.rpc_key(last_reply.rpc_id):
+                    on_question("resolved",last_reply)
+                    last_reply=None
             if method == "item/completed" and p.get("turnId") == turn:
                 item = p.get("item")
                 if type(item) is dict and item.get("type") == "agentMessage":
@@ -273,7 +297,8 @@ def _stop(process):
 def run(executable, *, prompt, cwd, environment, timeout, prior=None, guard=enabled,
         on_wait=lambda waiting: None, on_identity=lambda *a, **kw: None,
         claim_interrupt=lambda *a: False, acknowledge_interrupt=lambda *a: None,
-        before_turn=lambda wire, thread: None, before_reaped=lambda result: None):
+        before_turn=lambda wire, thread: None, before_reaped=lambda result: None,
+        on_question=lambda phase,batch: None):
     if not guard():
         raise Unconfirmed("app_server_disabled")
     deadline = time.monotonic() + timeout
@@ -284,7 +309,7 @@ def run(executable, *, prompt, cwd, environment, timeout, prior=None, guard=enab
         result = run_turn(Wire(process, deadline), cwd=cwd, prompt=prompt, prior=prior,
                           guard=guard, on_wait=on_wait, on_identity=on_identity,
                           claim_interrupt=claim_interrupt, acknowledge_interrupt=acknowledge_interrupt,
-                          before_turn=before_turn)
+                          before_turn=before_turn,on_question=on_question)
     except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError):
         raise Unconfirmed("app_server_transport_unconfirmed") from None
     finally:

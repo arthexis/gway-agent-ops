@@ -410,6 +410,7 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
         process=runner(executable,prompt=prompt,cwd=Path(prior["workspace"]),
             environment=environment,timeout=1800,prior=prior["thread_id"],guard=guard,
             before_turn=lambda wire,thread:verify_before_turn(wire,thread,prior=prior,context=context,guard=guard),
+            on_question=lambda phase,batch: managed_app_server.native_wait.event(segment,phase,batch),
             before_reaped=final_evidence,on_identity=identity,claim_interrupt=segment.claim_interrupt,
             acknowledge_interrupt=segment.acknowledge_interrupt)
         result=segment.confirm(process.returncode)

@@ -101,11 +101,13 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None) -> dict:
                     "findings_state": report.get("findings_state"),
                     "delivery_attempted": report.get("delivery_attempted", False), "delivery_confirmed": False,
                     "exit_code": report.get("exit_code"), **_provenance(root, ref, at)}
+    from .native_wait import for_dispatch as native_wait_projection
     from .quota_resume import record_for as resume_record
     resumed = resume_record(ref, at, root)
     if resumed is not None and resumed["phase"] not in ("suspended","retryable"):
         return {"issue":ref,"at":at,"state":"quota_resume_queued" if resumed["phase"]=="queued" else "quota_resume_uncertain",
-                "execution_terminal":False, **admission, **_provenance(root,ref,at)}
+                "execution_terminal":False, **admission, **_provenance(root,ref,at),
+                **(native_wait_projection(root,ref,at,resumed["generation"]) if resumed.get("generation") else {})}
     from .quota_suspension import record_for as suspended_record
     suspended = suspended_record(ref, at, root)
     if suspended is not None:
@@ -116,7 +118,7 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None) -> dict:
     from .initial_await import read as initial_await_record
     intent=initial_await_record(root,ref,at)
     if intent is not None and intent["phase"]!="ordinary":
-        return {"issue":ref,"at":at,"state":"quota_resume_uncertain","execution_terminal":False,**admission,**_provenance(root,ref,at)}
+        return {"issue":ref,"at":at,"state":"quota_resume_uncertain","execution_terminal":False,**admission,**_provenance(root,ref,at),**native_wait_projection(root,ref,at)}
     from .continuation import record_for
     yielded = record_for(ref, at, root)
     if yielded is not None:
@@ -127,7 +129,7 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None) -> dict:
                     "request_id": yielded["task_id"]} if yielded.get("kind") == "operator" else {}),
                 **admission, **_provenance(root, ref, at)}
     result = {"issue": ref, "at": at, "state": "accepted", **admission,
-              **_provenance(root, ref, at)}
+              **_provenance(root, ref, at), **native_wait_projection(root,ref,at)}
     progress = read_progress(ref, at, state_dir=root)
     if progress is not None:
         result["progress"] = progress
