@@ -263,7 +263,7 @@ def _stop(process):
 def run(executable, *, prompt, cwd, environment, timeout, prior=None, guard=enabled,
         on_wait=lambda waiting: None, on_identity=lambda *a, **kw: None,
         claim_interrupt=lambda *a: False, acknowledge_interrupt=lambda *a: None,
-        before_turn=lambda wire, thread: None):
+        before_turn=lambda wire, thread: None, before_reaped=lambda result: None):
     if not guard():
         raise Unconfirmed("app_server_disabled")
     deadline = time.monotonic() + timeout
@@ -280,5 +280,6 @@ def run(executable, *, prompt, cwd, environment, timeout, prior=None, guard=enab
     finally:
         _stop(process)
         process.stdout.close()
+    before_reaped(result)
     on_identity("process_reaped")
     return result

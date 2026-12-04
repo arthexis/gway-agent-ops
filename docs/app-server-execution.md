@@ -440,3 +440,18 @@ Initial external wait can be followed by quota suspension chains; additional awa
 inside a resumed turn, exact Ansible/render receipt adapters, operator retirement
 of initial waits and live integration acceptance remain follow-up increments.
 No flag changes or deployment.
+
+### P3.5b.1 — chained external waits
+A resumed segment may register a new watch with a fresh context. The exact final marker intent is retained before process_reaped; reconciliation consumes that marker without replay. A source generation is archived and bound to its terminal turn. No deployment or activation.
+
+Explicit quota-resume-reconcile --retire on generation zero or a suspended generation requires the exact external producer's terminal receipt. It never cancels the provider, never infers inactivity from age, and parks only after local writer checks. Generation zero is an original reaped wait, with epoch pinned when the wait is registered; older initial waits without epoch remain fenced. Durable retirement/report/central acknowledgement reuse the P3.4 path.
+
+### P3.5b.2 — terminal-only producer adapters (staged)
+Ansible reads the fixed root-owned broker request receipt (exact application,
+request ID, revision, declaration digest and exit status). Normal private root
+permissions mean it remains unavailable until an authorized read projection is
+installed. Aeon Score reads existing terminal owner/tombstone records on this
+node only; requires private render-receipt-principals.json with schema 1 and an
+explicit list of allowed 24-hex principals. Verifies job identity and MIDI digest,
+not artifact availability. No new credentials, sudo, job launch or status mutation.
+Remote producer federation/read projection and live validation remain gated.

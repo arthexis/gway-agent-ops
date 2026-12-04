@@ -100,7 +100,7 @@ def persist_external(journal,watch_id,token):
         row={"schema":1,"issue":journal.ref,"at":journal.at,
              "thread_id":result["thread_id"],"turn_id":result["turn_id"],"account":result["account"],
              "journal_at":result["updated_at"],"reason":"external_receipt","suspended_at":timestamp(),
-             "watch_id":watch_id,"spec_digest":spec_digest}
+             "watch_id":watch_id,"spec_digest":spec_digest,"epoch":box.config["epoch"]}
         background._atomic(path,row)
     return row
 
