@@ -11,7 +11,7 @@ import re
 import sys
 
 from .admission_status import status as admission_status
-from .codex_budget import read_budgets
+from .codex_budget import read_display_budgets as read_budgets
 from .contracts import status_data
 from .executor import ExecutionError, preview as issue_preview
 from .issue_views import list_issues
