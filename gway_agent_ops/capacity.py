@@ -67,9 +67,23 @@ def locked(path: Path) -> bool:
         os.close(fd)
 
 
-def unresolved(root: Path) -> list[tuple[str, str, str]]:
+def unresolved(root: Path, *, display_snapshot: bool = False) -> list[tuple[str, str, str]]:
     """Deduplicate request + acceptance records; invalid journals fail closed."""
     identities: dict[tuple[str, str], str] = {}
+    # Only informational callers opt in. Never reuse mutable pending, suspended,
+    # yielded, or unknown state; authoritative admission uses the default path.
+    finished = set()
+
+    def observe_state(ref, at):
+        key = (ref, at)
+        if display_snapshot and key in finished:
+            return "finished"
+        result = observe(ref, at, state_dir=root)
+        state = result["state"]
+        if display_snapshot and state == "finished" and result.get("execution_terminal") is True:
+            finished.add(key)
+        return state
+
     requests = root / "requests"
     if requests.is_symlink() or (requests.exists() and not requests.is_dir()):
         raise ValueError("unsafe requests directory")
@@ -81,7 +95,7 @@ def unresolved(root: Path) -> list[tuple[str, str, str]]:
             ref, at = record.get("issue"), record.get("at")
             if not isinstance(ref, str) or not isinstance(at, str):
                 raise ValueError("invalid request journal")
-            state = observe(ref, at, state_dir=root)["state"]
+            state = observe_state(ref, at)
             if state not in TERMINAL and state not in DEFERRED:
                 identities[(ref, at)] = state
     journal = root / "accepted.jsonl"
@@ -93,7 +107,7 @@ def unresolved(root: Path) -> list[tuple[str, str, str]]:
             ref, at = record.get("issue"), record.get("at")
             if not isinstance(ref, str) or not isinstance(at, str):
                 raise ValueError("invalid acceptance journal")
-            state = observe(ref, at, state_dir=root)["state"]
+            state = observe_state(ref, at)
             if state not in TERMINAL and state not in DEFERRED:
                 identities[(ref, at)] = state
     return [(ref, at, state) for (ref, at), state in sorted(identities.items())]

@@ -10,7 +10,7 @@ from .observation import observe
 from .submission_states import DEFERRED
 
 
-def status(*, state_dir: Path | None = None) -> dict:
+def status(*, state_dir: Path | None = None, display_snapshot: bool = False) -> dict:
     root = Path(state_dir or DEFAULT_STATE)
     requests = root / "requests"
     gate = requests / "submission.lock"
@@ -37,7 +37,7 @@ def status(*, state_dir: Path | None = None) -> dict:
     suspended = public_status(root)
     if suspended:
         pending["quota_suspensions"] = suspended
-    active = unresolved(root)
+    active = unresolved(root, display_snapshot=True) if display_snapshot else unresolved(root)
     legacy_busy = locked(root / "execution.lock")
     # A lock held without a corresponding durable identity is ambiguous:
     # never declare that worker capacity safe to reuse.
