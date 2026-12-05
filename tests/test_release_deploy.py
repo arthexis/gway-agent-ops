@@ -33,13 +33,14 @@ class CanonicalDeployTests(unittest.TestCase):
         for name in deployment.SCHEDULER_UNITS:
             (templates / name).write_text("[Unit]\nDescription=Owner scheduler fixture\n")
 
-    def install(self, failing=None):
+    def install(self, failing=None, *, publish_mcp=False):
         def run(argv, **kwargs):
             if argv == [str(self.entry), failing]:
                 raise subprocess.CalledProcessError(1, argv)
             return subprocess.CompletedProcess(argv, 0)
         with patch.object(deployment.subprocess, "check_output", return_value=self.sha+"\n"):
-            return deployment.install(self.source, expected_sha=self.sha, home=self.home, run=run)
+            return deployment.install(self.source, expected_sha=self.sha, home=self.home,
+                                      run=run, publish_mcp=publish_mcp)
 
     def _committed_source(self):
         def git(*args):
@@ -151,6 +152,59 @@ class CanonicalDeployTests(unittest.TestCase):
         self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
         self.assertFalse((self.root / "current").exists())
         self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_publication_failure_restores_all_prior_pointers_under_owner_lock(self):
+        old = self.releases / self.old_sha
+        active = self.root / "current"
+        previous = self.root / "previous"
+        older = self.releases / ("c" * 40)
+        older.mkdir()
+        active.symlink_to(Path("releases") / self.old_sha)
+        previous.symlink_to(older)
+        initial = {link: link.readlink() for link in (active, self.entry, previous)}
+
+        def publish(source, home, sha, *, run):
+            self.assertEqual(sha, self.sha)
+            self.assertEqual(active.resolve(), self.releases / self.sha)
+            self.assertEqual(previous.resolve(), old)
+            with self.assertRaises(BlockingIOError):
+                with deployment.locked(home):
+                    self.fail("publisher released the owner lock")
+            raise subprocess.CalledProcessError(1, "publisher")
+
+        with patch.object(deployment, "_publish_mcp", side_effect=publish):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.install(publish_mcp=True)
+        self.assertEqual({link: link.readlink() for link in initial}, initial)
+        self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_first_install_publication_failure_keeps_activation_absent(self):
+        self.entry.unlink()
+        failure = subprocess.CalledProcessError(1, "publisher")
+        with patch.object(deployment, "_publish_mcp", side_effect=failure):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.install(publish_mcp=True)
+        for path in (self.entry, self.root / "current", self.root / "previous"):
+            self.assertFalse(path.is_symlink())
+        self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_successful_publication_records_verification(self):
+        with patch.object(deployment, "_publish_mcp") as publisher:
+            self.install(publish_mcp=True)
+        self.assertEqual(publisher.call_count, 1)
+        self.assertEqual(publisher.call_args.args, (self.source, self.home, self.sha))
+        self.assertEqual([r["sha"] for r in deployment._read_history(self.root)], [self.sha])
+
+    def test_only_owner_pinned_checkout_can_refresh_broker_declaration(self):
+        pinned = self.root / "checkouts" / self.sha
+        with patch("subprocess.run") as run:
+            deployment._publish_mcp(self.source, self.home, self.sha, run=run)
+            self.assertEqual(run.call_args.args[0][-2:], ["-e", "agentops_revision=" + self.sha])
+            deployment._publish_mcp(pinned, self.home, self.sha, run=run)
+            self.assertEqual(run.call_args.args[0][-4:], [
+                "-e", "agentops_deployment_checkout=" + str(pinned),
+                "-e", "agentops_deployment_revision=" + self.sha,
+            ])
 
     def test_rejects_unapproved_revision_before_mutation(self):
         with self.assertRaises(ValueError):

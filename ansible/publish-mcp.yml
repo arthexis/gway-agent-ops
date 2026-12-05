@@ -188,3 +188,6 @@
         state: absent
       when: existing_manifest.stat.exists | default(false)
       changed_when: false
+      # Cleanup of the private snapshot must not reject an already-verified
+      # publication and cause the owner installer to undo only its pointers.
+      failed_when: false
