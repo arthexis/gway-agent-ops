@@ -160,7 +160,7 @@ def call_tool(name, args, *, trace_id=None):
     if name == "issues":
         return {"issues": list_issues()}
     if name == "status":
-        admission = admission_status()
+        admission = admission_status(display_snapshot=True)
         data = status_data(active=not admission["available"], **read_budgets())
         data["admission"] = admission
         from .pickup_activation import status as pickup_status
