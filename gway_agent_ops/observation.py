@@ -11,7 +11,42 @@ from .progress import read_progress
 from .submission_states import DEFERRED, REASONS
 
 
-def observe(ref: str, at: str, *, state_dir: Path | None = None) -> dict:
+def _ledger_stamp(ledger):
+    meta = ledger.stat()
+    return (meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns)
+
+
+def _ledger_rows(ledger):
+    for line in ledger.read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        if (type(row) is not dict
+                or not isinstance(row.get("issue"), str)
+                or not isinstance(row.get("at"), str)):
+            raise ValueError("invalid acceptance journal")
+        yield row
+
+
+def display_acceptances(root):
+    """Read one stable acceptance index for a single informational scan."""
+    ledger = root / "accepted.jsonl"
+    if ledger.is_symlink():
+        raise ValueError("unsafe dispatch journal")
+    try:
+        stamp = _ledger_stamp(ledger)
+        index = {}
+        for row in _ledger_rows(ledger):
+            entry = index.setdefault((row["issue"], row["at"]), {})
+            if isinstance(row.get("accepted_at"), str):
+                entry["accepted_at"] = row["accepted_at"]
+        if _ledger_stamp(ledger) == stamp and not ledger.is_symlink():
+            return ledger, stamp, index
+    except FileNotFoundError:
+        pass
+    return None
+
+
+def observe(ref: str, at: str, *, state_dir: Path | None = None,
+            _display_acceptances=None) -> dict:
     if not isinstance(ref, str) or not ISSUE.fullmatch(ref):
         raise ValueError("invalid_issue_ref")
     if not isinstance(at, str):
@@ -53,16 +88,19 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None) -> dict:
         return _pending_request(root, ref, at)
     accepted = False
     admission = {}
-    for line in ledger.read_text(encoding="utf-8").splitlines():
-        row = json.loads(line)
-        if (type(row) is not dict
-                or not isinstance(row.get("issue"), str)
-                or not isinstance(row.get("at"), str)):
-            raise ValueError("invalid acceptance journal")
-        if row["issue"] == ref and row["at"] == at:
-            accepted = True
-            if isinstance(row.get("accepted_at"), str):
-                admission = {"accepted_at": row["accepted_at"]}
+    if _display_acceptances is not None:
+        snapshot_path, stamp, index = _display_acceptances
+        matched = index.get((ref, at))
+        # Reuse only a positive acceptance from this same, unchanged ledger.
+        # Missing or changed entries get the normal live lookup.
+        if matched is not None and snapshot_path == ledger and _ledger_stamp(ledger) == stamp:
+            accepted, admission = True, matched
+    if not accepted:
+        for row in _ledger_rows(ledger):
+            if row["issue"] == ref and row["at"] == at:
+                accepted = True
+                if isinstance(row.get("accepted_at"), str):
+                    admission = {"accepted_at": row["accepted_at"]}
     if not accepted:
         return _pending_request(root, ref, at)
     key = _key(ref, at) + ".json"
