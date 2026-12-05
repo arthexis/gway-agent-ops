@@ -1,0 +1,39 @@
+name: Signal GWay Remote after AgentOps CI
+
+on:
+  workflow_run:
+    workflows: ["Python checks"]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  signal:
+    if: >-
+      github.repository == 'arthexis/gway-agent-ops' &&
+      vars.GWAY_AGENTOPS_AUTO_DEPLOY == '1' &&
+      github.event.workflow_run.workflow_id == 382841917 &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == 'arthexis/gway-agent-ops' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Dispatch only the existing AgentOps job on 001
+        env:
+          GH_TOKEN: ${{ secrets.GWAY_REMOTE_DISPATCH_TOKEN }}
+          CI_SHA: ${{ github.event.workflow_run.head_sha }}
+          CI_RUN: ${{ github.event.workflow_run.id }}
+          CI_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$GH_TOKEN" && "$CI_SHA" =~ ^[0-9a-f]{40}$ &&
+             "$CI_RUN" =~ ^[1-9][0-9]*$ && "$CI_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          # Appliance Deploy independently checks current main and the latest CI
+          # attempt; the sender cannot choose another repository, ref or node.
+          gh api --method POST repos/arthexis/gway-remote/actions/workflows/appliance-deploy.yml/dispatches \
+            -f ref=main -f inputs[node]=gway-001 -f inputs[repository]=gway-agent-ops \
+            -f "inputs[agentops_ci_sha]=$CI_SHA" -f "inputs[request_id]=agentops-ci-$CI_RUN-$CI_ATTEMPT"
