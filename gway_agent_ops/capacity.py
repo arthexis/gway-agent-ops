@@ -12,7 +12,7 @@ import json
 import os
 from pathlib import Path
 
-from .observation import observe
+from .observation import display_acceptances, observe
 from .submission_states import DEFERRED
 
 TERMINAL = frozenset({"finished", "codex_failed", "interrupted", "released", "preacceptance_failed", "yielded", "quota_suspended", "external_waiting"})
@@ -73,12 +73,14 @@ def unresolved(root: Path, *, display_snapshot: bool = False) -> list[tuple[str,
     # Only informational callers opt in. Never reuse mutable pending, suspended,
     # yielded, or unknown state; authoritative admission uses the default path.
     finished = set()
+    snapshot = display_acceptances(root) if display_snapshot else None
 
     def observe_state(ref, at):
         key = (ref, at)
         if display_snapshot and key in finished:
             return "finished"
-        result = observe(ref, at, state_dir=root)
+        options = {"_display_acceptances": snapshot} if snapshot is not None else {}
+        result = observe(ref, at, state_dir=root, **options)
         state = result["state"]
         if display_snapshot and state == "finished" and result.get("execution_terminal") is True:
             finished.add(key)
