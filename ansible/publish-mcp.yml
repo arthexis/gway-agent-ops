@@ -6,6 +6,7 @@
   gather_facts: false
   vars:
     agentops_release_root: /home/arthe/.local/share/gway-agent-ops/releases
+    agentops_active_root: /home/arthe/.local/share/gway-agent-ops/current
     agentops_manifest_dir: /etc/gway-mcp-providers
     agentops_manifest_path: /etc/gway-mcp-providers/agentops.json
   tasks:
@@ -61,6 +62,13 @@
           - agentops_binary.stat.isreg
           - agentops_binary.stat.executable
           - not agentops_binary.stat.islnk
+
+    - name: Verify active release pointer resolves to requested installation
+      ansible.builtin.command:
+        argv: [readlink, -f, "{{ agentops_active_root }}"]
+      register: agentops_active_target
+      changed_when: false
+      failed_when: agentops_active_target.rc != 0 or agentops_active_target.stdout != agentops_release_root ~ '/' ~ agentops_revision
 
     - name: Inspect existing provider registry without following symlinks
       ansible.builtin.stat:
@@ -125,15 +133,15 @@
         mode: '0600'
       when: existing_manifest.stat.exists | default(false)
       changed_when: false
-    - name: Publish and verify pinned manifest, restoring prior state on failure
+    - name: Publish and verify active-release manifest, restoring prior state on failure
       block:
-        - name: Publish pinned manifest atomically and idempotently
+        - name: Publish active-release manifest atomically and idempotently
           ansible.builtin.copy:
             dest: "{{ agentops_manifest_path }}"
             owner: root
             group: root
             mode: '0644'
-            content: "{{ {'source_id': 'agentops', 'revision': agentops_revision, 'executable': agentops_release_root ~ '/' ~ agentops_revision ~ '/bin/agent-mcp', 'argv': [agentops_release_root ~ '/' ~ agentops_revision ~ '/bin/agent-mcp']} | combine({'deployment': broker_declaration} if broker_declaration else {}) | to_json }}\n"
+            content: "{{ {'source_id': 'agentops', 'revision': agentops_revision, 'executable': agentops_active_root ~ '/bin/agent-mcp', 'argv': [agentops_active_root ~ '/bin/agent-mcp']} | combine({'deployment': broker_declaration} if broker_declaration else {}) | to_json }}\n"
 
         - name: Read back published manifest
           ansible.builtin.slurp:
@@ -144,11 +152,11 @@
             that:
               - not (agentops_test_inject_verify_failure | default(false) | bool)
             fail_msg: Offline manifest verification fault injection
-        - name: Verify exact pinned manifest revision and executable
+        - name: Verify deployed revision evidence and stable active executable
           ansible.builtin.assert:
             that:
               - (published_manifest.content | b64decode | from_json).revision == agentops_revision
-              - (published_manifest.content | b64decode | from_json).executable == agentops_release_root ~ '/' ~ agentops_revision ~ '/bin/agent-mcp'
+              - (published_manifest.content | b64decode | from_json).executable == agentops_active_root ~ '/bin/agent-mcp'
               - (published_manifest.content | b64decode | from_json).source_id == 'agentops'
               - (published_manifest.content | b64decode | from_json).get('deployment', {}) == broker_declaration
       rescue:
