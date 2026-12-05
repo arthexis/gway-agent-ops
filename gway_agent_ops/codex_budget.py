@@ -24,6 +24,12 @@ def read_budgets(root=None):
                 continue
             with path.open(encoding="utf-8") as stream:
                 for line in stream:
+                    # A valid JSON token_count value must contain that literal
+                    # or a Unicode escape (the token uses only ASCII letters
+                    # and an underscore). Escaped candidates still go through
+                    # the full parser; no quota freshness or ordering changes.
+                    if "token_count" not in line and "\\u" not in line:
+                        continue
                     try:
                         event = json.loads(line)
                     except (ValueError, TypeError):
