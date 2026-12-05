@@ -9,56 +9,56 @@ from .contracts import budget_window, unavailable_budget
 def _scan_file(path):
     latest = {}
     try:
-    with path.open(encoding="utf-8") as stream:
-        for line in stream:
-            # A valid JSON token_count value must contain that literal
-            # or a Unicode escape (the token uses only ASCII letters
-            # and an underscore). Escaped candidates still go through
-            # the full parser; no quota freshness or ordering changes.
-            if "token_count" not in line and "\\u" not in line:
-                continue
-            try:
-                event = json.loads(line)
-            except (ValueError, TypeError):
-                continue
-            if not isinstance(event, dict) or event.get("type") != "event_msg":
-                continue
-            payload = event.get("payload")
-            if not isinstance(payload, dict) or payload.get("type") != "token_count":
-                continue
-            # Recent Codex sessions record limits beside 'info'; older
-            # sessions stored them inside 'info'. Prefer the direct format.
-            limits = payload.get("rate_limits")
-            if not isinstance(limits, dict):
-                info = payload.get("info")
-                limits = info.get("rate_limits") if isinstance(info, dict) else None
-            if not isinstance(limits, dict):
-                continue
-            timestamp = event.get("timestamp")
-            try:
-                observed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-                if observed.tzinfo is None:
+        with path.open(encoding="utf-8") as stream:
+            for line in stream:
+                # A valid JSON token_count value must contain that literal
+                # or a Unicode escape (the token uses only ASCII letters
+                # and an underscore). Escaped candidates still go through
+                # the full parser; no quota freshness or ordering changes.
+                if "token_count" not in line and "\\u" not in line:
                     continue
-            except (AttributeError, ValueError):
-                continue
-            for key, name in (("primary", "five_hour"), ("secondary", "weekly")):
-                window = limits.get(key)
-                if not isinstance(window, dict):
-                    continue
-                used = window.get("used_percent")
-                minutes = window.get("window_minutes")
-                if (type(used) not in (int, float) or not 0 <= used <= 100
-                        or type(minutes) not in (int, float)
-                        or (key == "primary" and minutes != 300)
-                        or (key == "secondary" and minutes != 10080)):
-                    continue
-                reset = window.get("resets_at")
                 try:
-                    reset_at = datetime.fromtimestamp(reset, timezone.utc).isoformat().replace("+00:00", "Z") if type(reset) in (int, float) else None
-                except (OverflowError, ValueError, OSError):
-                    reset_at = None
-                if name not in latest or observed > latest[name][0]:
-                    latest[name] = (observed, 100 - used, reset_at)
+                    event = json.loads(line)
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(event, dict) or event.get("type") != "event_msg":
+                    continue
+                payload = event.get("payload")
+                if not isinstance(payload, dict) or payload.get("type") != "token_count":
+                    continue
+                # Recent Codex sessions record limits beside 'info'; older
+                # sessions stored them inside 'info'. Prefer the direct format.
+                limits = payload.get("rate_limits")
+                if not isinstance(limits, dict):
+                    info = payload.get("info")
+                    limits = info.get("rate_limits") if isinstance(info, dict) else None
+                if not isinstance(limits, dict):
+                    continue
+                timestamp = event.get("timestamp")
+                try:
+                    observed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                    if observed.tzinfo is None:
+                        continue
+                except (AttributeError, ValueError):
+                    continue
+                for key, name in (("primary", "five_hour"), ("secondary", "weekly")):
+                    window = limits.get(key)
+                    if not isinstance(window, dict):
+                        continue
+                    used = window.get("used_percent")
+                    minutes = window.get("window_minutes")
+                    if (type(used) not in (int, float) or not 0 <= used <= 100
+                            or type(minutes) not in (int, float)
+                            or (key == "primary" and minutes != 300)
+                            or (key == "secondary" and minutes != 10080)):
+                        continue
+                    reset = window.get("resets_at")
+                    try:
+                        reset_at = datetime.fromtimestamp(reset, timezone.utc).isoformat().replace("+00:00", "Z") if type(reset) in (int, float) else None
+                    except (OverflowError, ValueError, OSError):
+                        reset_at = None
+                    if name not in latest or observed > latest[name][0]:
+                        latest[name] = (observed, 100 - used, reset_at)
     except (OSError, UnicodeError):
         # Preserve any observations already read, but never index a partial scan.
         return latest, False
