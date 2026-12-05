@@ -159,6 +159,55 @@
               - (published_manifest.content | b64decode | from_json).executable == agentops_active_root ~ '/bin/agent-mcp'
               - (published_manifest.content | b64decode | from_json).source_id == 'agentops'
               - (published_manifest.content | b64decode | from_json).get('deployment', {}) == broker_declaration
+        - name: Verify live MCP through the published launcher before accepting publication
+          when: agentops_verify_live_mcp | default(false) | bool
+          block:
+            - name: Require a non-root owner for the provider executable
+              ansible.builtin.assert:
+                that:
+                  - agentops_binary.stat.uid | int > 0
+                  - agentops_binary.stat.pw_name is match('^[a-z_][a-z0-9_-]*$')
+                  - not agentops_binary.stat.wgrp
+                  - not agentops_binary.stat.woth
+            - name: Open a fresh MCP session with the provider owner
+              ansible.builtin.command:
+                argv:
+                  - runuser
+                  - -u
+                  - "{{ agentops_binary.stat.pw_name }}"
+                  - --
+                  - /usr/bin/env
+                  - -i
+                  - PATH=/usr/bin:/bin
+                  - /usr/bin/timeout
+                  - --kill-after=1s
+                  - 10s
+                  - "{{ (published_manifest.content | b64decode | from_json).executable }}"
+                stdin: |-
+                  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"agentops-installer","version":"1"}}}
+                  {"jsonrpc":"2.0","method":"notifications/initialized"}
+                  {"jsonrpc":"2.0","id":2,"method":"ping"}
+              register: live_mcp
+              changed_when: false
+              no_log: true
+            - name: Require a healthy MCP response from the exact installed revision
+              vars:
+                hello: "{{ live_mcp.stdout_lines[0] | from_json }}"
+                ping: "{{ live_mcp.stdout_lines[1] | from_json }}"
+              ansible.builtin.assert:
+                that:
+                  - live_mcp.stdout_lines | length == 2
+                  - hello.jsonrpc == '2.0'
+                  - hello.id == 1
+                  - hello.error is not defined
+                  - hello.result.protocolVersion == '2025-03-26'
+                  - hello.result.serverInfo.name == 'gway-agent-ops'
+                  - hello.result.serverInfo.releaseSha == agentops_revision
+                  - ping.jsonrpc == '2.0'
+                  - ping.id == 2
+                  - ping.error is not defined
+                  - ping.result == {}
+              no_log: true
       rescue:
         - name: Restore previous manifest atomically
           ansible.builtin.copy:

@@ -195,6 +195,36 @@ class CanonicalDeployTests(unittest.TestCase):
         self.assertEqual(publisher.call_args.args, (self.source, self.home, self.sha))
         self.assertEqual([r["sha"] for r in deployment._read_history(self.root)], [self.sha])
 
+    def test_live_probe_failure_rolls_back_pointers_and_does_not_record_candidate(self):
+        active = self.root / "current"
+        active.symlink_to(self.releases / self.old_sha)
+
+        def publisher(source, home, sha, *, run, verify_live):
+            self.assertTrue(verify_live)
+            self.assertEqual(active.resolve(), self.releases / self.sha)
+            raise subprocess.CalledProcessError(1, "MCP health")
+
+        with (patch.object(deployment.subprocess, "check_output", return_value=self.sha+"\n"),
+              patch.object(deployment, "_publish_mcp", side_effect=publisher),
+              self.assertRaises(subprocess.CalledProcessError)):
+            deployment.install(self.source, expected_sha=self.sha, home=self.home,
+                               run=lambda *args, **kw: None, publish_mcp=True, verify_live=True)
+        self.assertEqual(active.resolve(), self.releases / self.old_sha)
+        self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
+        self.assertFalse((self.root / "previous").is_symlink())
+        self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_live_receipt_requires_publication_acceptance(self):
+        with self.assertRaisesRegex(ValueError, "requires publication"):
+            deployment.install(self.source, home=self.home, verify_live=True)
+        with (patch.object(deployment.subprocess, "check_output", return_value=self.sha+"\n"),
+              patch.object(deployment, "_publish_mcp") as publisher):
+            receipt = deployment.install(self.source, expected_sha=self.sha, home=self.home,
+                                         run=lambda *args, **kw: None,
+                                         publish_mcp=True, verify_live=True)
+        self.assertEqual(receipt["live_mcp_sha"], self.sha)
+        self.assertTrue(publisher.call_args.kwargs["verify_live"])
+
     def test_only_owner_pinned_checkout_can_refresh_broker_declaration(self):
         pinned = self.root / "checkouts" / self.sha
         with patch("subprocess.run") as run:

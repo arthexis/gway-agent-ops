@@ -86,3 +86,84 @@ jobs:
           cp "$fixture/registry/agentops.json" "$fixture/published.json"
           sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars"
           cmp "$fixture/published.json" "$fixture/registry/agentops.json"
+      - name: Open the real stdio server and roll back publication on live SHA mismatch
+        run: |
+          set -eu
+          fixture=$(mktemp -d)
+          sha=$(git rev-parse HEAD)
+          stale=$(printf '%040d' 0)
+          root="$fixture/home/.local/share/gway-agent-ops"
+          for revision in "$sha" "$stale"; do
+            venv="$root/releases/$revision"
+            python -m venv "$venv"
+            "$venv/bin/python" -m pip install --no-deps .
+          done
+          mkdir "$fixture/registry"
+          ln -s "$root/releases/$sha" "$fixture/current"
+          vars="agentops_revision=$sha agentops_release_root=$root/releases agentops_active_root=$fixture/current agentops_manifest_dir=$fixture/registry agentops_manifest_path=$fixture/registry/agentops.json agentops_verify_live_mcp=true"
+          ansible_bin=$(command -v ansible-playbook)
+          sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars"
+          sudo -n rm "$fixture/registry/agentops.json"
+          printf '{"source_id":"agentops","revision":"%s","executable":"%s/current/bin/agent-mcp"}\n' "$stale" "$fixture" > "$fixture/previous.json"
+          sudo -n install -o root -g root -m 0644 "$fixture/previous.json" "$fixture/registry/agentops.json"
+          cp "$root/releases/$stale/bin/agent-mcp" "$root/releases/$sha/bin/agent-mcp"
+          if sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars" > "$fixture/fault.log" 2>&1; then
+            exit 1
+          fi
+          grep -q 'previous manifest restored' "$fixture/fault.log"
+          cmp "$fixture/previous.json" "$fixture/registry/agentops.json"
+          sudo -n rm "$fixture/registry/agentops.json"
+          if sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars" > "$fixture/first-fault.log" 2>&1; then
+            exit 1
+          fi
+          grep -q 'previous manifest restored' "$fixture/first-fault.log"
+          test ! -e "$fixture/registry/agentops.json"
+          mkdir -p "$fixture/home/.local/bin"
+          ln -s "releases/$stale" "$root/current"
+          ln -s "$root/releases/$stale/bin/agent" "$fixture/home/.local/bin/agent"
+          printf '{"source_id":"agentops","revision":"%s","executable":"%s/current/bin/agent-mcp"}\n' "$stale" "$root" > "$fixture/owner-previous.json"
+          sudo -n install -o root -g root -m 0644 "$fixture/owner-previous.json" "$fixture/registry/agentops.json"
+          python - "$fixture" "$sha" "$stale" "$ansible_bin" <<'PY'
+          import json
+          import subprocess
+          import sys
+          from pathlib import Path
+          from gway_agent_ops.release_deploy import install, HISTORY
+
+          fixture, sha, stale, ansible_bin = sys.argv[1:]
+          fixture = Path(fixture)
+          home = fixture / "home"
+          root = home / ".local/share/gway-agent-ops"
+          registry = fixture / "registry"
+          manifest = registry / "agentops.json"
+          previous = manifest.read_bytes()
+
+          def use_fixture_paths(argv, **kwargs):
+              if argv[:3] == ["sudo", "-n", "ansible-playbook"]:
+                  argv[2] = ansible_bin
+                  for var, path in {
+                      "agentops_release_root": root / "releases",
+                      "agentops_active_root": root / "current",
+                      "agentops_manifest_dir": registry,
+                      "agentops_manifest_path": manifest,
+                  }.items():
+                      argv += ["-e", f"{var}={path}"]
+              return subprocess.run(argv, **kwargs)
+
+          try:
+              install(Path.cwd(), expected_sha=sha, home=home, run=use_fixture_paths,
+                      publish_mcp=True, verify_live=True)
+          except subprocess.CalledProcessError as exc:
+              assert exc.cmd[:3] == ["sudo", "-n", ansible_bin], exc
+          else:
+              raise AssertionError("accepted stale MCP session")
+          assert (root / "current").readlink() == Path("releases") / stale
+          assert (home / ".local/bin/agent").resolve() == root / "releases" / stale / "bin/agent"
+          assert not (root / "previous").is_symlink()
+          assert not (root / HISTORY).exists()
+          assert manifest.read_bytes() == previous
+          executable = json.loads(previous)["executable"]
+          request = '{"jsonrpc":"2.0","id":1,"method":"initialize"}' + chr(10)
+          probe = subprocess.check_output([executable], input=request, text=True, timeout=10)
+          assert json.loads(probe)["result"]["serverInfo"]["releaseSha"] == stale
+          PY
