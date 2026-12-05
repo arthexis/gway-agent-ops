@@ -850,3 +850,50 @@ an issue or creating a ledger. It reports the calling process context only;
 running it from an interactive shell does not establish the environment or
 success of a separate transient worker. GitHub authentication status is not a
 repository access check, and this command never runs Codex or tests a checkout.
+
+### Named interactive Codex terminals
+
+`agent terminal open NAME [--thread UUID]` creates and attaches to a named tmux
+session running Codex, or attaches to an existing named session. Run it from an
+interactive SSH terminal or Raspberry Pi Connect remote shell. Detach with
+Ctrl-B, D; reconnect with `agent terminal open NAME`. To continue a particular
+conversation, supply its thread UUID on the first open. A session already
+running cannot be rebound with `--thread`. The shell and Codex process run on
+this GWAY host; their environment and working directory come from the tmux
+server and session at creation. This does not move an already running CLI.
+
+`agent terminal active` reports the most recently active attached managed
+terminal. It uses tmux client input activity; it cannot tell which SSH window
+or browser tab is visible. Detached terminals are excluded, and if two
+sessions share the latest timestamp, specify a name instead.
+
+`agent terminal send /voice` selects that terminal and submits the slash
+command. Use `agent terminal send NAME /voice` to choose a particular terminal,
+or another single slash command with simple arguments, for example
+`agent terminal send '/voice stop'`. It requires a pane whose
+foreground command is Codex, checks the visible composer is empty and Codex is
+not visibly working, then verifies the typed command before pressing Enter.
+These screen-based checks are best effort: another client typing concurrently
+can race them. Stop typing during an external trigger. The sender reports
+submission only, not that the requested operation succeeded. Choose distinct
+names when multiple terminals are open. This interface does not itself bind a
+physical button or alter the separate `agent voice` session.
+
+`agent terminal voice [NAME]` uses Codex's native F8 voice shortcut without
+editing the composer, and reports success only after the voice panel says it
+is listening. It refuses to toggle an existing call. It selects the latest
+attached session if NAME is omitted. A custom or conflicting Codex F8 binding
+may prevent startup. F8 during a native question and voice-to-question response
+semantics require separate acceptance testing; do not infer a question was
+answered from a listening indicator.
+
+For RPi Connect's login shell, `agent terminal rpi-install` adds an idempotent
+origin-gated block to `~/.profile`, preserving a private backup. It refuses if
+`.bash_profile` or `.bash_login` takes precedence. A new interactive shell
+started directly by `rpi-connectd` attaches session `desk` (override with
+`GWAY_RPI_TERMINAL_NAME`); if attaching fails or the user detaches, the normal
+shell remains available. SSH and nested tmux shells do not auto-attach. Set
+`GWAY_RPI_TERMINAL_SKIP=1` before login to skip. This does not change the current
+shell or prove an RPi Connect browser session has been exercised. To undo,
+remove only the block between `BEGIN GWAY RPI CONNECT TERMINAL` and its END
+marker from `~/.profile`, preserving other changes.

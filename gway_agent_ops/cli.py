@@ -37,6 +37,7 @@ def build_parser():
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("codex-bridge", help="Opt-in native Codex app-server question bridge")
     sub.add_parser("voice", help="Controlar la conversación de voz de Codex")
+    sub.add_parser("terminal", help="Manage a named interactive Codex terminal")
     task = sub.add_parser("task", help="Deterministic background operations")
     from .background_cli import add_arguments
     add_arguments(task)
@@ -219,6 +220,9 @@ def build_parser():
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "terminal":
+        from .terminal import main as terminal_main
+        return terminal_main(argv[1:])
     if argv and argv[0] == "voice":
         from .voice import main as voice_main
         return voice_main(argv[1:])
