@@ -71,9 +71,10 @@ jobs:
           mkdir -p "$fixture/releases/$sha/bin" "$fixture/registry"
           printf '#!/bin/sh\nexit 0\n' > "$fixture/releases/$sha/bin/agent-mcp"
           chmod 755 "$fixture/releases/$sha/bin/agent-mcp"
+          ln -s "$fixture/releases/$sha" "$fixture/current"
           python -c 'import json,sys; print(json.dumps({"source_id":"agentops","revision":"a"*40,"deployment":{"schema":1,"checkout":"/home/arthe/.local/share/gway-agent-ops/checkouts/"+"b"*40,"runner":"/home/arthe/.local/share/gway-agent-ops/checkouts/"+"b"*40+"/broker-deploy.sh","revision":"b"*40}}))' > "$fixture/previous.json"
           sudo -n install -o root -g root -m 0644 "$fixture/previous.json" "$fixture/registry/agentops.json"
-          vars="agentops_revision=$sha agentops_release_root=$fixture/releases agentops_manifest_dir=$fixture/registry agentops_manifest_path=$fixture/registry/agentops.json"
+          vars="agentops_revision=$sha agentops_release_root=$fixture/releases agentops_active_root=$fixture/current agentops_manifest_dir=$fixture/registry agentops_manifest_path=$fixture/registry/agentops.json"
           ansible_bin=$(command -v ansible-playbook)
           if sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars agentops_test_inject_verify_failure=true" > "$fixture/fault.log" 2>&1; then
             exit 1
