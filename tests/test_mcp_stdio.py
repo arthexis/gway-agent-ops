@@ -10,7 +10,7 @@ class McpStdioTests(unittest.TestCase):
     def test_catalog_classifies_mutation(self):
         response = mcp_stdio.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         names = {tool["name"] for tool in response["result"]["tools"]}
-        self.assertEqual(names, {"issues", "status", "preview", "observe", "report", "submit",
+        self.assertEqual(names, {"issues", "assignment_candidates", "status", "preview", "observe", "report", "submit",
                                  "reservation_cancel", "schedule", "scheduled_list", "scheduled_get", "schedule_cancel",
                                  "recurring_create", "recurring_list", "recurring_get",
                                  "recurring_pause", "recurring_resume", "recurring_cancel",
@@ -23,6 +23,39 @@ class McpStdioTests(unittest.TestCase):
                   "workspace_session_open", "workspace_session_renew", "workspace_session_close")
         self.assertTrue(all(tool["annotations"]["readOnlyHint"] == (tool["name"] not in writes)
                             for tool in response["result"]["tools"]))
+
+    def test_assignment_candidates_reuses_pager_and_keeps_empty_continuation(self):
+        with patch.object(mcp_stdio, "list_issue_page", return_value={
+                "issues": [], "next_cursor": "continuation"}) as page:
+            self.assertEqual(mcp_stdio.call_tool("assignment_candidates", {}),
+                             {"issues": [], "next_cursor": "continuation"})
+            page.assert_called_once_with(limit=25, cursor=None)
+            page.reset_mock()
+            reply = mcp_stdio.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                      "params": {"name": "assignment_candidates",
+                                                 "arguments": {"limit": 10, "cursor": "next-page"}}})
+            page.assert_called_once_with(limit=10, cursor="next-page")
+            self.assertFalse(reply["result"].get("isError", False))
+
+    def test_assignment_candidates_rejects_invalid_or_operational_arguments(self):
+        with patch.object(mcp_stdio, "list_issue_page") as page:
+            for args in ({"limit": True}, {"limit": 0}, {"limit": 51}, {"cursor": None},
+                         {"cursor": "--not/a/cursor"}, {"cursor": "a" * 769},
+                         {"path": "/tmp"}, {"ref": "owner/repo#1"}):
+                with self.subTest(args=args), self.assertRaisesRegex(ValueError, "invalid_arguments"):
+                    mcp_stdio.call_tool("assignment_candidates", args)
+            page.assert_not_called()
+
+    def test_assignment_candidates_returns_stable_cursor_error(self):
+        from gway_agent_ops.github_issues import IssueRejected
+
+        with patch.object(mcp_stdio, "list_issue_page", side_effect=IssueRejected("invalid_issue_cursor")):
+            reply = mcp_stdio.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                      "params": {"name": "assignment_candidates",
+                                                 "arguments": {"cursor": "expired"}}})
+        self.assertTrue(reply["result"]["isError"])
+        self.assertEqual(json.loads(reply["result"]["content"][0]["text"]),
+                         {"error": "invalid_issue_cursor"})
 
     def test_reservation_cancel_uses_existing_release_without_extra_auth(self):
         args = {"ref": "arthexis/ocpp-reports#264",

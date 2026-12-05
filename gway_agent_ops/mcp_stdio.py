@@ -15,8 +15,9 @@ from .admission_status import status as admission_status
 from .codex_budget import read_display_budgets as read_budgets
 from .contracts import status_data
 from .executor import ExecutionError, preview as issue_preview
-from .issue_views import list_issues
+from .issue_views import list_issue_page, list_issues
 from .github_issues import IssueRejected
+from .github_search import ASSIGNMENT_LIMIT, CURSOR_FORM, MAX_ASSIGNMENT_LIMIT
 from .observation import observe
 from .nonblocking import submit as issue_submit, release as issue_release
 from .result_recovery import report as recover_report
@@ -26,6 +27,14 @@ REF = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$")
 TOOLS = (
     {"name": "issues", "description": "List trusted issues and eligibility without dispatch.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
+    {"name": "assignment_candidates",
+     "description": "Read one page of open issues available to send from this node. Excludes locally submitted issues. Use next_cursor with the same limit; null means done, even if a page is empty.",
+     "inputSchema": {"type": "object", "properties": {
+         "limit": {"type": "integer", "minimum": 1, "maximum": MAX_ASSIGNMENT_LIMIT,
+                   "default": ASSIGNMENT_LIMIT},
+         "cursor": {"type": "string", "minLength": 1, "maxLength": 768,
+                    "pattern": r"^[A-Za-z0-9_-]+$"},
+     }, "additionalProperties": False}},
     {"name": "status", "description": "Inspect AgentOps admission state without dispatch.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "preview", "description": "Preview the trusted issue prompt; does not execute.",
@@ -160,6 +169,13 @@ def call_tool(name, args, *, trace_id=None):
         return background.cancel(args["task_id"])
     if name == "issues":
         return {"issues": list_issues()}
+    if name == "assignment_candidates":
+        limit = args.get("limit", ASSIGNMENT_LIMIT)
+        cursor = args.get("cursor")
+        if (type(limit) is not int or not 1 <= limit <= MAX_ASSIGNMENT_LIMIT
+                or ("cursor" in args and (type(cursor) is not str or not CURSOR_FORM.fullmatch(cursor)))):
+            raise ValueError("invalid_arguments")
+        return list_issue_page(limit=limit, cursor=cursor)
     if name == "status":
         admission = admission_status(display_snapshot=True)
         data = status_data(active=not admission["available"], **read_budgets())
@@ -250,7 +266,10 @@ _SAFE_CODES = frozenset({
 })
 
 
-def _safe_error(exc):
+_ASSIGNMENT_ERRORS = frozenset({"invalid_issue_cursor", "issue_search_incomplete", "issue_receipts_unavailable"})
+
+
+def _safe_error(exc, *, tool=None):
     """Stable machine-readable error without exception text or credentials."""
     code = getattr(exc, "code", None)
     from .background import TaskError
@@ -260,7 +279,7 @@ def _safe_error(exc):
         return {"content": [{"type": "text", "text": json.dumps({"error": code})}], "isError": True}
     if code is None and type(exc) is ValueError:
         code = str(exc)
-    if code not in _SAFE_CODES:
+    if code not in _SAFE_CODES and not (tool == "assignment_candidates" and code in _ASSIGNMENT_ERRORS):
         code = "provider_unavailable"
     return {"content": [{"type": "text", "text": json.dumps({"error": code})}],
             "isError": True}
@@ -305,7 +324,7 @@ def handle(request):
                 data = {**data, "mcp_trace_id": trace_id}
             result = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]}
         except (ValueError, RuntimeError, OSError) as exc:
-            result = _safe_error(exc)
+            result = _safe_error(exc, tool=params["name"])
     else:
         raise ValueError("method_not_found")
     return {"jsonrpc": "2.0", "id": request["id"], "result": result}

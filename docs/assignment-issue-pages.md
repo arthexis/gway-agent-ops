@@ -31,3 +31,8 @@ request markers of up to 16 KiB each) and fail closed on malformed evidence.
 This is not a fleet-wide receipt view. Use exact observations and accepted
 execution history separately; this command does not submit, retry, or observe
 an execution. Existing full discovery, `agent issues`, and submit are unchanged.
+
+The read-only MCP tool `assignment_candidates` uses the same candidate projection
+with optional `limit` and `cursor`. Keep the same node and limit when following
+the cursor. Use `issues` for the full issue/status view, including submitted
+issues; the candidate page is not a drop-in replacement.
