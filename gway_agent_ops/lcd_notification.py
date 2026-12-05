@@ -80,3 +80,8 @@ def publish_terminal(report, *, node=None, runner=subprocess.run, home=None):
         return first.returncode == 0 and second.returncode == 0
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
+
+
+def notify_terminal(report):
+    """Production default for a journaled terminal report."""
+    return publish_terminal(report) if enabled() else False

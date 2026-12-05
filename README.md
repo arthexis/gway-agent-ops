@@ -60,6 +60,16 @@ bash -n scripts/gway/operator-log.sh
 git diff --check
 ```
 
+On a configured appliance, use the documented pytest command above with an
+isolated test interpreter and an installed development wheel. The suite creates
+its own temporary home and runtime directories before collection, clears inherited
+credentials and feature opt-ins, redirects fixed host defaults, and guards against
+accidental live commands and network access in its Python test processes. Tests
+that exercise terminal or feed delivery must inject a fake runner. The guard is
+not an OS sandbox and does not apply to raw unittest discovery, standalone
+integration scripts, or deliberately untrusted code; do not substitute those on
+an appliance.
+
 For changes to the shared native-wait contract, the development acceptance
 check must also compare the committed fixtures in the three sibling repositories
 (`gway-agent-ops`, `gway-remote`, `gway-lcd-sound`). Use existing authorized Git

@@ -32,8 +32,8 @@ def _projection(path, *, now=None, owner=0, max_age=1200):
     return d
 
 
-def read_observer(path=PROJECTION, *, now=None, owner=0):
-    d=_projection(path,now=now,owner=owner)
+def read_observer(path=None, *, now=None, owner=0):
+    d=_projection(PROJECTION if path is None else path,now=now,owner=owner)
     if set(d)!={'schema','sample_at','anonymous','read','optional_failures','optional_checked'}:
         raise ValueError('stale_observer_projection')
     if d['anonymous'] not in ('denied','unexpected_access','unavailable') or d['read'] not in ('ok','unavailable','authorization','http_failure','transport_or_protocol') or any(type(d[k]) is not int or not 0<=d[k]<=6 for k in ('optional_failures','optional_checked')) or d['optional_failures']>d['optional_checked']:
@@ -41,8 +41,8 @@ def read_observer(path=PROJECTION, *, now=None, owner=0):
     return d
 
 
-def read_execution(path=EXECUTION, *, now=None, owner=0):
-    d=_projection(path,now=now,owner=owner)
+def read_execution(path=None, *, now=None, owner=0):
+    d=_projection(EXECUTION if path is None else path,now=now,owner=owner)
     if set(d)!={'schema','sample_at','execute','failure_stage','alternate_routes'} or d['alternate_routes']!='unverified' or d['execute'] not in ('ok','credential_unavailable','authorization','http_failure','transport_or_protocol','execution_unverified','exec_infra_failure'):
         raise ValueError('invalid_execution_projection')
     if (d['execute']=='exec_infra_failure' and d['failure_stage'] not in ('ssh_transport','worker_readiness')) or (d['execute']!='exec_infra_failure' and d['failure_stage'] is not None):
@@ -50,9 +50,9 @@ def read_execution(path=EXECUTION, *, now=None, owner=0):
     return d
 
 
-def verify_routes_signature(d, key=ROUTE_KEY):
+def verify_routes_signature(d, key=None):
     from .mcp_recovery import trusted_file
-    public_key=trusted_file(key,4096)
+    public_key=trusted_file(ROUTE_KEY if key is None else key,4096)
     signature=base64.b64decode(d['signature'],validate=True)
     if len(signature)!=64:raise ValueError('invalid_route_signature')
     payload=json.dumps({k:v for k,v in d.items() if k!='signature'},sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()
@@ -63,9 +63,9 @@ def verify_routes_signature(d, key=ROUTE_KEY):
         if result.returncode:raise ValueError('invalid_route_signature')
 
 
-def read_routes(path=ROUTES, *, now=None, owner=0, verify=verify_routes_signature):
+def read_routes(path=None, *, now=None, owner=0, verify=verify_routes_signature):
     """Only an independently signed and complete cloud route sample can admit repair."""
-    d=_projection(path,now=now,owner=owner,max_age=300)
+    d=_projection(ROUTES if path is None else path,now=now,owner=owner,max_age=300)
     if set(d)!={'schema','sample_at','source','complete','routes','signature'} or d['source']!='independent_cloud_monitor' or d['complete'] is not True or type(d['routes']) is not dict or set(d['routes'])!={'watchtower_deployment','github_workflow','alternate_node_control'} or any(v not in ('available','blocked','unverified') for v in d['routes'].values()) or type(d['signature']) is not str:
         raise ValueError('invalid_cloud_route_projection')
     verify(d)

@@ -6,18 +6,19 @@ import stat
 from pathlib import Path
 
 DEFAULT_ROOT = Path.home() / ".local/share/gway-agent-ops"
+USER_RUNTIME_ROOT = Path("/run/user")
 # Intentionally small: do not inherit API keys, tokens or arbitrary shell config.
 PASSTHROUGH = ("PATH", "LANG", "LC_ALL", "TERM", "TZ")
 
 
-def _same_user_runtime_dir(base: Path = Path("/run/user")) -> str | None:
+def _same_user_runtime_dir(base: Path | None = None) -> str | None:
     """Discover only the current UID's private, real user-systemd bus.
 
     This grants no privileges and never reads bus data. It avoids propagating
     arbitrary caller-controlled XDG_RUNTIME_DIR to an administrative agent.
     Missing or unsafe buses simply leave user systemd access unconfigured.
     """
-    path = base / str(os.getuid())
+    path = (USER_RUNTIME_ROOT if base is None else base) / str(os.getuid())
     try:
         info = path.lstat()
         bus = (path / "bus").lstat()

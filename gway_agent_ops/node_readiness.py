@@ -12,6 +12,8 @@ import shutil
 import stat
 import subprocess
 
+MANIFEST = Path("/etc/gway-mcp-providers/agentops.json")
+
 
 def private_directory(path: Path) -> bool:
     try:
@@ -42,7 +44,7 @@ def assess(*, home: Path | None = None, workspace: Path | None = None,
                  if workspace is None and os.environ.get("GWAY_AGENT_WORKSPACE_ROOT")
                  else workspace)
     release = home / ".local/share/gway-agent-ops/current"
-    manifest = Path("/etc/gway-mcp-providers/agentops.json")
+    manifest = MANIFEST
     try:
         target = release.resolve(strict=True)
         release_valid = (target.name.isascii() and len(target.name) == 40
