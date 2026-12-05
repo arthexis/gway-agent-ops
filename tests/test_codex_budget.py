@@ -79,6 +79,21 @@ class SessionRateLimitsRegressionTests(unittest.TestCase):
             with patch("gway_agent_ops.codex_budget.datetime", FrozenBudgetClock):
                 return read_budgets(root)
 
+    def test_prefilter_keeps_unicode_escaped_token_type_and_ignores_noise(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            event = self._event(FIXED_NOW, direct={"primary": self._window(20, 300)})
+            escaped = json.dumps(event).replace("token_count", r"token\u005fcount")
+            noise = json.dumps({"type": "response_item", "payload": {"text": "irrelevant"}})
+            false_positive = json.dumps({"type": "response_item", "payload": "token_count"})
+            malformed = '{"type":"token_count"'
+            (Path(tmp) / "session.jsonl").write_text(
+                "\n".join([noise, false_positive, malformed, escaped]) + "\n",
+                encoding="utf-8")
+            with patch("gway_agent_ops.codex_budget.datetime", FrozenBudgetClock):
+                result = read_budgets(tmp)
+            self.assertEqual(result["five_hour"]["remaining_percent"], 80)
+            self.assertFalse(result["weekly"]["available"])
+
     def test_reads_current_direct_payload_windows(self):
         result = self._read([self._event(FIXED_NOW, direct={
             "primary": self._window(0, 300),
