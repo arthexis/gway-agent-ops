@@ -66,7 +66,8 @@ def enqueue(issue: str, at: str, *, state_dir: Path | None = None,
             status: str = "interrupted", exit_code: int | None = None,
             audit: bool = False, receipt_state: str | None = None, receipt: dict | None = None,
             findings: dict | None = None, findings_state: str | None = None,
-            execution_started_at: str | None = None, local_only: bool = False) -> dict:
+            execution_started_at: str | None = None, local_only: bool = False,
+            terminal_notify=None) -> dict:
     """Persist sanitized report prior to attempting network delivery."""
     root = Path(state_dir or DEFAULT_STATE)
     _private_directory(root)
@@ -129,9 +130,13 @@ def enqueue(issue: str, at: str, *, state_dir: Path | None = None,
     # The verified job report is already durable. Notification failures
     # cannot alter reporting, release/admission or Codex results. Duplicate
     # enqueue reads the existing record above and never replays the sound.
-    from .lcd_notification import enabled, publish_terminal
-    if enabled():
-        publish_terminal(record)
+    if terminal_notify is None:
+        from .lcd_notification import notify_terminal
+        terminal_notify = notify_terminal
+    try:
+        terminal_notify(record)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        pass
     return record
 
 

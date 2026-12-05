@@ -78,3 +78,16 @@ def test_enqueue_notifies_once_only_after_durable_write(tmp_path, monkeypatch):
         enqueue("arthexis/aeon-mud#53", "2026-11-24T08:00:00+00:00",
                 status="codex_failed", exit_code=1, state_dir=tmp_path)
     assert len(events) == 1
+
+
+def test_injected_notifier_failure_leaves_durable_report_and_is_not_replayed(tmp_path):
+    attempted = []
+    def unavailable(document):
+        assert list((tmp_path / "outbox").glob("*.json"))
+        attempted.append(document)
+        raise OSError("fixture notifier unavailable")
+
+    args = ("arthexis/example#19", "2026-11-24T08:00:00.000000Z")
+    first = enqueue(*args, state_dir=tmp_path, terminal_notify=unavailable)
+    assert enqueue(*args, state_dir=tmp_path, terminal_notify=unavailable) == first
+    assert attempted == [first]
