@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 from .admission_status import status as admission_status
 from .codex_budget import read_display_budgets as read_budgets
@@ -265,6 +266,15 @@ def _safe_error(exc):
             "isError": True}
 
 
+def _installed_revision():
+    """Identify the immutable environment containing this running provider."""
+    prefix = Path(sys.prefix).resolve()
+    if (prefix.parent.name == "releases" and re.fullmatch(r"[a-f0-9]{40}", prefix.name)
+            and Path(__file__).resolve().is_relative_to(prefix)):
+        return prefix.name
+    return None
+
+
 def handle(request):
     if type(request) is not dict or request.get("jsonrpc") != "2.0":
         raise ValueError("invalid_request")
@@ -276,6 +286,8 @@ def handle(request):
     if method == "initialize":
         result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
                   "serverInfo": {"name": "gway-agent-ops", "version": "1"}}
+        if revision := _installed_revision():
+            result["serverInfo"]["releaseSha"] = revision
     elif method == "ping":
         result = {}
     elif method == "tools/list":

@@ -121,6 +121,43 @@ def _switch(link, target):
         temp.unlink(missing_ok=True)
 
 
+def _link_snapshot(links):
+    return {link: link.readlink() if link.is_symlink() else None for link in links}
+
+
+def _restore_links(snapshot):
+    """Restore validated pointers exactly, including an absent first-install link."""
+    failed = False
+    for link, prior in snapshot.items():
+        try:
+            if (link.readlink() if link.is_symlink() else None) == prior:
+                if prior is None and link.exists():
+                    raise ValueError("unexpected non-link activation")
+                continue
+            if prior is None:
+                link.unlink()
+            else:
+                _switch(link, prior)
+        except (OSError, ValueError):
+            failed = True
+    if failed:
+        raise RuntimeError("Agent Ops release pointer rollback could not be confirmed")
+
+
+def _publish_mcp(source, home, sha, *, run=subprocess.run, verify_live=False):
+    """Use the existing root-managed manifest publisher, not a second installer."""
+    argv = ["sudo", "-n", "ansible-playbook", "-i", "localhost,", "-c", "local",
+            str(source / "ansible/publish-mcp.yml"), "-e", "agentops_revision=" + sha]
+    if source == home / ".local/share/gway-agent-ops/checkouts" / sha:
+        argv.extend(["-e", "agentops_deployment_checkout=" + str(source),
+                     "-e", "agentops_deployment_revision=" + sha])
+    if verify_live:
+        argv.extend(["-e", "agentops_verify_live_mcp=true"])
+        run(argv, check=True, timeout=120, stdout=sys.stderr)
+    else:
+        run(argv, check=True, timeout=120)
+
+
 def _probe(link, *, run=subprocess.run):
     for argument in ("--help", "--version"):
         run([str(link), argument], check=True, timeout=30,
@@ -203,7 +240,9 @@ def _build_source(source, sha, root):
         yield tree
 
 
-def install(source, *, expected_sha=None, home=None, run=subprocess.run):
+def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish_mcp=False, verify_live=False):
+    if verify_live and not publish_mcp:
+        raise ValueError("live MCP verification requires publication")
     source = Path(source).resolve(strict=True)
     home = Path(home) if home is not None else Path.home()
     if os.geteuid() == 0:
@@ -222,6 +261,7 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run):
         old = _release_for(entry, releases)
         _release_for(current, releases)
         _release_for(previous, releases)
+        snapshot = _link_snapshot((current, entry, previous))
         # Reject damaged history rather than overwriting it after activation.
         history = _read_history(root)
         destination = releases / sha
@@ -253,24 +293,28 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run):
             raise ValueError("invalid release executable")
         run([str(exe), "--help"], check=True, timeout=30,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if old != destination:
-            # Switch the established executable link atomically, then verify the installed path.
-            _switch(entry, exe)
+        # Capture identity before publication so no further acceptance check can
+        # fail after both the provider and the active release have been committed.
+        identity = destination.stat()
         try:
+            if old != destination:
+                _switch(entry, exe)
             if entry.resolve(strict=True) != exe:
                 raise ValueError("installed activation mismatch")
             _probe(entry, run=run)
             _install_scheduler_units(source, home)
-        except Exception:
-            # Restore previous entry before releasing the installation lock.
             if old is not None and old != destination:
-                _switch(entry, old / "bin/agent")
-                _probe(entry, run=run)
+                _switch(previous, old)
+            if current.resolve() != destination or not current.is_symlink():
+                _switch(current, destination)
+            if publish_mcp:
+                # Ansible restores its manifest on a verification failure. Keep
+                # the owner lock held while it runs and restore our pointers too.
+                options = {"verify_live": True} if verify_live else {}
+                _publish_mcp(source, home, sha, run=run, **options)
+        except BaseException:
+            _restore_links(snapshot)
             raise
-        if old is not None and old != destination:
-            _switch(previous, old)
-        _switch(current, destination)
-        identity = destination.stat()
         history = [row for row in history if row["sha"] != sha]
         history.append({"sha": sha, "identity": [identity.st_dev, identity.st_ino]})
         try:
@@ -278,7 +322,10 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run):
         except OSError:
             print("Agent Ops: verification history unavailable; retention remains blocked",
                   file=sys.stderr)
-        return {"installed_sha": sha, "active": str(destination), "prune_enabled": True}
+        receipt = {"installed_sha": sha, "active": str(destination), "prune_enabled": True}
+        if verify_live:
+            receipt["live_mcp_sha"] = sha
+        return receipt
 
 
 
@@ -377,6 +424,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Canonical Agent Ops appliance installation")
     parser.add_argument("--source", type=Path, default=Path.cwd())
     parser.add_argument("--expected-sha")
+    parser.add_argument("--publish-mcp", action="store_true")
+    parser.add_argument("--verify-live-mcp", action="store_true")
     parser.add_argument("--prune", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true")
@@ -385,6 +434,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.prune:
+            if args.verify_live_mcp:
+                parser.error("live MCP verification is install-only")
             result = prune(apply=args.apply)
             print(json.dumps(result, indent=2, sort_keys=True) if args.json else format_prune(result))
             if result["errors"]:
@@ -392,7 +443,9 @@ def main(argv=None):
         else:
             if args.apply or args.dry_run or args.json:
                 parser.error("prune-specific options require --prune")
-            print(json.dumps(install(args.source, expected_sha=args.expected_sha), sort_keys=True))
+            print(json.dumps(install(args.source, expected_sha=args.expected_sha,
+                                     publish_mcp=args.publish_mcp,
+                                     verify_live=args.verify_live_mcp), sort_keys=True))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.exit(1, "Agent Ops installation refused: " + type(exc).__name__ + "\n")
 

@@ -25,3 +25,14 @@ backend output is discarded with that directory on success or failure, leaving
 the pinned checkout clean for repeated broker deployment. Untracked files are
 not included in the build. Retain earlier checkout pins until no longer
 referenced by a deployment receipt; refresh the declaration explicitly.
+
+
+### Release pointer recovery during MCP publication
+
+The canonical `deploy.sh` holds the owner release lock through the existing
+manifest publisher. If publication or its Ansible verification fails, Ansible
+restores the prior manifest and the owner installer restores the prior
+`current`, `previous`, and CLI pointers. A failed first activation leaves no
+active release pointer. Failed activation is not added to verification history.
+This does not restart a provider, stop jobs, or remove the staged release.
+Live MCP health and recovery time are recorded by the caller separately.
