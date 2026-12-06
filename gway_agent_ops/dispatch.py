@@ -30,8 +30,9 @@ def timestamp(value: str | None = None, *, now: datetime | None = None) -> str:
     return instant.isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
-def _private_directory(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+def _private_directory(path: Path, *, create: bool = True) -> None:
+    if create:
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
         raise ValueError("dispatch path is not a regular directory")

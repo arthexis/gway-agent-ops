@@ -107,13 +107,19 @@ def _read(path):
     return json.loads(path.read_text())
 
 
-def _task_dir(task_id):
+def _task_dir(task_id, *, create_root=True):
     if type(task_id) is not str or not ID.fullmatch(task_id):
         fail("invalid_task_id")
-    path = _root() / task_id
-    if not path.exists():
+    try:
+        root = _root() if create_root else STATE
+        if not create_root:
+            _private_directory(root, create=False)
+        path = root / task_id
+        if not path.exists():
+            fail("task_not_found")
+        _private_directory(path, create=create_root)
+    except FileNotFoundError:
         fail("task_not_found")
-    _private_directory(path)
     return path
 
 
@@ -383,7 +389,7 @@ def start(operation, source, target, *, task_id=None, policy=None, sha256=None, 
 
 
 def status(task_id):
-    return _public(_read(_task_dir(task_id) / "record.json"))
+    return _public(_read(_task_dir(task_id, create_root=False) / "record.json"))
 
 
 def _all_tasks():

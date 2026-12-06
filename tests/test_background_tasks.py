@@ -318,3 +318,52 @@ def test_unmanaged_yield_does_not_queue(setup, monkeypatch, capsys):
     assert run(args) == 1
     assert "managed_yield_context_required" in capsys.readouterr().out
     assert not b.STATE.exists()
+
+
+def test_status_missing_state_or_task_does_not_create_directories(setup):
+    task_id = "c" * 32
+    with pytest.raises(b.TaskError, match="invalid_task_id"):
+        b.status("../invalid")
+    assert not b.STATE.exists()
+    with pytest.raises(b.TaskError, match="task_not_found"):
+        b.status(task_id)
+    assert not b.STATE.exists()
+    b.STATE.mkdir(mode=0o700)
+    with pytest.raises(b.TaskError, match="task_not_found"):
+        b.status(task_id)
+    assert list(b.STATE.iterdir()) == []
+
+
+def test_status_rejects_existing_symlinks_and_insecure_modes(setup, tmp_path):
+    target = tmp_path / "outside"
+    target.mkdir(mode=0o700)
+    task_id = "c" * 32
+    b.STATE.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match="not a regular directory"):
+        b.status(task_id)
+    b.STATE.unlink()
+    b.STATE.mkdir(mode=0o700)
+    task = b.STATE / task_id
+    task.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match="not a regular directory"):
+        b.status(task_id)
+    task.unlink()
+    task.mkdir(mode=0o755)
+    with pytest.raises(PermissionError, match="owned and private"):
+        b.status(task_id)
+    assert list(target.iterdir()) == []
+
+
+def test_status_preserves_existing_receipt_projection_without_mkdir(setup, monkeypatch):
+    task_id = "c" * 32
+    task = b.STATE / task_id
+    b.STATE.mkdir(mode=0o700)
+    task.mkdir(mode=0o700)
+    receipt = {"task_id": task_id, "state": "succeeded", "target": "/synthetic/target"}
+    record = task / "record.json"
+    record.write_text(json.dumps({**receipt, "source": "synthetic", "digest": "synthetic"}))
+    record.chmod(0o600)
+    def unexpected(*args, **kwargs):
+        pytest.fail("status attempted to create a directory")
+    monkeypatch.setattr(Path, "mkdir", unexpected)
+    assert b.status(task_id) == receipt
