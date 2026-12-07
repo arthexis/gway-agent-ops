@@ -70,19 +70,23 @@ def _view(row,state):
             "scope":"watchtower"}
 
 
-def _journal(root,row):
+def _journal(root,row,*,readonly=False):
     d._box(root,row)
-    journal=d._load(root,row["repository"])
+    journal=d._load(root,row["repository"],readonly=readonly)
     if journal is not None and (journal["epoch"]!=row["epoch"] or not hmac.compare_digest(journal["digest"],d._digest(row["token"]))):
-        if _retired(root,row):
+        if _retired(root,row,readonly=readonly):
             return None  # never touch a successor journal
         raise ValueError("workspace_session_identity_conflict")
     return journal
 
 
-def _retired(root,row):
+def _retired(root,row,*,readonly=False):
     box=d._box(root,row)
-    state,_=box.external_submission(row["repository"],d._digest(row["token"]),create=False)
+    nonce=d._digest(row["token"])
+    if readonly:
+        state=box.read_external_state(row["repository"],nonce)
+    else:
+        state,_=box.external_submission(row["repository"],nonce,create=False)
     return state in ("released","replayed")
 
 
@@ -117,17 +121,22 @@ def open_session(session_id,repository,*,ttl=1800,root=None):
 
 def status(session_id,*,root=None):
     root=_root(root)
-    with _gate(root,session_id) as path:
-        row=_read(path)
+    session_id=_id(session_id)
+    folder=root/"workspace-sessions"
+    _private_directory(root,create=False)
+    _private_directory(folder,create=False)
+    with background._read_lock(folder/"registry.lock"):
+        row=_read(folder/(session_id+".json"))
         if row["phase"]=="closed":
             return _view(row,"closed")
-        journal=_journal(root,row)
+        journal=_journal(root,row,readonly=True)
         if journal is None:
-            state="closed" if row["phase"] in ("attached","closing") or _retired(root,row) else "opening"
+            state="closed" if row["phase"] in ("attached","closing") or _retired(root,row,readonly=True) else "opening"
             return _view(row,state)
         if row["phase"]=="closing":
             return _view(row,"release_pending")
-        return _view(row,d.project(root,row["repository"])["state"])
+        state=d.project_session(root,row["repository"],epoch=row["epoch"],digest=d._digest(row["token"]))["state"]
+        return _view(row,state)
 
 
 def renew(session_id,*,ttl=1800,root=None):

@@ -8,6 +8,8 @@ CLI routing requires explicit migration activation; no default enablement.
 from contextlib import contextmanager
 import hashlib
 import hmac
+import json
+import os
 from pathlib import Path
 import re
 
@@ -23,10 +25,10 @@ def path_for(root, repository):
     return Path(root) / "distributed-leases" / (repo_lock(root, repository).stem + ".json")
 
 
-def present(root, repository):
+def present(root, repository, *, create=True):
     path = path_for(root, repository)
     if path.parent.exists() or path.parent.is_symlink():
-        _private_directory(path.parent)
+        _private_directory(path.parent, create=create)
     return path.exists() or path.is_symlink()
 
 
@@ -36,9 +38,9 @@ def _digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def _load(root, repository):
+def _load(root, repository, *, readonly=False):
     path = path_for(root, repository)
-    if not present(root, repository):
+    if not present(root, repository, create=not readonly):
         return None
     row = background._read(path)
     if (type(row) is not dict or row.get("schema") != 1 or row.get("repository") != repository
@@ -282,39 +284,85 @@ def retire(root, repository, *, token=None):
         raise ValueError("distributed_lease_grant_unconfirmed")
 
 
+def _project_state(repository, row, shared, local, state):
+    phase = row["phase"]
+    if phase == "active":
+        if state != "reserved" or local is None:
+            result = "reconcile_required"
+        else:
+            result = shared._state(local)
+            if result == "expired":
+                result = "reconcile_required"
+    elif phase in ("cancelled", "retiring"):
+        result = "release_pending"
+    elif shared._state(row.get("lease") or row["request_clock"]) != "reserved":
+        result = "reconcile_required"
+    elif phase == "issuing" or state == "reserved":
+        result = "grant_pending_publication"
+    else:
+        result = state if state in ("pending", "contended") else "pending"
+    return {**_view(repository, result), "repository": repository, "owner": row["owner"]}
+
+
 def project(root, repository):
-    """Read-only sanitized projection; a held flock wins over the journal."""
+    """Sanitized projection; a held flock wins over the journal."""
     from .repository_leases import store
     from gway_reserve import Busy
     repository = _repo(repository)
+    shared = store(root)
     try:
-        with store(root).locked("repo:"+repository):
-            row = _load(root,repository)
+        with shared.locked("repo:" + repository):
+            row = _load(root, repository)
             if row is None:
-                return _view(repository,"absent")
-            box = _box(root,row)
-            shared = store(root)
-            local = _local(shared,repository,row)
-            state,_ = box.external_submission(repository,row["digest"],create=False)
-            phase = row["phase"]
-            if phase == "active":
-                if state != "reserved" or local is None:
-                    result = "reconcile_required"
-                else:
-                    result = shared._state(local)
-                    if result == "expired":
-                        result = "reconcile_required"
-            elif phase in ("cancelled","retiring"):
-                result = "release_pending"
-            elif shared._state(row.get("lease") or row["request_clock"]) != "reserved":
-                result = "reconcile_required"
-            elif phase == "issuing" or state == "reserved":
-                result = "grant_pending_publication"
-            else:
-                result = state if state in ("pending","contended") else "pending"
-            return {**_view(repository,result),"repository":repository,"owner":row["owner"]}
+                return _view(repository, "absent")
+            box = _box(root, row)
+            local = _local(shared, repository, row)
+            state, _ = box.external_submission(repository, row["digest"], create=False)
+            return _project_state(repository, row, shared, local, state)
     except Busy:
-        return {**_view(repository,"locked"),"repository":repository}
+        return {**_view(repository, "locked"), "repository": repository}
+
+
+def _readonly_local(shared, repository, row):
+    # Match the vendored lease format without Store._read's mkdir helper.
+    from gway_reserve.core import _file, ReservationError
+    resource = "repo:" + repository
+    path = shared._path(resource)
+    try:
+        _private_directory(path.parent, create=False)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "r") as stream:
+        _file(os.fstat(stream.fileno()))
+        data = json.loads(stream.read(16385))
+    if (type(data) is not dict or data.get("schema") != 1 or data.get("resource") != resource
+            or not isinstance(data.get("owner"), str) or not OWNER.fullmatch(data["owner"])
+            or not isinstance(data.get("digest"), str) or not TOKEN.fullmatch(data["digest"])
+            or type(data.get("expires")) is not int or type(data.get("boot")) is not str
+            or type(data.get("deadline_ns")) is not int):
+        raise ReservationError("invalid_record")
+    if data["owner"] != row["owner"] or data["digest"] != row["digest"]:
+        raise ValueError("distributed_lease_local_conflict")
+    return data
+
+
+def project_session(root, repository, *, epoch, digest):
+    """Use the same projection, but no writes and no successor's lease state."""
+    from .repository_leases import store
+    repository = _repo(repository)
+    shared = store(root)
+    try:
+        with background._read_lock(shared.lock_path("repo:" + repository)):
+            row = _load(root, repository, readonly=True)
+            if row is None or row["epoch"] != epoch or not hmac.compare_digest(row["digest"], digest):
+                raise ValueError("workspace_session_identity_conflict")
+            box = _box(root, row)
+            local = _readonly_local(shared, repository, row)
+            state = box.read_external_state(repository, digest)
+            return _project_state(repository, row, shared, local, state)
+    except BlockingIOError:
+        return {**_view(repository, "locked"), "repository": repository}
 
 
 def entries(root):
