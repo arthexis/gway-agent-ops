@@ -19,6 +19,7 @@ from .issue_views import list_issue_page, list_issues
 from .github_issues import IssueRejected
 from .github_search import ASSIGNMENT_LIMIT, CURSOR_FORM, MAX_ASSIGNMENT_LIMIT
 from .observation import observe
+from .list_paging import PAGE_PROPERTIES, RECURRING_SECTIONS
 from .nonblocking import submit as issue_submit, release as issue_release
 from .result_recovery import report as recover_report
 from .task_list_contract import TASK_LIST_CURSOR, TASK_LIST_MAX
@@ -54,8 +55,9 @@ TOOLS = (
      "inputSchema": {"type": "object", "properties": {"ref": {"type": "string"},
                      "run_at": {"type": "string"}, "at": {"type": "string"}}, "required": ["ref", "run_at"],
                      "additionalProperties": False}},
-    {"name": "scheduled_list", "description": "List scheduled tasks, without dispatch.",
-     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
+    {"name": "scheduled_list", "description": "List scheduled tasks without dispatch. Set limit to page; pass next_cursor to continue.",
+     "inputSchema": {"type": "object", "properties": PAGE_PROPERTIES, "additionalProperties": False},
+     "annotations": {"readOnlyHint": True}},
     {"name": "scheduled_get", "description": "Read a schedule by opaque identifier.",
      "inputSchema": {"type": "object", "properties": {"schedule_id": {"type": "string"}},
                      "required": ["schedule_id"], "additionalProperties": False}},
@@ -68,8 +70,9 @@ TOOLS = (
          "title_prefix": {"type": "string"}, "title_regex": {"type": "string"},
          "max_runs": {"type": "integer"}, "no_progress_limit": {"type": "integer"}},
          "required": ["ref", "every"], "additionalProperties": False}},
-    {"name": "recurring_list", "description": "Read recurring definitions and per-issue state.",
-     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
+    {"name": "recurring_list", "description": "Read recurring state. Set section to page definitions, issues or audit; pass next_cursor with that section to continue.",
+     "inputSchema": {"type": "object", "properties": {**PAGE_PROPERTIES, "section": {"type": "string", "enum": list(RECURRING_SECTIONS)}}, "additionalProperties": False},
+     "annotations": {"readOnlyHint": True}},
     {"name": "recurring_get", "description": "Read recurring definition.",
      "inputSchema": {"type": "object", "properties": {"definition_id": {"type": "string"}},
                      "required": ["definition_id"], "additionalProperties": False}},
@@ -203,6 +206,8 @@ def call_tool(name, args, *, trace_id=None):
         if type(args["at"]) is not str:
             raise ValueError("invalid_timestamp")
         return issue_release(args["ref"], args["at"], pending_only=True)
+    if name in ("scheduled_list", "recurring_list") and any(value is None for value in args.values()):
+        raise ValueError("invalid_arguments")
     if name in ("schedule", "scheduled_list", "scheduled_get", "schedule_cancel"):
         from . import scheduler
         if name == "schedule":
@@ -211,7 +216,7 @@ def call_tool(name, args, *, trace_id=None):
             return scheduler.create(args["ref"], args["run_at"], request_at=args.get("at"),
                                     **({"trace_id": trace_id} if trace_id else {}))
         if name == "scheduled_list":
-            return {"schedules": scheduler.list_schedules()}
+            return scheduler.list_schedule_page(**args) if args else {"schedules": scheduler.list_schedules()}
         if name == "scheduled_get":
             return scheduler.inspect(args["schedule_id"])
         return scheduler.cancel(args["schedule_id"])
@@ -230,6 +235,10 @@ def call_tool(name, args, *, trace_id=None):
                 max_runs=args.get("max_runs", 100),
                 no_progress_limit=args.get("no_progress_limit", 3))
         if name == "recurring_list":
+            if args:
+                if "section" not in args:
+                    raise ValueError("invalid_arguments")
+                return recurring_store.list_page(**args)
             return recurring_store.snapshot(path=recurring_store.default_ledger_path())
         if name == "recurring_get":
             return recurring_store.get(args["definition_id"])
@@ -259,6 +268,7 @@ _SAFE_CODES = frozenset({
     "reservation_already_accepted", "request_not_found", "execution_active",
     "unit_stop_unconfirmed", "unit_inactive_unconfirmed",
     "invalid_run_at", "timezone_required", "run_at_out_of_range",
+    "invalid_list_cursor", "list_page_too_large", "list_page_key_unavailable",
     "invalid_schedule_id", "schedule_not_found", "schedule_not_cancellable",
     "coordination_unavailable",
     "invalid_recurring_target", "invalid_recurring_interval",
