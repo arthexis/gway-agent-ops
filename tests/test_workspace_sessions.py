@@ -142,3 +142,105 @@ def test_session_epoch_fences_reconnect(enabled):
         with pytest.raises(ValueError,match="epoch"):
             action()
     assert d.present(root,REPO)
+
+
+def test_missing_status_does_not_create_root_or_locks(tmp_path):
+    root = tmp_path / "absent"
+    with pytest.raises(FileNotFoundError):
+        s.status(SID, root=root)
+    assert not root.exists()
+    root.mkdir(mode=0o700)
+    (root / "workspace-sessions").mkdir(mode=0o700)
+    with pytest.raises(FileNotFoundError):
+        s.status(SID, root=root)
+    assert list((root / "workspace-sessions").iterdir()) == []
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_status_does_not_create_or_write_and_keeps_readers_compatible(enabled, monkeypatch, active):
+    import fcntl
+    import os
+    from pathlib import Path
+
+    _, root, box = enabled
+    open_(root)
+    if active:
+        decision(box, "reserved")
+        open_(root)
+    before = {str(p.relative_to(root)): (p.stat().st_mtime_ns, p.read_bytes())
+              for p in root.rglob("*") if p.is_file()}
+    registry = root / "workspace-sessions" / "registry.lock"
+    original_open, original_flock = os.open, fcntl.flock
+
+    def only_read(path, flags, *args, **kwargs):
+        assert flags & (os.O_CREAT | os.O_RDWR | os.O_WRONLY) == 0
+        return original_open(path, flags, *args, **kwargs)
+
+    def only_shared(fd, operation):
+        assert operation == fcntl.LOCK_SH | fcntl.LOCK_NB
+        return original_flock(fd, operation)
+
+    with monkeypatch.context() as guarded:
+        guarded.setattr(Path, "mkdir", lambda *a, **kw: pytest.fail("unexpected mkdir"))
+        guarded.setattr(type(box), "tx", lambda *a, **kw: pytest.fail("write transaction"))
+        guarded.setattr(os, "open", only_read)
+        guarded.setattr(fcntl, "flock", only_shared)
+        with background._read_lock(registry):
+            assert s.status(SID, root=root) == {
+                "session_id": SID, "repository": REPO,
+                "state": "reserved" if active else "pending", "scope": "watchtower",
+            }
+    assert {str(p.relative_to(root)): (p.stat().st_mtime_ns, p.read_bytes())
+            for p in root.rglob("*") if p.is_file()} == before
+
+
+def test_status_preserves_busy_behavior_and_can_read_during_mailbox_write_intent(enabled):
+    import sqlite3
+
+    _, root, box = enabled
+    open_(root)
+    with r.store(root).locked("repo:" + REPO):
+        assert s.status(SID, root=root)["state"] == "locked"
+    with background._lock(root / "workspace-sessions" / "registry.lock"):
+        with pytest.raises(BlockingIOError):
+            s.status(SID, root=root)
+    db = sqlite3.connect(box.path)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        assert s.status(SID, root=root)["state"] == "pending"
+    finally:
+        db.close()
+
+
+def test_status_fails_closed_if_journal_changes_before_projection(enabled, monkeypatch):
+    _, root, _ = enabled
+    open_(root)
+    load = d._load
+    calls = 0
+
+    def replaced(root, repo, **options):
+        nonlocal calls
+        row = load(root, repo, **options)
+        calls += 1
+        return row if calls == 1 else {**row, "digest": "f" * 64}
+
+    monkeypatch.setattr(d, "_load", replaced)
+    with pytest.raises(ValueError, match="workspace_session_identity_conflict"):
+        s.status(SID, root=root)
+
+
+def test_status_refuses_wal_without_creating_sidecars(enabled):
+    import sqlite3
+
+    _, root, box = enabled
+    open_(root)
+    db = sqlite3.connect(box.path)
+    try:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    finally:
+        db.close()
+    sidecars = [box.path.with_name(box.path.name + suffix) for suffix in ("-wal", "-shm")]
+    assert not any(p.exists() for p in sidecars)
+    with pytest.raises(ValueError, match="coordination_unavailable"):
+        s.status(SID, root=root)
+    assert not any(p.exists() for p in sidecars)

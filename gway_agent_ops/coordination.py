@@ -224,6 +224,53 @@ class Mailbox:
                        (identity,repo,secrets.token_hex(16),self.node,repository,nonce))
         return "pending", None
 
+    def read_external_state(self, repository, nonce):
+        """Observe an existing mailbox without creating it or taking a write transaction."""
+        repo, identity = external_keys(repository, nonce)
+        _private_directory(self.root, create=False)
+        try:
+            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            raise CoordinationError("coordination_unavailable") from None
+        try:
+            info = os.fstat(fd)
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                    and not info.st_mode & 0o077 and info.st_nlink == 1)
+            # This mailbox uses rollback journals. Refuse WAL here: a SQLite
+            # reader could otherwise initialize shared-memory sidecars.
+            header = os.pread(fd, 20, 0)
+            require(header[:16] == b"SQLite format 3\x00" and header[18:20] == b"\x01\x01")
+            db = sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro",
+                                 uri=True, timeout=0.5)
+            try:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                meta = (self.config["epoch"], self.node, json.dumps(sorted(self.config["members"])))
+                rows = [tuple(row) for row in db.execute("SELECT epoch,node,members FROM meta LIMIT 2")]
+                require(rows == [meta])
+                row = db.execute(
+                    "SELECT repo,node,repository,nonce,state FROM external_intents WHERE identity=?",
+                    (identity,),
+                ).fetchone()
+                if row is None:
+                    return "absent"
+                require((row["repo"], row["node"], row["repository"], row["nonce"]) ==
+                        (repo, self.node, repository, nonce))
+                state = row["state"]
+                require(state in ("pending", "reserved", "terminal", "released", "replayed"))
+                if state != "pending":
+                    return state
+                busy = db.execute("SELECT 1 FROM intent_contention WHERE identity=?",
+                                  (identity,)).fetchone()
+                return "contended" if busy else "pending"
+            finally:
+                db.close()
+        except sqlite3.Error:
+            raise CoordinationError("coordination_unavailable") from None
+        finally:
+            os.close(fd)
+
     def external_verify(self, repository, nonce, claim):
         repo, identity = external_keys(repository, nonce)
         with self.tx() as db:

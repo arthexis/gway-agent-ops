@@ -80,6 +80,21 @@ def _lock(path, *, nonblocking=False):
         os.close(fd)
 
 
+@contextlib.contextmanager
+def _read_lock(path):
+    """Share an existing writer lock without opening it for writes or creating it."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
+                or st.st_mode & 0o077 or st.st_nlink != 1):
+            fail("unsafe_task_file")
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
 def _atomic(path, record):
     tmp = path.with_name("." + uuid.uuid4().hex)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
