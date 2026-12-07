@@ -157,3 +157,43 @@ def test_v1_draft_schema_is_migrated_without_losing_paused_issues(path):
     with sqlite3.connect(path) as db:
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     assert recurring_store.get(new["id"], path=path)["id"] == new["id"]
+
+
+def test_get_reads_only_matching_definition_and_issue_rows(path, monkeypatch):
+    first = recurring_store.define("arthexis/ocpp-csms", "1h", title_prefix="[a]", path=path, now=NOW)
+    other = recurring_store.define("arthexis/ocpp-csms", "2h", title_prefix="[b]", path=path, now=NOW)
+    other_issue = "arthexis/ocpp-csms#347"
+    for issue in (other_issue, REF):
+        recurring_store.record_issue(first["id"], issue, NOW, title="[a] test", path=path, now=NOW)
+    recurring_store.record_issue(other["id"], other_issue, NOW, title="[b] test", path=path, now=NOW)
+    full = recurring_store.snapshot(path=path)
+    expected = {**first, "issues": [row for row in full["issues"] if row["definition_id"] == first["id"]]}
+    from contextlib import contextmanager
+    original = recurring_store._readonly
+    queries = []
+
+    @contextmanager
+    def traced(ledger):
+        with original(ledger) as db:
+            db.set_trace_callback(queries.append)
+            yield db
+
+    monkeypatch.setattr(recurring_store, "_readonly", traced)
+    assert recurring_store.get(first["id"], path=path) == expected
+    reads = [sql for sql in queries if sql.startswith("SELECT *")]
+    assert len(reads) == 2
+    assert all("WHERE" in sql and first["id"] in sql for sql in reads)
+    assert not any("FROM recurring_audit" in sql for sql in queries)
+    assert "BEGIN" in queries
+
+
+def test_get_retains_validation_and_schema_errors(path):
+    with pytest.raises(ValueError, match="^invalid_definition_id$"):
+        recurring_store.get("Z" * 64, path=path)
+    with pytest.raises(ValueError, match="^definition_not_found$"):
+        recurring_store.get("a" * 64, path=path)
+    recurring_store.define(REF, "1h", path=path, now=NOW)
+    with TaskLedger(path) as ledger:
+        ledger.db.execute("DROP TABLE recurring_audit")
+    with pytest.raises(ValueError, match="^recurring_schema_incomplete$"):
+        recurring_store.get("a" * 64, path=path)

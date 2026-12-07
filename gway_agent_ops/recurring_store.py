@@ -263,16 +263,24 @@ def _readonly(path):
         db.close()
 
 
+def _has_recurring_schema(db):
+    tables = {row[0] for row in db.execute("""
+        SELECT name FROM sqlite_master
+        WHERE type='table' AND name IN
+              ('recurring_definitions', 'recurring_issue_state', 'recurring_audit')
+    """)}
+    if "recurring_definitions" not in tables:
+        return False
+    if len(tables) != 3:
+        raise ValueError("recurring_schema_incomplete")
+    return True
+
+
 def snapshot(*, path):
-    """Pure existing-ledger read, never migration/WAL mutation."""
+    """Read the existing ledger, without changing schedule records or schema."""
     with _readonly(path) as db:
-        if not db.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
-                             AND name='recurring_definitions'""").fetchone():
+        if not _has_recurring_schema(db):
             return {"definitions": [], "issues": [], "audit": []}
-        for table in ("recurring_issue_state", "recurring_audit"):
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-                              (table,)).fetchone():
-                raise ValueError("recurring_schema_incomplete")
         return {
             "definitions": [dict(row) for row in db.execute(
                 "SELECT * FROM recurring_definitions ORDER BY id")],
@@ -287,8 +295,16 @@ def get(definition_id, *, path=None):
     if type(definition_id) is not str or len(definition_id) != 64 or any(
             char not in "0123456789abcdef" for char in definition_id):
         raise ValueError("invalid_definition_id")
-    data = snapshot(path=path or default_ledger_path())
-    for row in data["definitions"]:
-        if row["id"] == definition_id:
-            return {**row, "issues": [x for x in data["issues"] if x["definition_id"] == definition_id]}
+    with _readonly(path or default_ledger_path()) as db:
+        # Use one WAL snapshot for the definition and its ordered issue rows.
+        # Closing this read-only connection ends the transaction.
+        db.execute("BEGIN")
+        if _has_recurring_schema(db):
+            row = db.execute("SELECT * FROM recurring_definitions WHERE id=?",
+                             (definition_id,)).fetchone()
+            if row is not None:
+                issues = db.execute("""SELECT * FROM recurring_issue_state
+                                       WHERE definition_id=? ORDER BY issue""",
+                                    (definition_id,))
+                return {**dict(row), "issues": [dict(issue) for issue in issues]}
     raise ValueError("definition_not_found")
