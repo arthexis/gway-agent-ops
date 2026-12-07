@@ -116,8 +116,16 @@ a new job, or configure the existing owner policy when appropriate.
 task_start (operation, source, target, task_id, optional sha256/policy/extract),
 task_status, task_list and task_cancel. Mutations require the existing
 GWay Remote execute scope; no separate enablement is needed unless an owner
-has explicitly disabled remote mutations. The task list
-is bounded to the latest 100 records. No logs or source URLs are returned.
+has explicitly disabled remote mutations. Without arguments, `task_list`
+still returns at most the latest 100 receipts with `tasks` and `truncated`.
+Pass `limit` (1–100) for a page, then pass back `next_cursor` with the same
+limit; null means there is no next page. Ordering is newest creation time
+first, with ascending task IDs breaking ties. Receipts added ahead of a
+cursor do not shift the remaining pages; this is not a snapshot of each
+receipt's state. The listing is read-only even before the first task has
+run. It bounds result size by row count and does not add a database or
+index; it still scans existing receipt metadata for each page. No logs
+or source URLs are returned.
 
 ## Managed yield and continuation
 

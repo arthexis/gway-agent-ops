@@ -21,6 +21,7 @@ from .github_search import ASSIGNMENT_LIMIT, CURSOR_FORM, MAX_ASSIGNMENT_LIMIT
 from .observation import observe
 from .nonblocking import submit as issue_submit, release as issue_release
 from .result_recovery import report as recover_report
+from .task_list_contract import TASK_LIST_CURSOR, TASK_LIST_MAX
 
 MAX_MESSAGE = 65536
 REF = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$")
@@ -110,9 +111,12 @@ TOOLS += (
     {"name": "task_status", "description": "Read a background task receipt.",
      "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}},
          "required": ["task_id"], "additionalProperties": False}, "annotations": {"readOnlyHint": True}},
-    {"name": "task_list", "description": "List recent background task receipts.",
-     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
-     "annotations": {"readOnlyHint": True}},
+    {"name": "task_list", "description": (
+        "List recent background task receipts. Supply a limit for a page and pass back next_cursor."
+     ), "inputSchema": {"type": "object", "properties": {
+         "limit": {"type": "integer", "minimum": 1, "maximum": TASK_LIST_MAX},
+         "cursor": {"type": "string", "pattern": f"^{TASK_LIST_CURSOR}$"}},
+         "additionalProperties": False}, "annotations": {"readOnlyHint": True}},
     {"name": "task_cancel", "description": "Request background task cancellation; requires gway:execute.",
      "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}},
          "required": ["task_id"], "additionalProperties": False}, "annotations": {"readOnlyHint": False}},
@@ -163,7 +167,9 @@ def call_tool(name, args, *, trace_id=None):
                 raise ValueError("invalid_arguments")
             return background.start(**args)
         if name == "task_list":
-            return background.list_tasks()
+            if ("limit" in args and args["limit"] is None) or ("cursor" in args and args["cursor"] is None):
+                raise ValueError("invalid_arguments")
+            return background.list_tasks(**args)
         if name == "task_status":
             return background.status(args["task_id"])
         return background.cancel(args["task_id"])

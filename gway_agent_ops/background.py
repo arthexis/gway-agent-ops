@@ -10,9 +10,11 @@ import contextlib
 import ctypes
 import fcntl
 import hashlib
+import heapq
 import http.client
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -20,6 +22,7 @@ import shutil
 import socket
 import ssl
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -31,6 +34,7 @@ from urllib.parse import urlsplit
 from .dispatch import _private_directory
 from .runtime import systemd_user_environment
 from .slow_mode import resource_properties
+from .task_list_contract import TASK_LIST_CURSOR, TASK_LIST_DEFAULT_PAGE, TASK_LIST_MAX
 
 STATE = Path.home() / ".local/share/gway-agent-ops/background"
 CONFIG = Path.home() / ".config/gway-agent-ops/background.json"
@@ -416,9 +420,56 @@ def _all_tasks():
     return rows
 
 
-def list_tasks():
-    rows = sorted(_all_tasks(), key=lambda row: row["created_at"], reverse=True)
-    return {"tasks": rows[:100], "truncated": len(rows) > 100}
+def _read_task_rows():
+    """Stream existing receipts without creating directories or lock files."""
+    try:
+        _private_directory(STATE, create=False)
+    except FileNotFoundError:
+        return
+    for path in STATE.iterdir():
+        if ID.fullmatch(path.name):
+            _private_directory(path, create=False)
+            row = _public(_read(path / "record.json"))
+            created = row.get("created_at")
+            if (row.get("task_id") != path.name or type(created) not in (int, float)
+                    or not 0 <= created <= sys.float_info.max):
+                fail("invalid_task_record")
+            yield row
+
+
+def _task_list_cursor(cursor):
+    if type(cursor) is not str or not re.fullmatch(TASK_LIST_CURSOR, cursor):
+        fail("invalid_task_cursor")
+    _, packed, task_id = cursor.split(".")
+    created = struct.unpack(">d", bytes.fromhex(packed))[0]
+    if not math.isfinite(created) or created < 0:
+        fail("invalid_task_cursor")
+    return -created, task_id
+
+
+def _task_list_key(row):
+    # The original tie-breaker was ascending task ID after descending creation time.
+    return -float(row["created_at"]), row["task_id"]
+
+
+def list_tasks(*, limit=None, cursor=None):
+    paged = limit is not None or cursor is not None
+    if limit is None:
+        limit = TASK_LIST_DEFAULT_PAGE if paged else TASK_LIST_MAX
+    if type(limit) is not int or not 1 <= limit <= TASK_LIST_MAX:
+        fail("invalid_task_list_limit")
+    after = _task_list_cursor(cursor) if cursor is not None else None
+    eligible = (row for row in _read_task_rows() if after is None or _task_list_key(row) > after)
+    rows = heapq.nsmallest(limit + 1, eligible, key=_task_list_key)
+    truncated = len(rows) > limit
+    result = {"tasks": rows[:limit], "truncated": truncated}
+    if paged:
+        last = rows[limit - 1] if truncated else None
+        result["next_cursor"] = (
+            f'v1.{struct.pack(">d", last["created_at"]).hex()}.{last["task_id"]}'
+            if last else None
+        )
+    return result
 
 
 def cancel(task_id):
