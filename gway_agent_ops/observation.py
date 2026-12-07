@@ -46,7 +46,7 @@ def display_acceptances(root):
 
 
 def observe(ref: str, at: str, *, state_dir: Path | None = None,
-            _display_acceptances=None) -> dict:
+            _display_acceptances=None, _include_progress=True) -> dict:
     if not isinstance(ref, str) or not ISSUE.fullmatch(ref):
         raise ValueError("invalid_issue_ref")
     if not isinstance(at, str):
@@ -168,10 +168,29 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None,
                 **admission, **_provenance(root, ref, at)}
     result = {"issue": ref, "at": at, "state": "accepted", **admission,
               **_provenance(root, ref, at), **native_wait_projection(root,ref,at)}
-    progress = read_progress(ref, at, state_dir=root)
+    progress = read_progress(ref, at, state_dir=root) if _include_progress else None
     if progress is not None:
         result["progress"] = progress
     return result
+
+
+def observe_summary(ref: str, at: str, *, state_dir: Path | None = None) -> dict:
+    """Bounded projection of an exact invocation; never return its report."""
+    if not isinstance(ref, str) or len(ref) > 220:
+        raise ValueError("invalid_issue_ref")
+    if not isinstance(at, str) or len(at) > 27:
+        raise ValueError("invalid_timestamp")
+    full = observe(ref, at, state_dir=state_dir, _include_progress=False)
+    return {
+        "schema": "agentops/observe-summary/v1",
+        "issue": full["issue"],
+        "at": full["at"],
+        "state": full["state"],
+        **{key: full[key] for key in (
+            "delivery_attempted", "delivery_confirmed", "execution_terminal",
+            "request_terminal", "segment_terminal", "reported",
+        ) if type(full.get(key)) is bool},
+    }
 
 
 def _pending_request(root: Path, ref: str, at: str) -> dict:

@@ -223,3 +223,16 @@ def test_transport_trace_is_separate_from_caller_arguments():
     with patch.object(mcp_stdio,"issue_submit") as submit:
         assert mcp_stdio.handle(request)["result"]["isError"]
         submit.assert_not_called()
+
+
+class ObserveSummaryMcpTests(unittest.TestCase):
+    def test_explicit_boolean_does_not_change_legacy(self):
+        from unittest.mock import patch
+        from gway_agent_ops import mcp_stdio
+        args = {"ref": "arthexis/example#3", "at": "2026-10-13T15:00:00Z"}
+        with patch.object(mcp_stdio, "observe") as full, patch.object(mcp_stdio, "observe_summary") as summary:
+            self.assertIs(mcp_stdio.call_tool("observe", args), full.return_value)
+            self.assertIs(mcp_stdio.call_tool("observe", {**args, "summary_only": False}), full.return_value)
+            self.assertIs(mcp_stdio.call_tool("observe", {**args, "summary_only": True}), summary.return_value)
+            with self.assertRaisesRegex(ValueError, "invalid_arguments"):
+                mcp_stdio.call_tool("observe", {**args, "summary_only": 1})

@@ -18,7 +18,7 @@ from .executor import ExecutionError, preview as issue_preview
 from .issue_views import list_issue_page, list_issues
 from .github_issues import IssueRejected
 from .github_search import ASSIGNMENT_LIMIT, CURSOR_FORM, MAX_ASSIGNMENT_LIMIT
-from .observation import observe
+from .observation import observe, observe_summary
 from .list_paging import PAGE_PROPERTIES, RECURRING_SECTIONS
 from .nonblocking import submit as issue_submit, release as issue_release
 from .result_recovery import report as recover_report
@@ -89,9 +89,10 @@ TOOLS = (
      "inputSchema": {"type": "object", "properties": {"ref": {"type": "string"},
                      "at": {"type": "string"}}, "required": ["ref", "at"],
                      "additionalProperties": False}},
-    {"name": "observe", "description": "Observe an existing frozen issue invocation.",
+    {"name": "observe", "description": "Observe an existing frozen issue invocation. Use summary_only=true for state and delivery without the report.",
      "inputSchema": {"type": "object", "properties": {"ref": {"type": "string"},
-                     "at": {"type": "string"}}, "required": ["ref", "at"],
+                     "at": {"type": "string"}, "summary_only": {"type": "boolean", "default": False}},
+                     "required": ["ref", "at"],
                      "additionalProperties": False}},
 )
 TOOLS = tuple({**tool, "annotations": {"readOnlyHint": tool["name"] not in (
@@ -251,7 +252,10 @@ def call_tool(name, args, *, trace_id=None):
     if name == "observe":
         if type(args["at"]) is not str:
             raise ValueError("invalid_timestamp")
-        return observe(args["ref"], args["at"])
+        summary_only = args.get("summary_only", False)
+        if type(summary_only) is not bool:
+            raise ValueError("invalid_arguments")
+        return (observe_summary if summary_only else observe)(args["ref"], args["at"])
     raise ValueError("invalid_tool")
 
 
