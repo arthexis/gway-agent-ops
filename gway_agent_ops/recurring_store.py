@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
+from .list_paging import DEFAULT_LIMIT, page_args, page_result
 from .recurring_policy import RecurringPolicy
 from .scheduler import ledger_path as default_ledger_path
 from .task_ledger import TaskLedger
@@ -289,6 +290,38 @@ def snapshot(*, path):
             "audit": [dict(row) for row in db.execute(
                 "SELECT * FROM recurring_audit ORDER BY id")]
         }
+
+
+# SQL identifiers are fixed here; callers provide only parameter values.
+_PAGE_TABLES = {
+    "definitions": ("recurring_definitions", ("id",)),
+    "issues": ("recurring_issue_state", ("definition_id", "issue")),
+    "audit": ("recurring_audit", ("id",)),
+}
+
+
+def list_page(section, *, limit=DEFAULT_LIMIT, cursor=None, path=None):
+    """Seek within one section; never read other sections' rows."""
+    if type(section) is not str or section not in _PAGE_TABLES:
+        raise ValueError("invalid_arguments")
+    after = page_args(section, limit, cursor)
+    table, keys = _PAGE_TABLES[section]
+    order = ",".join(keys)
+    sql = f"SELECT * FROM {table}"
+    if after:
+        placeholders = ",".join("?" for _ in keys)
+        sql += f" WHERE ({order}) > ({placeholders})"
+    sql += f" ORDER BY {order} LIMIT ?"
+    rows = []
+    try:
+        with _readonly(path or default_ledger_path()) as db:
+            db.execute("BEGIN")
+            if _has_recurring_schema(db):
+                rows = [dict(row) for row in db.execute(sql, (*after, limit + 1))]
+    except FileNotFoundError:
+        pass
+    key = tuple(rows[limit - 1][column] for column in keys) if len(rows) > limit else None
+    return page_result(section, rows[:limit], key=key)
 
 
 def get(definition_id, *, path=None):

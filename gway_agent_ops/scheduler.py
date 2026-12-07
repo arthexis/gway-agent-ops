@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .dispatch import ISSUE, timestamp
+from .list_paging import DEFAULT_LIMIT, page_args, page_result
 from .task_ledger import TaskLedger
 from .pickup_budget import read_live_budgets
 from .pickup_policy import budget_decision
@@ -123,6 +124,7 @@ def _ensure(db):
         if name not in names:
             db.execute("ALTER TABLE schedules ADD COLUMN " + name + " " + ddl)
     db.execute("CREATE INDEX IF NOT EXISTS schedules_due ON schedules(state,run_at)")
+    db.execute("CREATE INDEX IF NOT EXISTS schedules_page ON schedules(run_at,schedule_id)")
 
 
 def _row(db, schedule_id):
@@ -191,6 +193,23 @@ def list_schedules(*, ledger_path=None, observer=None):
         records = [dict(row) for row in db.execute(
             "SELECT * FROM schedules ORDER BY run_at,schedule_id")]
     return [_inspect_record(record, observer=observer) for record in records]
+
+
+def list_schedule_page(*, limit=DEFAULT_LIMIT, cursor=None, ledger_path=None, observer=None):
+    """Read a bounded page, closing SQLite before looking up execution evidence."""
+    after = page_args("schedules", limit, cursor)
+    sql = "SELECT * FROM schedules"
+    if after:
+        sql += " WHERE (run_at,schedule_id) > (?,?)"
+    sql += " ORDER BY run_at,schedule_id LIMIT ?"
+    try:
+        with _read_db(globals()["ledger_path"](ledger_path)) as db:
+            rows = [dict(row) for row in db.execute(sql, (*after, limit + 1))]
+    except FileNotFoundError:
+        rows = []
+    key = (rows[limit - 1]["run_at"], rows[limit - 1]["schedule_id"]) if len(rows) > limit else None
+    records = [_inspect_record(row, observer=observer) for row in rows[:limit]]
+    return page_result("schedules", records, key=key)
 
 
 def get(schedule_id, *, ledger_path=None):
