@@ -180,6 +180,8 @@ def install_rpi_profile(path):
 def main(argv=None):
     p = argparse.ArgumentParser(prog='agent terminal')
     sp = p.add_subparsers(dest='action', required=True)
+    inline = sp.add_parser('inline', help='experimental inline PTY broker (separate from managed sessions)')
+    inline.add_argument('arguments', nargs=argparse.REMAINDER)
     op = sp.add_parser('open', help='open or attach an interactive Codex terminal')
     op.add_argument('name')
     op.add_argument('--thread', help='resume this Codex thread UUID when creating a session')
@@ -193,6 +195,10 @@ def main(argv=None):
     sp_send.add_argument('command')
     args = p.parse_args(argv)
     try:
+        if args.action == 'inline':
+            from . import inline_terminal
+            inline_terminal.main(args.arguments)
+            return 0
         if args.action == 'rpi-install':
             backup = install_rpi_profile(Path.home() / '.profile')
             print('RPi Connect login startup already configured.' if backup is None else f'RPi Connect login startup configured; backup: {backup}')
@@ -229,6 +235,6 @@ def main(argv=None):
         attach_env = os.environ.copy()
         attach_env.pop('TMUX', None)
         return subprocess.call(['tmux', '-L', SOCKET, 'attach-session', '-t', '=' + args.name], env=attach_env)
-    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+    except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         print('agent terminal: ' + str(exc), file=sys.stderr)
         return 1
