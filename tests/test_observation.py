@@ -118,3 +118,41 @@ class ObservationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ObservationSummaryTests(unittest.TestCase):
+    def test_summary_is_read_only_and_skips_progress(self):
+        from unittest.mock import patch
+        from gway_agent_ops.observation import observe_summary
+        issue, at = "arthexis/example#3", "2026-10-13T15:00:00.000000Z"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "missing"
+            unknown = observe_summary(issue, at, state_dir=root)
+            self.assertEqual(unknown["state"], "unknown")
+            self.assertFalse(root.exists())
+            root.mkdir()
+            ledger = root / "accepted.jsonl"
+            ledger.write_text(json.dumps({"issue": issue, "at": at}) + "\n")
+            before = ledger.read_bytes()
+            with patch("gway_agent_ops.observation.read_progress") as progress:
+                full = observe(issue, at, state_dir=root)
+                progress.assert_called_once()
+                progress.reset_mock()
+                accepted = observe_summary(issue, at, state_dir=root)
+                progress.assert_not_called()
+            self.assertEqual(accepted["state"], full["state"])
+            self.assertNotIn("progress", accepted)
+            self.assertEqual(ledger.read_bytes(), before)
+
+    def test_summary_never_includes_findings_or_freeform_extras(self):
+        from unittest.mock import patch
+        from gway_agent_ops.observation import observe_summary
+        issue, at = "arthexis/example#3", "2026-10-13T15:00:00.000000Z"
+        report = dict(issue=issue, at=at, state="finished", delivery_confirmed=False,
+                      execution_terminal=True, findings={"summary": "synthetic"},
+                      progress={"text": "synthetic"}, source="private source")
+        with patch("gway_agent_ops.observation.observe", return_value=report):
+            result = observe_summary(issue, at)
+        self.assertEqual(result, dict(schema="agentops/observe-summary/v1",
+                                     issue=issue, at=at, state="finished",
+                                     delivery_confirmed=False, execution_terminal=True))

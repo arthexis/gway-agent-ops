@@ -907,3 +907,10 @@ shell remains available. SSH and nested tmux shells do not auto-attach. Set
 shell or prove an RPi Connect browser session has been exercised. To undo,
 remove only the block between `BEGIN GWAY RPI CONNECT TERMINAL` and its END
 marker from `~/.profile`, preserving other changes.
+
+For MCP, `agentops__observe` accepts optional `summary_only: true` for an
+exact issue and dispatch timestamp. This read returns a versioned summary
+with state and available execution/delivery booleans, not the report,
+findings, provenance or progress. A missing flag means the state did not
+provide that information; it is not a negative confirmation.
+Full observations are unchanged when the option is omitted or false.
