@@ -48,13 +48,14 @@ def request(path, payload):
     return s
 
 
-def serve(path, command):
+def serve(path, command, rows, cols):
     listener = socket.socket(socket.AF_UNIX)
     listener.bind(str(path))
     os.chmod(path, 0o600)
     listener.listen(8)
     pid, master = pty.fork()
     if pid == 0:
+        termios.tcsetwinsize(sys.stdin.fileno(), (rows, cols))
         os.execvp(command[0], command)
     client = None
     backlog = bytearray()
@@ -149,7 +150,7 @@ def serve(path, command):
 def attach(path):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError('attach requires a terminal')
-    s = request(path, {'action': 'attach'})
+    s = None
     old = termios.tcgetattr(sys.stdin)
     def resize(*_):
         size = os.get_terminal_size(sys.stdin.fileno())
@@ -162,6 +163,7 @@ def attach(path):
     previous = signal.signal(signal.SIGWINCH, resize)
     try:
         tty.setraw(sys.stdin.fileno())
+        s = request(path, {'action': 'attach'})
         resize()
         while True:
             ready, _, _ = select.select([sys.stdin, s], [], [])
@@ -184,7 +186,8 @@ def attach(path):
     finally:
         termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old)
         signal.signal(signal.SIGWINCH, previous)
-        s.close()
+        if s is not None:
+            s.close()
 
 
 def main(argv=None):
@@ -204,9 +207,16 @@ def main(argv=None):
         if path.exists():
             raise RuntimeError('session socket already exists; inspect it before removal')
         command = args.command or ['codex', '--no-alt-screen']
-        process = subprocess.Popen([sys.executable, __file__, '_serve', args.name, *command],
-                         start_new_session=True, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            size = os.get_terminal_size(sys.stdin.fileno())
+            rows, cols = size.lines or 24, size.columns or 80
+        except OSError:
+            rows, cols = 24, 80
+        process = subprocess.Popen(
+            [sys.executable, __file__, '_serve', args.name, str(rows), str(cols), *command],
+            start_new_session=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
         for _ in range(100):
             if process.poll() is not None:
                 raise RuntimeError('broker failed to start (session may already exist)')
@@ -228,8 +238,8 @@ def main(argv=None):
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) >= 4 and sys.argv[1] == '_serve':
-            serve(path_for(sys.argv[2]), sys.argv[3:])
+        if len(sys.argv) >= 6 and sys.argv[1] == '_serve':
+            serve(path_for(sys.argv[2]), sys.argv[5:], int(sys.argv[3]), int(sys.argv[4]))
         else:
             main()
     except (ValueError, OSError, RuntimeError) as exc:

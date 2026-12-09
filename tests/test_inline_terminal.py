@@ -3,6 +3,7 @@ import pty
 import select
 import subprocess
 import sys
+import termios
 import time
 
 
@@ -40,3 +41,36 @@ def test_broker_input_injection_and_detached_replay(tmp_path):
         os.close(master)
     finally:
         run('stop', 'test')
+
+
+def test_child_has_terminal_size_before_first_attach(tmp_path):
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(tmp_path))
+    base = [sys.executable, '-m', 'gway_agent_ops.cli', 'terminal', 'inline']
+    size_file = tmp_path / 'initial-size'
+    probe = '''
+import os
+import pathlib
+import sys
+import time
+
+output = pathlib.Path(sys.argv[1])
+pending = output.with_suffix('.pending')
+pending.write_text(str(tuple(os.get_terminal_size())))
+pending.replace(output)
+time.sleep(10)
+'''
+    master, slave = pty.openpty()
+    try:
+        termios.tcsetwinsize(slave, (37, 113))
+        subprocess.run(
+            base + ['start', 'test', sys.executable, '-c', probe, str(size_file)],
+            stdin=slave, env=env, check=True, capture_output=True, timeout=5,
+        )
+        deadline = time.monotonic() + 4
+        while not size_file.exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert size_file.read_text() == '(113, 37)'
+    finally:
+        os.close(master)
+        os.close(slave)
+        subprocess.run(base + ['stop', 'test'], env=env, capture_output=True, timeout=5)
