@@ -1,6 +1,7 @@
 import os
 import pty
 import select
+import socket
 import subprocess
 import sys
 import termios
@@ -107,17 +108,11 @@ def test_inline_mirrors_output_and_promotes_viewer(tmp_path):
                 request(path, {'action': 'inject', 'text': 'injected output\n'}).close()
                 receive(first, b'injected output')
                 receive(second, b'injected output')
-                first.shutdown(2)
-                assert first.recv(4096) == b''
-                # An EOF on the first client is handled before subsequent input.
-                deadline = time.monotonic() + 4
-                while time.monotonic() < deadline:
-                    second.sendall(b'promoted output\n')
-                    if select.select([second], [], [], .1)[0]:
-                        receive(second, b'promoted output')
-                        break
-                else:
-                    raise AssertionError('remaining viewer did not become controller')
+                first.shutdown(socket.SHUT_WR)
+                while first.recv(4096):
+                    pass
+                second.sendall(b'promoted output\n')
+                receive(second, b'promoted output')
     finally:
         subprocess.run(base + ['stop', 'test'], env=env, check=True,
                        capture_output=True, timeout=5)
