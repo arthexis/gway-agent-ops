@@ -48,16 +48,22 @@ idempotent admission remain mandatory. Node labels now designate automatic picku
 `agent terminal inline start trial` starts an experimental PTY broker running
 `codex --no-alt-screen`. Attach using `agent terminal inline attach trial`;
 Ctrl-] detaches, and `agent terminal inline stop trial` ends it. Inline sessions
-are independent of the managed tmux sessions and the `terminal` shortcut.
+are independent of the managed tmux sessions. The optional `bin/terminal`
+shortcut starts or attaches to the inline `desk` session.
+
+Multiple terminals share the output. The oldest attachment controls keyboard
+input and the PTY size. When it detaches, the next attachment takes over.
+Use `terminal --once` (or `agent terminal inline attach NAME --once`) to
+require an exclusive attachment until you detach. Use `terminal --status`
+(or `agent terminal inline status`) to list sessions and attachment counts.
 
 `agent terminal inline inject NAME TEXT` writes raw input without checking the
 composer or whether Codex is busy. It is for experiments only; arguments are
 visible to local process inspection, so never pass secrets. The existing
 `agent terminal send`, `active`, and `voice` commands cannot target inline
-sessions. Detached output is replayed as raw bytes (up to 1 MiB), not as a
-reconstructed screen; reconnection may require a redraw. Only one client can
-attach at a time. This prototype does not yet provide stale-socket recovery,
-reliable slow-client handling, or crash recovery.
+sessions. New attachments receive up to 1 MiB of recent raw output. A redraw
+may be needed to reconstruct the screen. Slow attachments may be disconnected.
+Stale socket cleanup and crash recovery remain manual.
 
 - `scripts/gway/agent_alert.py`: file/Twilio-backed urgent attention bridge.
 - `bin/agent-alert`: repo-local launcher for the agent alert script.

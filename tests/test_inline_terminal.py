@@ -74,3 +74,79 @@ time.sleep(10)
         os.close(master)
         os.close(slave)
         subprocess.run(base + ['stop', 'test'], env=env, capture_output=True, timeout=5)
+
+
+def test_inline_mirrors_output_and_promotes_viewer(tmp_path):
+    from gway_agent_ops.inline_terminal import request
+
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(tmp_path))
+    base = [sys.executable, '-m', 'gway_agent_ops.cli', 'terminal', 'inline']
+    path = tmp_path / 'inline-terminal-prototype' / 'test.sock'
+
+    def receive(client, expected):
+        client.settimeout(4)
+        data = b''
+        while expected not in data:
+            chunk = client.recv(4096)
+            assert chunk
+            data += chunk
+        return data
+
+    subprocess.run(base + ['start', 'test', '/bin/cat'], env=env,
+                   check=True, capture_output=True, timeout=5)
+    try:
+        with request(path, {'action': 'attach', 'attachment': 'first'}) as first:
+            first.sendall(b'initial output\n')
+            receive(first, b'initial output')
+            with request(path, {'action': 'attach', 'attachment': 'second'}) as second:
+                receive(second, b'initial output')
+                second.sendall(b'viewer input\n')
+                first.sendall(b'live output\n')
+                receive(first, b'live output')
+                assert b'viewer input' not in receive(second, b'live output')
+                request(path, {'action': 'inject', 'text': 'injected output\n'}).close()
+                receive(first, b'injected output')
+                receive(second, b'injected output')
+                first.shutdown(2)
+                assert first.recv(4096) == b''
+                # An EOF on the first client is handled before subsequent input.
+                deadline = time.monotonic() + 4
+                while time.monotonic() < deadline:
+                    second.sendall(b'promoted output\n')
+                    if select.select([second], [], [], .1)[0]:
+                        receive(second, b'promoted output')
+                        break
+                else:
+                    raise AssertionError('remaining viewer did not become controller')
+    finally:
+        subprocess.run(base + ['stop', 'test'], env=env, check=True,
+                       capture_output=True, timeout=5)
+
+
+def test_exclusive_attachment_and_status(tmp_path):
+    import pytest
+
+    from gway_agent_ops.inline_terminal import request
+
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(tmp_path))
+    base = [sys.executable, '-m', 'gway_agent_ops.cli', 'terminal', 'inline']
+    path = tmp_path / 'inline-terminal-prototype' / 'test.sock'
+
+    def run(*args):
+        return subprocess.run(base + list(args), env=env, check=True,
+                              capture_output=True, timeout=5).stdout
+
+    assert run('status') == b'No inline sessions.\n'
+    run('start', 'test', '/bin/cat')
+    try:
+        assert b'test\t0\tshared' in run('status')
+        with request(path, {'action': 'attach', 'attachment': 'first', 'once': True}):
+            assert b'test\t1\texclusive' in run('status')
+            with pytest.raises(RuntimeError, match='already attached'):
+                request(path, {'action': 'attach', 'attachment': 'second'})
+        with request(path, {'action': 'attach', 'attachment': 'shared'}):
+            assert b'test\t1\tshared' in run('status')
+            with pytest.raises(RuntimeError, match='already attached'):
+                request(path, {'action': 'attach', 'attachment': 'exclusive', 'once': True})
+    finally:
+        run('stop', 'test')

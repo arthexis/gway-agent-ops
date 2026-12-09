@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+
+agent=${GWAY_TERMINAL_AGENT:-agent}
+name=desk
+runtime=${XDG_RUNTIME_DIR:-/tmp/inline-terminal-$(id -u)}
+socket=$runtime/inline-terminal-prototype/$name.sock
+once=
+if [ "${1-}" = --once ]; then
+    once=--once
+    shift
+fi
+case ${1-} in
+    -h|--help)
+        printf '%s\n' 'Usage: terminal [--once] [--thread UUID]' '       terminal --status' 'Ctrl-] detaches.'
+        exit 0
+        ;;
+    --status)
+        if [ "$#" -eq 1 ] && [ -z "$once" ]; then
+            exec "$agent" terminal inline status
+        fi
+        ;;
+    --thread)
+        if [ "$#" -eq 2 ]; then
+            if [ -e "$socket" ]; then
+                printf '%s\n' 'terminal: desk already exists; cannot select a thread' >&2
+                exit 1
+            fi
+            "$agent" terminal inline start "$name" codex --no-alt-screen resume "$2"
+            shift 2
+        fi
+        ;;
+esac
+if [ "$#" -ne 0 ]; then
+    printf '%s\n' 'terminal: see terminal --help for usage' >&2
+    exit 2
+fi
+if [ ! -e "$socket" ]; then
+    "$agent" terminal inline start "$name"
+fi
+if [ -n "$once" ]; then
+    exec "$agent" terminal inline attach "$name" --once
+fi
+exec "$agent" terminal inline attach "$name"

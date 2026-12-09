@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Experimental single-client PTY relay. Not a replacement for agent terminal."""
+"""Experimental PTY relay. Not a replacement for agent terminal."""
 import argparse
 import fcntl
 import json
@@ -15,6 +15,7 @@ import sys
 import termios
 import time
 import tty
+import uuid
 from pathlib import Path
 
 ROOT = Path(os.environ.get('XDG_RUNTIME_DIR', f'/tmp/inline-terminal-{os.getuid()}')) / 'inline-terminal-prototype'
@@ -32,20 +33,50 @@ def path_for(name):
     return ROOT / (name + '.sock')
 
 
+def connect_request(path, payload):
+    connection = socket.socket(socket.AF_UNIX)
+    connection.settimeout(3)
+    try:
+        connection.connect(str(path))
+        connection.sendall(json.dumps(payload).encode() + b'\n')
+        reply = bytearray()
+        while not reply.endswith(b'\n'):
+            part = connection.recv(1)
+            if not part:
+                raise RuntimeError('broker disconnected')
+            reply.extend(part)
+        response = json.loads(reply)
+        if not response.get('ok'):
+            raise RuntimeError(response.get('error', 'broker error'))
+        connection.settimeout(None)
+        return connection, response
+    except BaseException:
+        connection.close()
+        raise
+
+
 def request(path, payload):
-    s = socket.socket(socket.AF_UNIX)
-    s.connect(str(path))
-    s.sendall(json.dumps(payload).encode() + b'\n')
-    reply = b''
-    while not reply.endswith(b'\n'):
-        part = s.recv(1)
-        if not part:
-            raise RuntimeError('broker disconnected')
-        reply += part
-    response = json.loads(reply)
-    if not response.get('ok'):
-        raise RuntimeError(response.get('error', 'broker error'))
-    return s
+    connection, _ = connect_request(path, payload)
+    return connection
+
+
+def show_status():
+    if not ROOT.exists():
+        print('No inline sessions.')
+        return
+    sessions = sorted(path for path in ROOT.glob('*.sock') if NAME.fullmatch(path.stem))
+    if not sessions:
+        print('No inline sessions.')
+        return
+    print('SESSION\tATTACHMENTS\tMODE')
+    for path in sessions:
+        try:
+            connection, response = connect_request(path_for(path.stem), {'action': 'status'})
+            with connection:
+                mode = 'exclusive' if response['exclusive'] else 'shared'
+                print(f"{path.stem}\t{response['attachments']}\t{mode}")
+        except (OSError, RuntimeError, ValueError, KeyError):
+            print(f'{path.stem}\tunknown\tstatus unavailable')
 
 
 def serve(path, command, rows, cols):
@@ -57,11 +88,25 @@ def serve(path, command, rows, cols):
     if pid == 0:
         termios.tcsetwinsize(sys.stdin.fileno(), (rows, cols))
         os.execvp(command[0], command)
-    client = None
+    clients = {}
+    exclusive = False
     backlog = bytearray()
     try:
         while True:
-            ready, _, _ = select.select([listener, master] + ([client] if client else []), [], [], 1)
+            ready, _, _ = select.select([listener, master, *clients], [], [], 1)
+            controller = next(iter(clients), None)
+            for client in list(clients):
+                if client not in ready:
+                    continue
+                try:
+                    data = client.recv(65536)
+                except OSError:
+                    data = b''
+                if not data:
+                    del clients[client]
+                    client.close()
+                elif client is controller:
+                    os.write(master, data)
             if listener in ready:
                 conn, _ = listener.accept()
                 conn.settimeout(1)
@@ -82,14 +127,28 @@ def serve(path, command, rows, cols):
                         conn.close()
                         os.kill(pid, signal.SIGHUP)
                         break
-                    elif action == 'attach' and client is None:
+                    elif action == 'status':
+                        status = {'ok': True, 'attachments': len(clients),
+                                  'exclusive': bool(clients) and exclusive}
+                        conn.sendall(json.dumps(status).encode() + b'\n')
+                        conn.close()
+                    elif action == 'attach':
+                        once = msg.get('once') is True
+                        if clients and (exclusive or once):
+                            conn.sendall(b'{"ok":false,"error":"session already attached"}\n')
+                            conn.close()
+                            continue
                         conn.sendall(b'{"ok":true}\n')
-                        conn.settimeout(None)
-                        client = conn
-                        if backlog:
-                            client.sendall(backlog)
-                            backlog.clear()
+                        conn.sendall(backlog)
+                        conn.settimeout(0.1)
+                        if not clients:
+                            exclusive = once
+                        clients[conn] = msg.get('attachment')
                     elif action == 'resize':
+                        if not clients or msg.get('attachment') != next(iter(clients.values())):
+                            conn.sendall(b'{"ok":true}\n')
+                            conn.close()
+                            continue
                         rows, cols = int(msg['rows']), int(msg['cols'])
                         if not (1 <= rows <= 1000 and 1 <= cols <= 1000):
                             raise ValueError('invalid size')
@@ -105,10 +164,10 @@ def serve(path, command, rows, cols):
                         conn.sendall(b'{"ok":true}\n')
                         conn.close()
                     else:
-                        raise ValueError('unknown action or already attached')
+                        raise ValueError('unknown action')
                 except (ValueError, KeyError, OSError, json.JSONDecodeError):
                     try:
-                        conn.sendall(b'{"ok":false,"error":"invalid request or already attached"}\n')
+                        conn.sendall(b'{"ok":false,"error":"invalid request"}\n')
                     except OSError:
                         pass
                     conn.close()
@@ -119,51 +178,46 @@ def serve(path, command, rows, cols):
                     break
                 if not data:
                     break
-                if client:
+                backlog.extend(data)
+                if len(backlog) > MAX_BACKLOG:
+                    del backlog[:-MAX_BACKLOG]
+                for client in list(clients):
                     try:
                         client.sendall(data)
                     except OSError:
+                        del clients[client]
                         client.close()
-                        client = None
-                        backlog.extend(data)
-                else:
-                    backlog.extend(data)
-                if len(backlog) > MAX_BACKLOG:
-                    del backlog[:-MAX_BACKLOG]
-            if client and client in ready:
-                data = client.recv(65536)
-                if data:
-                    os.write(master, data)
-                else:
-                    client.close()
-                    client = None
             if os.waitpid(pid, os.WNOHANG)[0]:
                 break
     finally:
-        if client:
+        for client in clients:
             client.close()
         listener.close()
         os.close(master)
         path.unlink(missing_ok=True)
 
 
-def attach(path):
+def attach(path, once=False):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError('attach requires a terminal')
     s = None
+    attachment = uuid.uuid4().hex
     old = termios.tcgetattr(sys.stdin)
     def resize(*_):
         size = os.get_terminal_size(sys.stdin.fileno())
         if not size.lines or not size.columns:
             return
         try:
-            request(path, {'action': 'resize', 'rows': size.lines, 'cols': size.columns}).close()
+            request(path, {
+                'action': 'resize', 'attachment': attachment,
+                'rows': size.lines, 'cols': size.columns,
+            }).close()
         except OSError:
             pass
     previous = signal.signal(signal.SIGWINCH, resize)
     try:
         tty.setraw(sys.stdin.fileno())
-        s = request(path, {'action': 'attach'})
+        s = request(path, {'action': 'attach', 'attachment': attachment, 'once': once})
         resize()
         while True:
             ready, _, _ = select.select([sys.stdin, s], [], [])
@@ -196,12 +250,18 @@ def main(argv=None):
     start = sub.add_parser('start')
     start.add_argument('name')
     start.add_argument('command', nargs=argparse.REMAINDER)
+    sub.add_parser('status', help='list inline sessions and attachment counts')
     for action in ('attach', 'inject', 'stop'):
         p = sub.add_parser(action)
         p.add_argument('name')
-        if action == 'inject':
+        if action == 'attach':
+            p.add_argument('--once', action='store_true', help='require exclusive attachment')
+        elif action == 'inject':
             p.add_argument('text')
     args = parser.parse_args(argv)
+    if args.action == 'status':
+        show_status()
+        return
     path = path_for(args.name)
     if args.action == 'start':
         if path.exists():
@@ -229,7 +289,7 @@ def main(argv=None):
             raise RuntimeError('broker did not become ready')
         print(f'Broker started; attach with: agent terminal inline attach {args.name}')
     elif args.action == 'attach':
-        attach(path)
+        attach(path, once=args.once)
     elif args.action == 'inject':
         request(path, {'action': 'inject', 'text': args.text}).close()
     else:
