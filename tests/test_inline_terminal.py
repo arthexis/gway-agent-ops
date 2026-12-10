@@ -77,6 +77,54 @@ time.sleep(10)
         subprocess.run(base + ['stop', 'test'], env=env, capture_output=True, timeout=5)
 
 
+def test_attach_stays_connected_after_large_replay(tmp_path):
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(tmp_path))
+    base = [sys.executable, '-m', 'gway_agent_ops.cli', 'terminal', 'inline']
+    ready = tmp_path / 'output-written'
+    marker = b'end-of-replay'
+    probe = (
+        'import pathlib, sys, time; '
+        'sys.stdout.buffer.write(b"x" * (768 * 1024) + b"end-of-replay"); '
+        'sys.stdout.buffer.flush(); '
+        'pathlib.Path(sys.argv[1]).touch(); '
+        'time.sleep(30)'
+    )
+    subprocess.run(base + ['start', 'test', sys.executable, '-c', probe, str(ready)],
+                   env=env, check=True, capture_output=True, timeout=5)
+    try:
+        deadline = time.monotonic() + 5
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert ready.exists()
+
+        master, slave = pty.openpty()
+        try:
+            termios.tcsetwinsize(slave, (37, 113))
+            with subprocess.Popen(base + ['attach', 'test'], env=env,
+                                  stdin=slave, stdout=slave, stderr=slave) as child:
+                try:
+                    deadline = time.monotonic() + 5
+                    output = bytearray()
+                    while marker not in output and time.monotonic() < deadline:
+                        if select.select([master], [], [], .1)[0]:
+                            output.extend(os.read(master, 65536))
+                        if child.poll() is not None:
+                            break
+                    assert marker in output
+                    assert child.poll() is None
+                    os.write(master, b'\x1d')
+                    assert child.wait(timeout=5) == 0
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        finally:
+            os.close(master)
+            os.close(slave)
+    finally:
+        subprocess.run(base + ['stop', 'test'], env=env, check=True,
+                       capture_output=True, timeout=5)
+
+
 def test_inline_mirrors_output_and_promotes_viewer(tmp_path):
     from gway_agent_ops.inline_terminal import request
 

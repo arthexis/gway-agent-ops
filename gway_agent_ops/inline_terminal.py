@@ -146,14 +146,16 @@ def serve(path, command, rows, cols):
                         clients[conn] = msg.get('attachment')
                     elif action == 'resize':
                         if not clients or msg.get('attachment') != next(iter(clients.values())):
-                            conn.sendall(b'{"ok":true}\n')
+                            if not msg.get('no_reply'):
+                                conn.sendall(b'{"ok":true}\n')
                             conn.close()
                             continue
                         rows, cols = int(msg['rows']), int(msg['cols'])
                         if not (1 <= rows <= 1000 and 1 <= cols <= 1000):
                             raise ValueError('invalid size')
                         fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
-                        conn.sendall(b'{"ok":true}\n')
+                        if not msg.get('no_reply'):
+                            conn.sendall(b'{"ok":true}\n')
                         conn.close()
                     elif action == 'inject':
                         # Prototype only: caller is responsible for composer state.
@@ -208,10 +210,17 @@ def attach(path, once=False):
         if not size.lines or not size.columns:
             return
         try:
-            request(path, {
+            payload = {
                 'action': 'resize', 'attachment': attachment,
                 'rows': size.lines, 'cols': size.columns,
-            }).close()
+                'no_reply': True,
+            }
+            # The broker may still be writing replay output to the attach
+            # socket. Keep draining it while the resize request is queued.
+            with socket.socket(socket.AF_UNIX) as connection:
+                connection.settimeout(0.1)
+                connection.connect(str(path))
+                connection.sendall(json.dumps(payload).encode() + b'\n')
         except OSError:
             pass
     previous = signal.signal(signal.SIGWINCH, resize)
