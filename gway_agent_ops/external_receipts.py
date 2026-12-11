@@ -103,7 +103,7 @@ def register(watch_id,spec,*,root=None,token=None):
         task=background._read(background._task_dir(spec["task_id"])/"record.json")
         if task.get("operation") == "compute":
             from .background_compute import verify_receipt
-            verify_receipt(task)
+            verify_receipt(task, spec["task_id"])
             if task.get("compute_repository") != spec["repository"]:
                 raise ValueError("compute_repository_mismatch")
         spec={**spec,"task_digest":task["digest"]}
@@ -180,7 +180,7 @@ def _background(spec):
         raise ValueError("external_background_identity_changed")
     if row.get("operation") == "compute":
         from .background_compute import verify_receipt
-        verify_receipt(row)
+        verify_receipt(row, spec["task_id"])
         if row.get("compute_repository") != spec["repository"]:
             raise ValueError("compute_repository_mismatch")
     if row.get("state") not in TERMINAL:

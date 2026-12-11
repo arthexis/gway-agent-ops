@@ -189,11 +189,14 @@ def test_exact_external_wait(fixture, tmp_path, monkeypatch):
     assert str(fixture[2]) not in str(receipt)
 
 
-def test_managed_compute_releases_model_until_exact_terminal(fixture, managed, activation, monkeypatch):
+@pytest.mark.parametrize("outcome", ["succeeded", "failed", "cancelled"])
+def test_managed_compute_releases_model_until_exact_terminal(fixture, managed, activation, monkeypatch, outcome):
     from test_external_receipts import make_waiting
     from test_quota_resume import ACCOUNT, fresh_probe, queue, worker
     from test_workspace_parking import REF, AT
     from gway_agent_ops import quota_probe as probe, capacity, observation
+    if outcome == "failed":
+        change_script(fixture, "raise SystemExit(7)\n")
     start(fixture)
     waiting = make_waiting(managed, monkeypatch,
                            {"kind": "background", "repository": REPO, "task_id": TASK})
@@ -205,8 +208,12 @@ def test_managed_compute_releases_model_until_exact_terminal(fixture, managed, a
     fresh_probe(root, box, "c"*64)
     with pytest.raises(ValueError, match="receipt_pending"):
         queue(root)
+    if outcome == "cancelled":
+        b.cancel(TASK)
     b.worker(TASK)
+    assert b.status(TASK)["state"] == outcome
     assert e.sweep(root) == {"observed": 1, "terminal": 1}
+    assert e.sweep(root) == {"observed": 0, "terminal": 0}
     assert probe._demand(root) == {ACCOUNT}
     fresh_probe(root, box, "d"*64)
     queue(root)
@@ -258,3 +265,69 @@ def test_mcp_compute_scope_and_contract(fixture):
             "task_id": TASK, "sha256": c.digest(recipe)}
     assert mcp_stdio.call_tool("task_start", args)["state"] == "queued"
     assert mcp_stdio.call_tool("task_status", {"task_id": TASK})["operation"] == "compute"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("task_id", "b"*32), ("compute_repository", "other/example"),
+    ("compute_workspace", "f"*64), ("created_at", 1),
+])
+def test_immutable_identity_corruption_not_executed(fixture, field, value):
+    start(fixture)
+    path = b._task_dir(TASK) / "record.json"
+    row = raw()
+    row[field] = value
+    b._atomic(path, row)
+    with pytest.raises(b.TaskError, match="compute_request_invalid"):
+        b.status(TASK)
+    with pytest.raises(b.TaskError, match="compute_request_invalid"):
+        b.worker(TASK)
+    assert b._read(path) == row
+    assert not fixture[2].exists()
+
+
+def test_missing_receipt_never_wakes(fixture, tmp_path, monkeypatch):
+    start(fixture)
+    monkeypatch.setattr(e, "enabled", lambda: True)
+    token, watch = "b"*32, "c"*32
+    monkeypatch.setenv("GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT", token)
+    root = tmp_path / "wait"
+    e.register(watch, {"kind": "background", "repository": REPO, "task_id": TASK},
+               root=root, token=token)
+    row = raw()
+    b._save(b._task_dir(TASK), row, state="succeeded")
+    with pytest.raises(b.TaskError, match="compute_receipt_invalid"):
+        e.observe(watch, root=root)
+    assert e._load(root, watch)["state"] == "pending"
+
+
+def test_manager_unavailable_no_launch(fixture, monkeypatch):
+    start(fixture)
+    monkeypatch.setattr(b, "systemd_user_environment", lambda: {})
+    launch = Mock(return_value=subprocess.CompletedProcess([], 1, "", "no bus"))
+    monkeypatch.setattr(b.subprocess, "run", launch)
+    assert b.tick()["reason"] == "compute_manager_unavailable"
+    assert raw().get("launch_attempts", 0) == 0
+    assert all(call.args[0][0] == "systemctl" for call in launch.call_args_list)
+
+
+def test_uncertain_wait_fails_immediately(fixture):
+    start(fixture)
+    c.unknown(b._task_dir(TASK), raw())
+    with pytest.raises(b.TaskError, match="compute_execution_unconfirmed"):
+        b.wait(TASK)
+
+
+def test_compute_requires_explicit_identity(fixture):
+    recipe, _, target = fixture
+    with pytest.raises(b.TaskError, match="compute_task_id_required"):
+        b.start("compute", "fixture", str(target), sha256=c.digest(recipe))
+
+
+def test_nonempty_unit_never_claims_cleanup(fixture, monkeypatch):
+    start(fixture)
+    monkeypatch.setattr(c, "alone", lambda group: False)
+    b.worker(TASK)
+    row = b.status(TASK)
+    assert row["state"] == "uncertain"
+    assert "compute_receipt" not in row
+    assert not fixture[2].exists()

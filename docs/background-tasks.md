@@ -211,3 +211,27 @@ paths or invoke privileged/system-install/deployment commands. Environment
 sanitization does not itself prohibit network access or arbitrary file reads.
 Output and disk checks are not a filesystem quota. Real unit capabilities,
 limits and operational acceptance require separate approval before use.
+
+### Operational admission and failure receipts
+
+A compute request requires an explicit stable task ID. Its durable digest
+also binds creation time, repository, workspace identity and task ID. A
+corrupt or missing terminal receipt cannot wake a managed turn. Unknown
+execution is not terminal; a synchronous wait reports reconciliation
+required rather than retrying. A nonempty unit before payload execution is
+uncertain, not a verified cleanup. A missing user bus is not evidence that
+a previous unit has stopped.
+
+Hard memory accounting is mandatory. In particular, a Raspberry Pi booted
+with `cgroup_disable=memory` may accept a systemd MemoryMax setting without
+enforcing it. The worker must see the actual finite `memory.max` in its
+dedicated cgroup, along with verified CPU and PID limits and NoNewPrivileges.
+If the memory controller is absent, the worker records
+`compute_memory_controller_unavailable` and never launches the recipe.
+Do not replace aggregate cgroup memory enforcement with a per-process limit
+or weaken the gate to make such a host pass. Host configuration changes
+require separate authorization and subsequent disposable acceptance.
+
+Receipt hashes detect inconsistent records; they are not signatures
+against an adversary with write access to the worker's own state. The
+trusted local administrator and same-UID boundary remain unchanged.

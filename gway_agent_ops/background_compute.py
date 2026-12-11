@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -36,7 +37,14 @@ def approved_file(path):
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
             or info.st_nlink != 1 or info.st_size > 65536):
         b.fail("compute_approval_unsafe")
-    return json.loads(path.read_text())
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                b.fail("compute_approval_duplicate_key")
+            result[key] = value
+        return result
+    return json.loads(path.read_text(), object_pairs_hook=unique)
 
 
 def file_hash(path):
@@ -65,6 +73,8 @@ def validate(source, target, sha256, roots, policy):
         b.fail("compute_policy_invalid")
     if any(policy[k] < v if k in b.MINIMUM else policy[k] > v for k, v in caps.items()):
         b.fail("compute_policy_exceeds_approval")
+    if any(type(recipe[key]) is not str for key in ("workspace", "revision", "script")):
+        b.fail("compute_workspace_invalid")
     workspace = Path(recipe["workspace"])
     if (not workspace.is_absolute() or workspace.resolve() != workspace
             or not re.fullmatch(r"[0-9a-f]{40}", recipe["revision"])):
@@ -78,7 +88,8 @@ def validate(source, target, sha256, roots, policy):
         b.fail("compute_inputs_invalid")
     for name, expected in inputs.items():
         p = Path(name)
-        if (p.is_absolute() or ".." in p.parts or not b.SHA.fullmatch(expected)):
+        if (p.is_absolute() or ".." in p.parts or str(p) != name
+                or type(expected) is not str or not b.SHA.fullmatch(expected)):
             b.fail("compute_inputs_invalid")
         path = b._path(str(workspace / p), roots)
         if path.stat().st_size > MAX_INPUT or file_hash(path) != expected:
@@ -94,7 +105,21 @@ def validate(source, target, sha256, roots, policy):
 
 
 def request_digest(record):
-    return digest({k: record[k] for k in ("operation", "source", "target", "policy", "sha256", "extract")})
+    return digest({k: record[k] for k in (
+        "operation", "source", "target", "policy", "sha256", "extract",
+        "task_id", "compute_repository", "compute_workspace", "created_at")})
+
+
+def verify_identity(record, task_id=None):
+    from .workspace_access import _repo
+    if (not b.ID.fullmatch(record.get("task_id", ""))
+            or (task_id is not None and record["task_id"] != task_id)
+            or not b.SHA.fullmatch(record.get("compute_workspace", ""))
+            or _repo(record["compute_repository"]) != record["compute_repository"]
+            or type(record["created_at"]) not in (int, float)
+            or not math.isfinite(record["created_at"]) or record["created_at"] < 0
+            or request_digest(record) != record.get("digest")):
+        b.fail("compute_request_invalid")
 
 
 def receipt(directory, record, state, error=None, **evidence):
@@ -106,14 +131,10 @@ def receipt(directory, record, state, error=None, **evidence):
             compute_receipt=proof, compute_receipt_sha256=digest(proof))
 
 
-def verify_receipt(record):
+def verify_receipt(record, task_id=None):
     if record["operation"] != "compute":
         return
-    if request_digest(record) != record.get("digest"):
-        b.fail("compute_request_invalid")
-    if (not b.ID.fullmatch(record.get("task_id", ""))
-            or not b.SHA.fullmatch(record.get("compute_workspace", ""))):
-        b.fail("compute_request_invalid")
+    verify_identity(record, task_id)
     if record["state"] not in b.TERMINAL:
         return
     proof = record.get("compute_receipt")
@@ -126,16 +147,29 @@ def verify_receipt(record):
             or digest(proof) != record.get("compute_receipt_sha256")):
         b.fail("compute_receipt_invalid")
     if record["state"] == "succeeded" and (
-            proof.get("exit_code") != 0 or not b.SHA.fullmatch(proof.get("output_sha256", ""))):
+            type(proof.get("exit_code")) is not int or proof["exit_code"] != 0
+            or record.get("error") is not None
+            or not b.SHA.fullmatch(proof.get("output_sha256", ""))
+            or type(proof.get("files")) is not int
+            or not 1 <= proof["files"] <= record["policy"]["max_files"]
+            or type(proof.get("bytes")) is not int
+            or not 0 <= proof["bytes"] <= record["policy"]["max_output_bytes"]):
         b.fail("compute_receipt_invalid")
 
 
 def cgroup(policy, task_id):
-    verify_cpu_limit(policy["worker_cpu_percent"])
+    try:
+        verify_cpu_limit(policy["worker_cpu_percent"])
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise b.TaskError("compute_cpu_limit_unverified") from exc
     line = next(x for x in Path("/proc/self/cgroup").read_text().splitlines() if x.startswith("0::/"))
     path = Path("/sys/fs/cgroup") / Path(line[3:]).relative_to("/")
     for filename, limit in (("memory.max", policy["worker_memory_bytes"]), ("pids.max", 16)):
-        value = (path / filename).read_text().strip()
+        try:
+            value = (path / filename).read_text().strip()
+        except OSError as exc:
+            raise b.TaskError("compute_memory_controller_unavailable" if filename == "memory.max"
+                              else "compute_pids_controller_unavailable") from exc
         if value == "max" or not 0 < int(value) <= limit:
             b.fail("compute_resource_limit_unverified")
     if path.name != "gway-background-" + task_id + ".service":
@@ -228,10 +262,13 @@ def run_payload(directory, record, recipe, group):
     env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8",
            "TMPDIR": str(home)}
     if not alone(group):
-        b.fail("compute_unit_not_empty")
+        unknown(directory, record)
+        return
     with b._lock(directory / "record.lock"):
         if (directory / "cancel.json").exists():
             b.fail("cancelled")
+        if time.time() >= record["created_at"] + record["policy"]["deadline_seconds"]:
+            b.fail("deadline_exceeded")
         b._save(directory, record, state="running", stage="compute", compute_started=True)
     deadline = time.monotonic() + max(0, record["created_at"] + record["policy"]["deadline_seconds"] - time.time())
     proc = subprocess.Popen(["/usr/bin/python3", "-I", str(script), str(staging)],
@@ -268,21 +305,20 @@ def run_payload(directory, record, recipe, group):
             log.flush()
             os.fsync(log.fileno())
     finally:
-        if proc.poll() is None or reason is not None:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait(timeout=3)
-        proc.stdout.close()
-    if not alone(group):
-        if reason is None:
-            reason = "compute_descendants_remaining"
-        cleanup(group)
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3)
+            if not alone(group):
+                if reason is None:
+                    reason = "compute_descendants_remaining"
+                cleanup(group)
+        finally:
+            proc.stdout.close()
     if reason or proc.returncode:
         receipt(directory, record, "cancelled" if reason == "cancelled" else "failed",
                 reason or "compute_exit_nonzero", exit_code=proc.returncode)
@@ -311,8 +347,8 @@ def run_payload(directory, record, recipe, group):
 
 
 def worker(directory, record):
+    verify_receipt(record, directory.name)
     try:
-        verify_receipt(record)
         if record.get("compute_started") or record["state"] in ("publishing", "uncertain"):
             unknown(directory, record)
             return
@@ -323,7 +359,8 @@ def worker(directory, record):
             b.fail("compute_approval_changed")
         group = cgroup(record["policy"], record["task_id"])
         if not alone(group):
-            b.fail("compute_unit_not_empty")
+            unknown(directory, record)
+            return
         b.Guard(directory, record).check("waiting_resources", force=True)
         roots, _, _ = b._policy(record["policy"])
         recipe = validate(record["source"], record["target"], record["sha256"], roots, record["policy"])
