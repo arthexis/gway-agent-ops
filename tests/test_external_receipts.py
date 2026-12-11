@@ -70,6 +70,10 @@ def test_background_digest_and_sanitized_terminal(tmp_path,activation,monkeypatc
 
 @pytest.fixture
 def waiting(managed,activation,monkeypatch):
+    return make_waiting(managed, monkeypatch, SPEC)
+
+
+def make_waiting(managed, monkeypatch, spec):
     _,path,root,_=managed
     parking.mark_created(path,REPO)
     box=coordination.Mailbox(root,{"epoch":EPOCH,"members":["gway-001","gway-004"],
@@ -88,7 +92,7 @@ def waiting(managed,activation,monkeypatch):
     monkeypatch.setattr(q,"systemd_user_environment",lambda:{})
     with admission(REF,AT,state_dir=root):
         parking.bind(REF,AT,checkout=path,initial=parking.snapshot(path,REPO),root=root)
-        e.register(WATCH,SPEC,root=root,token=TOKEN)
+        e.register(WATCH,spec,root=root,token=TOKEN)
         journal=Journal(REF,AT,root=root).create(workspace=path,codex_home=home,
                          policy=continuation.policy_digest(issue),account=ACCOUNT)
         journal.transition("launch_pending",thread_id=THREAD)

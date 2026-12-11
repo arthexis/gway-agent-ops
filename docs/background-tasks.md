@@ -165,3 +165,49 @@ Field contract validated on gway-001 with Codex CLI 0.172.0: JSONL thread.starte
 per-turn context propagation into the shell, and exact UUID resume in a
 temporary user-systemd unit. Use synthetic fixtures for end-to-end acceptance,
 not the original Metal GTX archive.
+
+## Approved compute recipes (#204)
+
+A separate typed `compute` operation reuses the durable worker and scheduler,
+not the synchronous `slow-run` wrapper. There is no arbitrary-command or
+caller-supplied environment/argv interface. Before compute can be admitted,
+an administrator must explicitly provision a root-owned, non-group/world-writable
+JSON approval at `/etc/gway-agent-ops/compute-recipes/RECIPE.json`. All
+ancestors must be root-owned and not group/world-writable. No approval or
+configuration is created by the agent. The regular background owner policy must
+also explicitly allow the dedicated private workspace and output parent.
+
+The approval has exactly the fields `schema` (1), `repository` (canonical
+owner/name), `workspace` (absolute dedicated private Git checkout),
+`revision` (exact 40-hex HEAD), `script` (relative Python recipe path),
+`inputs` (relative immutable file paths mapped to SHA-256, including the
+script), `target` (absolute nonexistent output), and `policy` (all background
+policy keys, administrator-approved ceilings/floors). The submitted SHA is the
+SHA-256 of UTF-8 `json.dumps(approval, sort_keys=True, allow_nan=False)`.
+Request policy may only tighten both existing owner policy and approval caps.
+A recipe must never modify its declared immutable inputs; mutable build
+intermediates may stay in the dedicated checkout. Large dependency trees can
+be bound via approved checksum manifests that the recipe itself verifies.
+
+    agent task compute RECIPE --target ABSOLUTE_OUTPUT --sha256 APPROVAL_DIGEST --task-id TASK_ID --policy '{"deadline_seconds":3600}' --json
+    agent task await-background WATCH_ID owner/repo TASK_ID --json
+
+Return exactly the managed await marker. Legacy `--yield` is intentionally
+not supported for compute; the external wait binds the immutable task digest,
+repository and exact managed session. The worker verifies CPU, memory, task
+limits and NoNewPrivileges in the dedicated systemd unit; wall-clock expiry
+includes queued time. It runs the pinned script with a sanitized host environment
+and an owner-private output staging path as its single argument. Logs are
+capped at 8 MiB and are not delivered to the model by the observer. The worker
+checks disk pressure, cancels/reaps descendants in its unit, hashes
+outputs and atomically publishes without replacement. Terminal receipts
+include request and cleanup evidence. Unknown launch, crash or publication
+is fenced as uncertain, never automatically replayed; the original workspace
+and target remain reserved until independent reconciliation. No new daemon.
+
+This is trusted administrator-reviewed local code, **not a security sandbox**:
+it must be offline, not read credentials from disk, not access unrelated
+paths or invoke privileged/system-install/deployment commands. Environment
+sanitization does not itself prohibit network access or arbitrary file reads.
+Output and disk checks are not a filesystem quota. Real unit capabilities,
+limits and operational acceptance require separate approval before use.

@@ -351,6 +351,9 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
 
 
 def _public(record):
+    if record.get("operation") == "compute":
+        from .background_compute import verify_receipt
+        verify_receipt(record)
     return {k: v for k, v in record.items() if k not in ("source", "digest")}
 
 
@@ -360,9 +363,9 @@ def _save(directory, record, **changes):
 
 
 def start(operation, source, target, *, task_id=None, policy=None, sha256=None, extract=True):
-    if operation not in ("download", "extract") or type(extract) is not bool:
+    if operation not in ("download", "extract", "compute") or type(extract) is not bool:
         fail("invalid_task_operation")
-    if operation == "extract" and not extract:
+    if operation in ("extract", "compute") and not extract:
         fail("invalid_task_operation")
     if sha256 is not None and (type(sha256) is not str or not SHA.fullmatch(sha256)):
         fail("invalid_task_sha256")
@@ -390,17 +393,27 @@ def start(operation, source, target, *, task_id=None, policy=None, sha256=None, 
         target_path = _path(target, roots, target=True)
         if operation == "download":
             _url(source, hosts)
+        elif operation == "compute":
+            from .background_compute import validate
+            recipe = validate(source, target, sha256, roots, limits)
         else:
             request["source"] = str(_path(source, roots))
         request["target"] = str(target_path)
         # Protect the same target from competing requests, even queued.
         for prior in _all_tasks():
+            if (operation == "compute" and prior.get("compute_workspace") ==
+                    hashlib.sha256(json.dumps(recipe["workspace"], sort_keys=True).encode()).hexdigest()
+                    and prior["state"] not in TERMINAL):
+                fail("compute_workspace_busy")
             if prior["target"] == str(target_path) and prior["state"] not in TERMINAL:
                 fail("task_target_busy")
         pending = root / ("." + task_id + "-" + uuid.uuid4().hex)
         _private_directory(pending)
         record = dict(request, task_id=task_id, digest=digest, state="queued",
                       stage="queued", bytes_done=0, files_done=0, created_at=time.time())
+        if operation == "compute":
+            from .background_compute import digest as compute_digest
+            record.update(compute_repository=recipe["repository"], compute_workspace=compute_digest(recipe["workspace"]))
         _save(pending, record)
         os.rename(pending, directory)
         _sync_dir(root)
@@ -799,6 +812,10 @@ def worker(task_id):
         record = _read(directory / "record.json")
         if record["state"] in TERMINAL:
             return
+        if record["operation"] == "compute":
+            from .background_compute import worker as compute_worker
+            compute_worker(directory, record)
+            return
         guard = Guard(directory, record)
         try:
             roots, hosts, _ = _policy(record["policy"])
@@ -885,7 +902,7 @@ def tick():
     with _lock(_root() / "registry.lock"):
         try:
             with _lock(_root() / "worker.lock", nonblocking=True):
-                candidates = sorted((r for r in _all_tasks() if r["state"] not in TERMINAL),
+                candidates = sorted((r for r in _all_tasks() if r["state"] not in TERMINAL and r["state"] != "uncertain"),
                                     key=lambda r: r["created_at"])
                 if not candidates:
                     return {"enabled": True, "dispatched": False}
@@ -894,11 +911,21 @@ def tick():
                 directory = _task_dir(task_id)
                 with _lock(directory / "record.lock"):
                     record = _read(directory / "record.json")
-                    if (directory / "cancel.json").exists():
-                        _save(directory, record, state="cancelled", error="cancelled")
+                    compute = record["operation"] == "compute"
+                    launched = compute and (record.get("launch_attempts", 0) > 0 or record.get("compute_started"))
+                    if (directory / "cancel.json").exists() and not launched:
+                        if compute:
+                            from .background_compute import receipt
+                            receipt(directory, record, "cancelled", "cancelled")
+                        else:
+                            _save(directory, record, state="cancelled", error="cancelled")
                         return {"enabled": True, "task_id": task_id, "dispatched": False}
-                    if time.time() >= record["created_at"] + record["policy"]["deadline_seconds"]:
-                        _save(directory, record, state="failed", error="deadline_exceeded")
+                    if time.time() >= record["created_at"] + record["policy"]["deadline_seconds"] and not launched:
+                        if compute:
+                            from .background_compute import receipt
+                            receipt(directory, record, "failed", "deadline_exceeded")
+                        else:
+                            _save(directory, record, state="failed", error="deadline_exceeded")
                         return {"enabled": True, "task_id": task_id, "dispatched": False}
                     if record.get("retry_at", 0) > time.time():
                         return {"enabled": True, "task_id": task_id, "dispatched": False, "reason": "retry_backoff"}
@@ -916,6 +943,11 @@ def tick():
                 record = _read(directory / "record.json")
                 if record["state"] in TERMINAL:
                     return {"enabled": True, "task_id": task_id, "dispatched": False}
+                if record["operation"] == "compute" and (record.get("launch_attempts", 0) or record.get("compute_started")):
+                    from .background_compute import unknown
+                    unknown(directory, record)
+                    return {"enabled": True, "task_id": task_id, "dispatched": False,
+                            "reason": "compute_execution_unconfirmed"}
                 launches = record.get("launch_attempts", 0) + 1
                 if launches > 8:
                     _save(directory, record, state="failed", error="worker_launch_retry_limit")
@@ -925,8 +957,10 @@ def tick():
                    "--unit=" + unit,
                    *resource_properties(record["policy"].get("worker_cpu_percent", DEFAULTS["worker_cpu_percent"]), service=True),
                    "--property=TasksMax=16",
+                   *(["--property=KillMode=control-group", "--property=NoNewPrivileges=yes"]
+                     if record["operation"] == "compute" else []),
                    "--property=MemoryMax=" + str(record["policy"].get("worker_memory_bytes", DEFAULTS["worker_memory_bytes"])),
-                   "--property=RuntimeMaxSec=" + str(max(1, int(record["created_at"] + record["policy"]["deadline_seconds"] - time.time()))),
+                   "--property=RuntimeMaxSec=" + str(max(1, int(record["created_at"] + record["policy"]["deadline_seconds"] - time.time()) + (10 if record["operation"] == "compute" else 0))),
                    str(Path(sys.executable).absolute()), "-I", "-m", "gway_agent_ops.background", task_id]
             result = subprocess.run(cmd, env=env, capture_output=True, timeout=10)
             return {"enabled": True, "task_id": task_id, "dispatched": result.returncode == 0}

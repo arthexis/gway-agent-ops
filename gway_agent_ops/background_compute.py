@@ -1,0 +1,336 @@
+"""Administrator-approved deterministic compute, not an arbitrary command API."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import signal
+import shutil
+import stat
+import subprocess
+import time
+
+from . import background as b
+from .slow_mode import verify_cpu_limit
+
+APPROVALS = Path("/etc/gway-agent-ops/compute-recipes")
+RECIPE = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
+LOG_LIMIT = 8 * 2**20
+MAX_INPUT = 64 * 2**20
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def approved_file(path):
+    # The worker UID cannot grant its own approval.
+    for parent in (path.parent, *path.parent.parents):
+        info = parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            b.fail("compute_approval_unsafe")
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+            or info.st_nlink != 1 or info.st_size > 65536):
+        b.fail("compute_approval_unsafe")
+    return json.loads(path.read_text())
+
+
+def file_hash(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(b.CHUNK), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def validate(source, target, sha256, roots, policy):
+    if not RECIPE.fullmatch(source) or not sha256 or roots is None:
+        b.fail("compute_approval_required")
+    recipe = approved_file(APPROVALS / (source + ".json"))
+    if (type(recipe) is not dict or set(recipe) != {
+            "schema", "repository", "workspace", "revision", "script", "inputs", "target", "policy"}
+            or recipe["schema"] != 1 or digest(recipe) != sha256
+            or recipe["target"] != target):
+        b.fail("compute_approval_changed")
+    from .workspace_access import _repo
+    if _repo(recipe["repository"]) != recipe["repository"]:
+        b.fail("compute_repository_invalid")
+    caps = recipe["policy"]
+    if (type(caps) is not dict or set(caps) != set(b.DEFAULTS)
+            or any(not b._valid_number(k, v) for k, v in caps.items())):
+        b.fail("compute_policy_invalid")
+    if any(policy[k] < v if k in b.MINIMUM else policy[k] > v for k, v in caps.items()):
+        b.fail("compute_policy_exceeds_approval")
+    workspace = Path(recipe["workspace"])
+    if (not workspace.is_absolute() or workspace.resolve() != workspace
+            or not re.fullmatch(r"[0-9a-f]{40}", recipe["revision"])):
+        b.fail("compute_workspace_invalid")
+    b._owned_directory(workspace)
+    if workspace.stat().st_mode & 0o077:
+        b.fail("compute_workspace_not_private")
+    inputs = recipe["inputs"]
+    if (type(inputs) is not dict or not 1 <= len(inputs) <= 256
+            or recipe["script"] not in inputs):
+        b.fail("compute_inputs_invalid")
+    for name, expected in inputs.items():
+        p = Path(name)
+        if (p.is_absolute() or ".." in p.parts or not b.SHA.fullmatch(expected)):
+            b.fail("compute_inputs_invalid")
+        path = b._path(str(workspace / p), roots)
+        if path.stat().st_size > MAX_INPUT or file_hash(path) != expected:
+            b.fail("compute_input_changed")
+    b._path(target, roots, target=True)
+    result = subprocess.run(["/usr/bin/git", "-C", str(workspace), "rev-parse", "--show-toplevel", "HEAD"],
+                            env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent",
+                                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"},
+                            capture_output=True, text=True, timeout=5)
+    if result.returncode or result.stdout.splitlines() != [str(workspace), recipe["revision"]]:
+        b.fail("compute_revision_changed")
+    return recipe
+
+
+def request_digest(record):
+    return digest({k: record[k] for k in ("operation", "source", "target", "policy", "sha256", "extract")})
+
+
+def receipt(directory, record, state, error=None, **evidence):
+    proof = {"task_id": record["task_id"], "repository": record["compute_repository"],
+             "workspace_digest": record["compute_workspace"],
+             "request_digest": record["digest"], "state": state,
+             "cleanup_verified": True, "error": error, **evidence}
+    b._save(directory, record, state=state, stage=state, error=error,
+            compute_receipt=proof, compute_receipt_sha256=digest(proof))
+
+
+def verify_receipt(record):
+    if record["operation"] != "compute":
+        return
+    if request_digest(record) != record.get("digest"):
+        b.fail("compute_request_invalid")
+    if (not b.ID.fullmatch(record.get("task_id", ""))
+            or not b.SHA.fullmatch(record.get("compute_workspace", ""))):
+        b.fail("compute_request_invalid")
+    if record["state"] not in b.TERMINAL:
+        return
+    proof = record.get("compute_receipt")
+    if (type(proof) is not dict or proof.get("request_digest") != record.get("digest")
+            or proof.get("task_id") != record["task_id"]
+            or proof.get("repository") != record["compute_repository"]
+            or proof.get("workspace_digest") != record["compute_workspace"]
+            or proof.get("state") != record["state"] or proof.get("error") != record.get("error")
+            or proof.get("cleanup_verified") is not True
+            or digest(proof) != record.get("compute_receipt_sha256")):
+        b.fail("compute_receipt_invalid")
+    if record["state"] == "succeeded" and (
+            proof.get("exit_code") != 0 or not b.SHA.fullmatch(proof.get("output_sha256", ""))):
+        b.fail("compute_receipt_invalid")
+
+
+def cgroup(policy, task_id):
+    verify_cpu_limit(policy["worker_cpu_percent"])
+    line = next(x for x in Path("/proc/self/cgroup").read_text().splitlines() if x.startswith("0::/"))
+    path = Path("/sys/fs/cgroup") / Path(line[3:]).relative_to("/")
+    for filename, limit in (("memory.max", policy["worker_memory_bytes"]), ("pids.max", 16)):
+        value = (path / filename).read_text().strip()
+        if value == "max" or not 0 < int(value) <= limit:
+            b.fail("compute_resource_limit_unverified")
+    if path.name != "gway-background-" + task_id + ".service":
+        b.fail("compute_unit_unverified")
+    if "NoNewPrivs:\t1" not in Path("/proc/self/status").read_text().splitlines():
+        b.fail("compute_privilege_limit_unverified")
+    return path
+
+
+def alone(group):
+    # A process that creates another session is still visible in the unit.
+    return unit_pids(group) == {os.getpid()}
+
+
+def unit_pids(group):
+    return {int(pid) for p in group.rglob("cgroup.procs") for pid in p.read_text().split()}
+
+
+def cleanup(group):
+    # Reap remaining descendants in the same verified unit only. pidfds
+    # prevent a stale numerical PID from signaling a reused process.
+    end = time.monotonic() + 3
+    while not alone(group) and time.monotonic() < end:
+        for pid in unit_pids(group) - {os.getpid()}:
+            try:
+                fd = os.pidfd_open(pid)
+            except ProcessLookupError:
+                continue
+            try:
+                if pid in unit_pids(group):
+                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            finally:
+                os.close(fd)
+        time.sleep(.05)
+    if not alone(group):
+        b.fail("compute_cleanup_unconfirmed")
+
+
+def output_manifest(staging, policy):
+    rows, size = {}, 0
+    b._owned_directory(staging)
+    if staging.stat().st_mode & 0o077:
+        b.fail("compute_output_unsafe")
+    for base, dirs, files in os.walk(staging, followlinks=False):
+        for name in dirs:
+            p = Path(base) / name
+            b._owned_directory(p)
+            if p.stat().st_mode & 0o077:
+                b.fail("compute_output_unsafe")
+        for name in files:
+            p = Path(base) / name
+            info = p.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_nlink != 1 or info.st_mode & 0o077):
+                b.fail("compute_output_unsafe")
+            size += info.st_size
+            if len(rows) >= policy["max_files"] or size > policy["max_output_bytes"]:
+                b.fail("compute_output_limit")
+            rows[str(p.relative_to(staging))] = file_hash(p)
+            with p.open("rb") as f:
+                os.fsync(f.fileno())
+        b._sync_dir(Path(base))
+    if not rows:
+        b.fail("compute_output_empty")
+    return rows, size
+
+
+def unknown(directory, record):
+    b._save(directory, record, state="uncertain", stage="reconciliation_required",
+            error="compute_execution_unconfirmed")
+
+
+def run_payload(directory, record, recipe, group):
+    target = Path(record["target"])
+    staging = target.parent / (".agent-task-" + record["task_id"])
+    staging.mkdir(mode=0o700)
+    home = directory / "home"
+    home.mkdir(mode=0o700)
+    script = directory / "recipe.py"
+    data = (Path(recipe["workspace"]) / recipe["script"]).read_bytes()
+    if hashlib.sha256(data).hexdigest() != recipe["inputs"][recipe["script"]]:
+        b.fail("compute_input_changed")
+    with script.open("xb") as f:
+        os.fchmod(f.fileno(), 0o600)
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8",
+           "TMPDIR": str(home)}
+    if not alone(group):
+        b.fail("compute_unit_not_empty")
+    with b._lock(directory / "record.lock"):
+        if (directory / "cancel.json").exists():
+            b.fail("cancelled")
+        b._save(directory, record, state="running", stage="compute", compute_started=True)
+    deadline = time.monotonic() + max(0, record["created_at"] + record["policy"]["deadline_seconds"] - time.time())
+    proc = subprocess.Popen(["/usr/bin/python3", "-I", str(script), str(staging)],
+                            cwd=recipe["workspace"], env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            start_new_session=True, umask=0o077)
+    reason = None
+    count = 0
+    next_disk_check = 0
+    try:
+        with selectors.DefaultSelector() as sel, (directory / "compute.log").open("xb") as log:
+            os.fchmod(log.fileno(), 0o600)
+            sel.register(proc.stdout, selectors.EVENT_READ)
+            while sel.get_map() or proc.poll() is None:
+                if (directory / "cancel.json").exists():
+                    reason = "cancelled"
+                    break
+                if time.monotonic() >= deadline:
+                    reason = "deadline_exceeded"
+                    break
+                if time.monotonic() >= next_disk_check:
+                    next_disk_check = time.monotonic() + 2
+                    if shutil.disk_usage(staging).free < record["policy"]["min_disk_bytes"]:
+                        reason = "compute_disk_pressure"
+                        break
+                for key, _ in sel.select(0.2):
+                    data = os.read(key.fd, 65536)
+                    if not data:
+                        sel.unregister(key.fileobj)
+                    elif count < LOG_LIMIT:
+                        written = data[:LOG_LIMIT-count]
+                        log.write(written)
+                        count += len(written)
+            log.flush()
+            os.fsync(log.fileno())
+    finally:
+        if proc.poll() is None or reason is not None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=3)
+        proc.stdout.close()
+    if not alone(group):
+        if reason is None:
+            reason = "compute_descendants_remaining"
+        cleanup(group)
+    if reason or proc.returncode:
+        receipt(directory, record, "cancelled" if reason == "cancelled" else "failed",
+                reason or "compute_exit_nonzero", exit_code=proc.returncode)
+        return
+    try:
+        roots, _, _ = b._policy(record["policy"])
+        validate(record["source"], record["target"], record["sha256"], roots, record["policy"])
+        rows, size = output_manifest(staging, record["policy"])
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        receipt(directory, record, "failed",
+                str(exc) if type(exc) is b.TaskError else "compute_output_validation_failed",
+                exit_code=0)
+        return
+    b._atomic(directory / "output-manifest.json", rows)
+    with b._lock(directory / "record.lock"):
+        if (directory / "cancel.json").exists():
+            receipt(directory, record, "cancelled", "cancelled", exit_code=0)
+            return
+        if time.monotonic() >= deadline:
+            receipt(directory, record, "failed", "deadline_exceeded", exit_code=0)
+            return
+        b._save(directory, record, state="publishing", stage="publishing")
+        b._publish(staging, target)
+        receipt(directory, record, "succeeded", exit_code=0,
+                output_sha256=digest(rows), files=len(rows), bytes=size)
+
+
+def worker(directory, record):
+    try:
+        verify_receipt(record)
+        if record.get("compute_started") or record["state"] in ("publishing", "uncertain"):
+            unknown(directory, record)
+            return
+        roots, _, _ = b._policy(record["policy"])
+        recipe = validate(record["source"], record["target"], record["sha256"], roots, record["policy"])
+        if (record["compute_repository"] != recipe["repository"]
+                or record["compute_workspace"] != digest(recipe["workspace"])):
+            b.fail("compute_approval_changed")
+        group = cgroup(record["policy"], record["task_id"])
+        if not alone(group):
+            b.fail("compute_unit_not_empty")
+        b.Guard(directory, record).check("waiting_resources", force=True)
+        roots, _, _ = b._policy(record["policy"])
+        recipe = validate(record["source"], record["target"], record["sha256"], roots, record["policy"])
+        run_payload(directory, record, recipe, group)
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        if record.get("compute_started"):
+            unknown(directory, record)
+        else:
+            code = str(exc) if type(exc) is b.TaskError else "compute_preflight_failed"
+            receipt(directory, record, "cancelled" if code == "cancelled" else "failed", code)
