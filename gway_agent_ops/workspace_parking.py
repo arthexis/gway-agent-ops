@@ -9,7 +9,6 @@ import hashlib
 import os
 from pathlib import Path
 import stat
-import subprocess
 
 from . import background, workspace
 from .dispatch import DEFAULT_STATE, ISSUE, _private_directory, timestamp
@@ -123,38 +122,7 @@ def no_background_writers(path):
         yield
 
 
-PROCESS_PROBE = Path("/usr/local/libexec/gway-agentops-workspace-probe")
-
-
-def _protected_process_probe(path):
-    """Optional root-installed scanner; never execute a user-owned helper."""
-    try:
-        for p in (PROCESS_PROBE, *PROCESS_PROBE.parents):
-            info = p.lstat()
-            if (info.st_uid != 0 or info.st_mode & 0o022
-                    or not (stat.S_ISREG(info.st_mode) if p == PROCESS_PROBE else stat.S_ISDIR(info.st_mode))):
-                raise ValueError("workspace_process_scan_unavailable")
-        result = subprocess.run(["/usr/bin/sudo", "-n", str(PROCESS_PROBE)],
-                                input=str(path)+"\n", text=True, capture_output=True,
-                                timeout=10, check=False)
-    except (OSError, subprocess.SubprocessError):
-        raise ValueError("workspace_process_scan_unavailable") from None
-    if result.returncode != 0 or result.stdout not in ("clear\n", "active\n"):
-        raise ValueError("workspace_process_scan_unavailable")
-    if result.stdout == "active\n":
-        raise ValueError("workspace_process_active")
-
-
 def check_processes(path):
-    try:
-        _check_processes(path)
-    except PermissionError:
-        # No skipping a same-UID nondumpable process; repeat the entire scan
-        # with the protected read-only probe or fail closed.
-        _protected_process_probe(path)
-
-
-def _check_processes(path):
     """Conservative same-UID cwd/fd check, not proof about arbitrary services."""
     count = descriptors = 0
     for proc in Path("/proc").iterdir():
@@ -179,6 +147,10 @@ def _check_processes(path):
                     raise ValueError("workspace_process_active")
         except FileNotFoundError:
             continue
+        except PermissionError:
+            # An inaccessible same-UID process is not evidence of inactivity.
+            # Keep the existing fence; never escalate privileges or skip it.
+            raise ValueError("workspace_process_scan_unavailable") from None
 
 
 def enroll(repository, *, root=None):

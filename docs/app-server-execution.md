@@ -552,42 +552,24 @@ until the ordinary terminal acknowledgement. Never reauthorize or replay
 the scope merely to clean up. This path does not apply to general quota
 suspensions.
 
-### #204 live acceptance recovery
+### Recovery of a stopped pre-journal resume
 
-A same-UID nondumpable process (e.g. ssh-agent) may make the ordinary
-workspace cwd/fd scan fail with EACCES before a resume journal exists.
-Never skip that process or infer safety from its executable name.
-The optional standalone root-owned workspace process probe repeats
-the bounded scan using kernel UID and cwd/fd evidence; its only outputs
-are clear, active or unavailable. It accepts only the invoking sudo
-user's conventional private AgentOps checkout, not arbitrary commands,
-other users' paths or custom workspace roots. Missing/unsafe helper,
-denied sudo, timeout, malformed response and inaccessible evidence
-remain fail-closed. This is not a sandbox or protection against arbitrary
-concurrent same-UID processes starting after the scan.
+The worker records its generation as running before the preflight checks
+and before creating a segment journal. An exception in those checks is
+not a turn acknowledgement. The projection remains uncertain until the
+existing exact systemd supervision evidence can be reconciled. For a
+loaded, stopped invocation with an unset task counter, reconciliation
+requires matching identity, zero main/control PIDs, no restart, the
+original kill mode, empty ControlGroup, two identical manager snapshots
+and repeated kernel confirmation that the original cgroup is absent.
 
-Provisioning is a **separate administrator approval**, not part of
-ordinary deployment: review the exact script and run
-ansible/provision-workspace-process-probe.yml with
-agentops_provision_workspace_probe=true only on the intended host.
-It does not install sudoers rules or grant privileges. Existing sudo
-authority for the exact fixed executable is required. Never execute
-a mutable user checkout as root in the live scan. Preserve the helper
-on compatible rollbacks or explicitly remove it after proving quiescence.
-
-For a stopped, exact loaded invocation, TasksCurrent=[not set] is
-acceptable only with empty ControlGroup, zero main/control PIDs,
-no restart, control-group kill mode, stable InvocationID, two identical
-systemd observations and two absence checks beneath the unified kernel
-cgroup mount. A different invocation, nonempty cgroup, unreadable path,
-live PID, unknown counter or collected unit remains fenced.
-
-The retained live generation 1 is not eligible for another turn.
-Following separately approved deployment and probe provisioning, verify
-the exact systemd evidence, revoked scope, original terminal compute
-receipt and workspace. Use the canonical quota-resume-reconcile for
-generation 1, first without retirement to reconcile the prelaunch
-failure, then with --retire to preserve the checkout and report
-interruption. Await central release acknowledgement. Never replay this
-scope, reset the failed unit before reconciliation, edit the ledger or
-fabricate terminal evidence. A new live test needs fresh authorization.
+Reconciliation does not require reactivating the revoked scope or its
+compute approval. For the historical scoped test, release the uncertain
+admission slot through the existing reconciliation path and preserve
+the repository claim until explicit retirement can safely archive the
+workspace. Do not replay the generation. The ordinary workspace process
+scan is unchanged except for a sanitized error when access is denied.
+If that evidence remains unavailable, retirement must remain blocked;
+do not skip processes or introduce privileged helpers, new approvals,
+or permission changes. The original failing preflight was not recorded
+with sufficient detail to prove its cause retrospectively.

@@ -157,6 +157,12 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,
         monkeypatch.setattr("gway_agent_ops.direct_recovery._systemd_inactive",Mock())
         assert q.reconcile(REF,AT,generation=1,root=root)["state"]=="retryable"
         assert box.submission(REF,AT,create=False)[0]=="reserved"
+        assert capacity.unresolved(root)==[]
+        with pytest.raises(ValueError,match="revoked"):
+            queue(root)
+        with pytest.raises(ValueError,match="scan_unavailable"):
+            q.reconcile(REF,AT,generation=1,root=root,retire=True)
+        assert box.submission(REF,AT,create=False)[0]=="reserved"
         scan.side_effect=None
         assert q.reconcile(REF,AT,generation=1,root=root,retire=True)["state"]=="interrupted"
         assert e._load(root,WATCH)["state"]=="succeeded"
