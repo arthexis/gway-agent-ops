@@ -108,6 +108,9 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch)
     assert e.sweep(root)=={"observed":1,"terminal":1}
     assert e.sweep(root)=={"observed":0,"terminal":0}
     assert s.demand(root)==row
+    monkeypatch.setattr(probe,"_current",lambda:({**ctx,"codex_home":str(root/"wrong-home")},ACCOUNT))
+    assert probe.tick(root,reader=reader)["state"]=="idle"
+    monkeypatch.setattr(probe,"_current",lambda:(ctx,ACCOUNT))
     assert probe.tick(root,reader=reader)["state"]=="pending"
     reader.assert_not_called()
     account,identity=c.quota_keys(ACCOUNT,row["probe_nonce"])

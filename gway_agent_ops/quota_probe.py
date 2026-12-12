@@ -51,6 +51,7 @@ def _load(root):
     if (type(row) is not dict or row.get("schema")!=1
             or not c.matches(c.HEX,row.get("account")) or not c.matches(c.HEX,row.get("nonce"))
             or not c.matches(c.TOKEN,row.get("epoch"))
+            or ("scope_digest" in row and not c.matches(c.HEX,row["scope_digest"]))
             or row.get("phase") not in ("requested","started","completed","released")):
         raise ValueError("quota_probe_record_invalid")
     if row["phase"] in ("completed","released"):
@@ -121,6 +122,8 @@ def tick(root=None,*,reader=read_live_budgets_diagnostic):
         demand=_demand(root) if ordinary else ({scope["account"]} if scope else set())
         try:
             ctx,account=_current() if demand else (None,None)
+            if scope is not None and (ctx is None or str(Path(ctx["codex_home"]).resolve())!=scope["codex_home"]):
+                ctx,account=None,None
         except (OSError,ValueError,RuntimeError,KeyError,TypeError):
             ctx,account=None,None
         if row is None or row["phase"]=="released":
@@ -156,13 +159,24 @@ def tick(root=None,*,reader=read_live_budgets_diagnostic):
         row={**row,"claim":claim,"phase":"started"}
         _save(root,row)
         outcome="unknown"
+        if scope is not None and needed:
+            # A grant may have arrived after revocation; settle it without
+            # reading the account unless the exact authority is still live.
+            try:
+                current,account_now=_current()
+                needed=(scoped.demand(root)==scope and account_now==row["account"]
+                        and str(Path(current["codex_home"]).resolve())==scope["codex_home"])
+            except (OSError,ValueError,RuntimeError,KeyError,TypeError):
+                needed=False
         if needed:
             result=reader(context=ctx)
             if type(result) is not dict or result.get("stage")=="cleanup" or result.get("reason")=="unreaped_child":
                 return _public(row,"probe_unconfirmed")
             try:
-                _,after=_current()
-                if after==row["account"] and context_id(runtime=lambda:ctx)==row["account"]:
+                current,after=_current()
+                if (after==row["account"] and context_id(runtime=lambda:ctx)==row["account"]
+                        and (scope is None or (scoped.demand(root)==scope
+                             and str(Path(current["codex_home"]).resolve())==scope["codex_home"]))):
                     outcome=classify(result,now=_now())
             except (OSError,ValueError,RuntimeError,KeyError,TypeError):
                 pass
