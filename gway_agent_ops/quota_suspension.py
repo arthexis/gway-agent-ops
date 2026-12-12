@@ -91,7 +91,7 @@ def publish_external(journal,watch_id,spec_digest,*,expected_epoch=None):
     accepted=quota_resume._accepted(root,journal.ref,journal.at)
     box=quota_resume.coordination.configured(root)
     from . import scoped_continuation as scoped
-    scope=scoped.journal_scope(journal,box) if box is not None else None
+    scope=scoped.journal_scope(journal,box,settlement=True) if box is not None else None
     if box is None or (box.config.get("quota_probe_coordination") is not True and scope is None):
         raise Unconfirmed("external_await_coordination_unavailable")
     if scope is not None:

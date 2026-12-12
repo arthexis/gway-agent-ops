@@ -510,3 +510,33 @@ and reject unsupported questions, approval RPCs, ambiguous output and
 revoked scope. No live inference or actual same-thread resume has yet
 been exercised on 0.177.3. The scope is not an OS sandbox. Do not activate
 until coordinated review, exact CI and separate rollout authorization.
+
+#### Coordinated review gates
+
+Use the explicit MCP submission route: the request marker pins the scope
+digest before creating the coordinator-visible intent. It cannot become
+node-local or fall back to a legacy invocation after scope revocation.
+The accepted scope pin retains its immutable authorization fields for
+evidence-only reconstruction of a captured/reaped wait after revocation.
+This historical pin never authorizes a new probe or resume. The running
+scope checks local account, runtime home, workspace provenance, epoch and
+retained claim; the ordinary trusted issue guard is still checked before
+each turn. Never activate scoped and general quota coordination together.
+
+Generate the central allowlist entry from the exact node candidate:
+`issue_identity=coordination.keys(issue,at)[1]` and
+`account_partition,probe_identity=coordination.quota_keys(account,probe_nonce)`.
+Verify identical node, epoch and expiry before publication. Scope removal
+must be coordinated: revoke node-side execution first, preserve all
+accepted grants and reconcile the exact task/watch/unit; remove central
+grant authority only under the separately approved change. Revoking the
+central allowlist alone does not cancel a previously reserved probe.
+A denied ungranted request remains fenced; do not delete its pending
+mailbox row or pretend that a grant was released. Reconcile before
+authorizing another scope.
+
+Actual 0.177.3 credential-free thread/start returned the expected idle
+identity and cwd. Empty thread history and resume returned -32600:
+the thread is not materialized until its first user message. No first
+message was sent. The materialized thread/turn lifecycle and exact live
+same-thread continuation remain separate live acceptance gates.

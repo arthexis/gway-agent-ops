@@ -33,6 +33,7 @@ def scope_fixture(managed,monkeypatch):
     monkeypatch.setattr(e,"enabled",lambda:False)
     monkeypatch.setattr(m,"enabled",lambda:False)
     monkeypatch.setattr(q,"context_id",lambda **kw:ACCOUNT)
+    monkeypatch.setattr("gway_agent_ops.adaptive_budget.context_id",lambda **kw:ACCOUNT)
     monkeypatch.setattr(q,"resolve_codex_binary",lambda **kw:"/verified/codex")
     monkeypatch.setattr(m,"check_scoped_version",lambda *a:None)
     monkeypatch.setattr("gway_agent_ops.nonblocking._launch_prerequisites",lambda:"/verified/agent")
@@ -63,7 +64,8 @@ def test_exact_scope_and_revocation(scope_fixture,monkeypatch):
         s.bound(root,REF,AT)
 
 
-def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch):
+@pytest.mark.parametrize("revoked",[False,True])
+def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,revoked):
     from gway_agent_ops import background_compute as compute
     from test_quota_probe import diagnostic,decide
     from unittest.mock import Mock
@@ -95,9 +97,25 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch)
         journal.transition("terminal_observed",thread_id=THREAD,turn_id=TURN,status="completed")
         initial_await.capture(journal,subprocess.CompletedProcess([],0,events("AGENT_OPS_AWAIT: "+WATCH),""),TOKEN)
         journal.transition("process_reaped")
+        if revoked:
+            monkeypatch.setattr(s,"approved_file",lambda p: (_ for _ in ()).throw(FileNotFoundError()))
         initial_await.recover(REF,AT,root)
     original=(root/"accepted.jsonl").read_bytes()
     assert capacity.unresolved(root)==[]
+    if revoked:
+        assert observation.observe(REF,AT,state_dir=root)["state"]=="external_waiting"
+        assert s.historical_scope(root,REF,AT)==row
+        assert s.demand(root) is None
+        assert e.sweep(root)=={"observed":0,"terminal":0}
+        with pytest.raises(ValueError,match="revoked"):
+            queue(root)
+        with pytest.raises(ValueError,match="still_pending"):
+            q.reconcile(REF,AT,generation=0,root=root,retire=True)
+        compute.receipt(task,record,"cancelled","cancelled")
+        assert q.reconcile(REF,AT,generation=0,root=root,retire=True)["state"]=="interrupted"
+        assert box.submission(REF,AT,create=False)[0]=="terminal"
+        assert (root/"accepted.jsonl").read_bytes()==original
+        return
     assert s.demand(root) is None
     assert e.sweep(root)=={"observed":1,"terminal":0}
     reader=Mock(side_effect=lambda **kw:diagnostic())
@@ -161,3 +179,28 @@ def test_scoped_wrong_epoch_account_and_expiry(scope_fixture,monkeypatch):
     row["expires_at"]="2026-10-13T01:00:30Z"
     with pytest.raises(ValueError,match="expired"):
         s.candidate(root,REF,AT)
+
+
+def test_scope_submission_marker_survives_revocation(scope_fixture,monkeypatch):
+    from gway_agent_ops import nonblocking as n
+    from unittest.mock import Mock
+    root,path,box,issue,ctx,row=scope_fixture
+    monkeypatch.setattr(n,"resolve",lambda ref:issue)
+    monkeypatch.setattr(n,"_launch_prerequisites",lambda:"/verified/agent")
+    runner=Mock(return_value=Mock(returncode=0))
+    box.config["explicit_mcp_local_admission"]=True
+    result=n.submit(REF,AT,state_dir=root,runner=runner,source="remote-api",trigger="mcp-submit")
+    assert result["state"]=="awaiting_grant"
+    from gway_agent_ops.reporting import _key
+    marker=root/"requests"/(_key(REF,AT)+".json")
+    evidence=b._read(marker)
+    assert evidence["scoped_continuation_digest"]==s.digest(row)
+    assert evidence.get("coordination_mode")!="node-local"
+    original=box.snapshot()[0]
+    monkeypatch.setattr(s,"approved_file",lambda p: (_ for _ in ()).throw(FileNotFoundError()))
+    with pytest.raises(ValueError,match="revoked"):
+        s.candidate(root,REF,AT)
+    box.apply([{**original,"state":"reserved"}])
+    n.tick_explicit(state_dir=root,runner=runner)
+    runner.assert_not_called()
+    assert box.snapshot()==[{**original,"state":"terminal"}]

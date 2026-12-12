@@ -163,7 +163,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
         from . import coordination
         from .dispatch import DEFAULT_STATE
         box = coordination.configured(Path(state_dir or DEFAULT_STATE))
-        if box is None:
+        if box is None or box.config.get("quota_probe_coordination") is True:
             raise ExecutionError("scoped_coordination_unavailable")
         scoped.check(scope,workspace=resolved,codex_home=context["codex_home"],
                      account=account,policy=continuation.policy_digest(issue),epoch=box.config["epoch"])
@@ -171,13 +171,8 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
     def app_server_guard():
         try:
             if scope is not None:
-                if scoped.bound(state_dir,key,at)!=scope:
+                if not scoped.live_guard(state_dir,scope,runtime):
                     return False
-                fresh_box=coordination.configured(Path(state_dir or DEFAULT_STATE))
-                if fresh_box is None or fresh_box.config["epoch"]!=scope["epoch"]:
-                    return False
-                from .quota_resume import _accepted
-                fresh_box.verify(key,at,_accepted(Path(state_dir or DEFAULT_STATE),key,at)["coordination_claim"])
             elif not managed_app_server.enabled():
                 return False
             fresh = resolver(key)
@@ -190,7 +185,9 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
     with admission(key, at, state_dir=state_dir, comment_baseline=issue['comments'],
                    allow_local=not use_app_server) as accepted:
         try:
-            bind(key, accepted["at"], checkout=resolved, initial=initial_workspace, root=state_dir)
+            workspace_bound=bind(key, accepted["at"], checkout=resolved, initial=initial_workspace, root=state_dir)
+            if scope is not None and not workspace_bound:
+                raise ValueError("scoped_workspace_unbound")
         except (OSError, ValueError):
             raise ExecutionError("workspace_binding_unconfirmed") from None
         # The lock is held while reconciling old crashes. Current dispatch
@@ -228,7 +225,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                         prior=prior["thread"] if prior else None, guard=app_server_guard,
                         on_wait=lambda waiting: progress.mark("waiting_for_operator" if waiting else "executing"),
                         on_question=lambda phase,batch: managed_app_server.native_wait.event(journal,phase,batch),
-                        **({"allow_questions":False,"scope_guard":lambda:scoped.bound(state_dir,key,at)==scope} if scope is not None else {}),
+                        **({"allow_questions":False,"scope_guard":lambda:scoped.live_guard(state_dir,scope,runtime)} if scope is not None else {}),
                         before_reaped=capture_await, on_identity=journal.transition, claim_interrupt=journal.claim_interrupt,
                         acknowledge_interrupt=journal.acknowledge_interrupt)
                     binding = journal.confirm(process.returncode)

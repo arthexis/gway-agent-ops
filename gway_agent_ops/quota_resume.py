@@ -342,7 +342,7 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
             managed_app_server.check_scoped_version(executable,context["environment"])
         def guard():
             if scope is not None:
-                if scoped.suspension_scope(root,suspended)!=scope:
+                if scoped.suspension_scope(root,suspended)!=scope or not scoped.live_guard(root,scope,runtime):
                     return False
             elif not enabled():
                 return False
@@ -430,7 +430,7 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
             environment=environment,timeout=1800,prior=prior["thread_id"],guard=guard,
             before_turn=lambda wire,thread:verify_before_turn(wire,thread,prior=prior,context=context,guard=guard),
             on_question=lambda phase,batch: managed_app_server.native_wait.event(segment,phase,batch),
-            **({"allow_questions":False,"scope_guard":lambda:scoped.bound(root,ref,at)==scope} if scope is not None else {}),
+            **({"allow_questions":False,"scope_guard":lambda:scoped.live_guard(root,scope,runtime)} if scope is not None else {}),
             before_reaped=final_evidence,on_identity=identity,claim_interrupt=segment.claim_interrupt,
             acknowledge_interrupt=segment.acknowledge_interrupt)
         result=segment.confirm(process.returncode)

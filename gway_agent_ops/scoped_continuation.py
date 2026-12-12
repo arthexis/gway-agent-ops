@@ -26,9 +26,9 @@ def config():
     return validate_config(row)
 
 
-def validate_config(row):
+def validate_config(row, *, historical=False):
     if (type(row) is not dict or set(row)!=FIELDS or type(row["schema"]) is not int
-            or row["schema"]!=1 or row["node"]!=socket.gethostname()
+            or row["schema"]!=1 or (not historical and row["node"]!=socket.gethostname())
             or row["node"]!="gway-001" or not c.matches(ISSUE,row["issue"])
             or row["at"]!=timestamp(row["at"])
             or not c.matches(c.TOKEN,row["epoch"])
@@ -38,7 +38,7 @@ def validate_config(row):
             or row["task_id"]==row["watch_id"]):
         raise ValueError("scoped_continuation_invalid")
     for key in ("workspace","codex_home"):
-        if type(row[key]) is not str or not Path(row[key]).is_absolute() or str(Path(row[key]).resolve())!=row[key]:
+        if type(row[key]) is not str or not Path(row[key]).is_absolute() or (not historical and str(Path(row[key]).resolve())!=row[key]):
             raise ValueError("scoped_continuation_path_invalid")
     expiry=datetime.fromisoformat(row["expires_at"].replace("Z","+00:00"))
     start=datetime.fromisoformat(row["at"].replace("Z","+00:00"))
@@ -50,24 +50,32 @@ def validate_config(row):
 def candidate(root, ref, at):
     path=pin_path(root,ref,at)
     pinned=path.exists() or path.is_symlink()
+    marker=Path(root or DEFAULT_STATE)/"requests"/(_key(ref,at)+".json")
+    submitted=None
+    if marker.exists() or marker.is_symlink():
+        submitted=b._read(marker).get("scoped_continuation_digest")
+        if submitted is not None and not c.matches(c.HEX,submitted):
+            raise ValueError("scoped_submission_invalid")
     try:
         raw=approved_file(CONFIG)
     except FileNotFoundError:
         raw=None
-    if not pinned and (type(raw) is not dict or (raw.get("issue"),raw.get("at"))!=(ref,at)):
+    if not pinned and submitted is None and (type(raw) is not dict or (raw.get("issue"),raw.get("at"))!=(ref,at)):
         return None
     row=validate_config(raw) if raw is not None else None
     if row is None or (row["issue"],row["at"])!=(ref,at):
-        if pinned:
+        if pinned or submitted is not None:
             raise ValueError("scoped_continuation_revoked")
         return None
+    if submitted is not None and digest(row)!=submitted:
+        raise ValueError("scoped_submission_changed")
     if not continuation.enabled():
         raise ValueError("scoped_continuation_disabled")
     if datetime.now(timezone.utc)>=datetime.fromisoformat(row["expires_at"].replace("Z","+00:00")):
         raise ValueError("scoped_continuation_expired")
     if pinned:
         _private_directory(path.parent)
-        if b._read(path)!={"schema":1,"digest":digest(row)}:
+        if historical_scope(root,ref,at)!=row:
             raise ValueError("scoped_continuation_changed")
     return row
 
@@ -84,7 +92,7 @@ def bind(root, ref, at, row):
     with b._lock(path.parent/"scope.lock"):
         if path.exists() or path.is_symlink() or candidate(root,ref,at)!=row:
             raise ValueError("scoped_continuation_already_bound")
-        b._atomic(path,{"schema":1,"digest":digest(row)})
+        b._atomic(path,{"schema":1,"digest":digest(row),"scope":row})
 
 
 def bound(root,ref,at):
@@ -94,9 +102,28 @@ def bound(root,ref,at):
     return candidate(root,ref,at)
 
 
-def journal_scope(journal,box):
-    row=bound(journal.folder.parent,journal.ref,journal.at)
+def historical_scope(root,ref,at):
+    """Evidence only: never grants execution after expiry/revocation."""
+    path=pin_path(root,ref,at)
+    if not path.exists() and not path.is_symlink():
+        return None
+    _private_directory(path.parent)
+    pin=b._read(path)
+    if (type(pin) is not dict or set(pin)!={"schema","digest","scope"} or pin["schema"]!=1
+            or pin["digest"]!=digest(pin["scope"])):
+        raise ValueError("scoped_continuation_pin_invalid")
+    row=validate_config(pin["scope"],historical=True)
+    if (row["issue"],row["at"])!=(ref,at):
+        raise ValueError("scoped_continuation_pin_invalid")
+    return row
+
+
+def journal_scope(journal,box,*,settlement=False):
+    load=historical_scope if settlement else bound
+    row=load(journal.folder.parent,journal.ref,journal.at)
     if row is not None:
+        if not settlement and box.config.get("quota_probe_coordination") is True:
+            raise ValueError("scoped_continuation_global_gate_conflict")
         data=journal.read()
         check(row,workspace=data["workspace"],codex_home=data["codex_home"],
               account=data["account"],policy=data["policy"],epoch=box.config["epoch"])
@@ -145,7 +172,7 @@ def suspension_scope(root, suspended):
             or suspended["watch_id"]!=row["watch_id"] or suspended["account"]!=row["account"]):
         raise ValueError("scoped_continuation_single_resume")
     box=c.configured(root)
-    if box is None:
+    if box is None or box.config.get("quota_probe_coordination") is True:
         raise ValueError("scoped_coordination_unavailable")
     journal_scope(Journal(row["issue"],row["at"],root=root),box)
     watch=external_receipts._load(root,row["watch_id"])
@@ -184,3 +211,33 @@ def instruction(row):
             row["issue"].split("#",1)[0].casefold()+" "+row["task_id"]+
             " --json; return exactly its AGENT_OPS_AWAIT marker. Do not poll, retry, "
             "start another agent, ask an operator question, or yield another task.\n")
+
+
+def live_guard(root,row,runtime):
+    """Local runtime, workspace and accepted claim fence; no inference/network."""
+    try:
+        from .adaptive_budget import context_id
+        from .quota_resume import _accepted, _workspace
+        from .workspace_parking import binding
+        from .app_server_journal import Journal
+        root=Path(root or DEFAULT_STATE)
+        ref,at=row["issue"],row["at"]
+        if bound(root,ref,at)!=row:
+            return False
+        box=c.configured(root)
+        if box is None or box.config.get("quota_probe_coordination") is True:
+            return False
+        ctx=runtime()
+        if not ctx["authentication_available"]:
+            return False
+        check(row,workspace=row["workspace"],codex_home=ctx["codex_home"],
+              account=context_id(runtime=lambda:ctx),policy=row["policy"],epoch=box.config["epoch"])
+        evidence=Journal(ref,at,root=root).read()
+        parked=binding(ref,at,root)
+        if parked is None:
+            return False
+        _workspace(ref,evidence,parked)
+        box.verify(ref,at,_accepted(root,ref,at)["coordination_claim"])
+        return True
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+        return False
