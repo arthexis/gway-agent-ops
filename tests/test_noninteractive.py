@@ -16,7 +16,7 @@ def test_config_and_env_preserve_authority(tmp_path):
     (tmp_path / "config.toml").write_text('approval_policy = "never"\nsandbox_mode = "read-only"')
     n.validate({"codex_home": str(tmp_path)})
     original = {"CODEX_HOME": str(tmp_path)}
-    assert n.environment(original) == {**original, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+    assert n.environment(original) == {**original, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "SSH_ASKPASS_REQUIRE": "never"}
     assert original == {"CODEX_HOME": str(tmp_path)}
 
 def test_initial_rejects_before_acceptance(fixture):
@@ -44,3 +44,42 @@ def test_managed_wire_never_relays_questions(tmp_path):
         m.run_turn(wire, cwd=tmp_path, prompt="work", allow_questions=False,
                    worker=lambda *a: pytest.fail("question relayed"))
     assert not any(msg.get("id") == 7 for msg in wire.sent)
+
+@pytest.mark.parametrize("config,requirements", [
+    ({"config":{"approval_policy":"on-request"}}, {"requirements":None}),
+    ({"config":{}}, {"requirements":None}),
+    ({"config":{"approval_policy":"never"}}, {"requirements":{"allowedApprovalPolicies":["on-request"]}}),
+    ({"config":{"approval_policy":"never"}}, {}),
+    ({"config":{"approval_policy":"never"}}, {"requirements":[]}),
+])
+def test_resolved_config_fails_closed(config, requirements):
+    with pytest.raises(ValueError, match="managed_"):
+        n.require_effective(config, requirements)
+
+def test_resolved_config_and_org_requirements():
+    n.require_effective({"config":{"approval_policy":"never"}}, {"requirements":{"allowedApprovalPolicies":["never"]}})
+    n.require_effective({"config":{"approval_policy":"never"}}, {"requirements":None})
+
+def test_effective_rejection_precedes_admission(fixture, monkeypatch):
+    state, _, issue, runtime = fixture
+    def blocked(*a):
+        raise ValueError("managed_noninteractive_policy_required")
+    monkeypatch.setattr(n,"validate_effective",blocked)
+    with pytest.raises(executor.ExecutionError, match="managed_noninteractive_policy_required"):
+        executor.execute(REF, at=AT, workspace_root=state, state_dir=state,
+                         runtime=runtime,resolver=lambda *a,**kw:issue,
+                         runner=lambda *a,**kw:pytest.fail("unexpected launch"))
+    from gway_agent_ops.observation import observe
+    assert observe(REF, AT, state_dir=state)["state"]=="unknown"
+
+@pytest.mark.parametrize("prior",[None,"12345678-1234-1234-1234-123456789abc"])
+def test_thread_effective_policy_before_turn(tmp_path, prior):
+    class BadPolicy(FakeWire):
+        def send(self,msg):
+            super().send(msg)
+            if msg.get("method") in ("thread/start","thread/resume"):
+                self.inbox[-1]["result"]["approvalPolicy"]="on-request"
+    wire=BadPolicy(tmp_path, question=False)
+    with pytest.raises(m.Unconfirmed,match="managed_noninteractive_thread_policy_required"):
+        m.run_turn(wire,cwd=tmp_path,prompt="work",prior=prior,allow_questions=False)
+    assert not any(msg.get("method")=="turn/start" for msg in wire.sent)

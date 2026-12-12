@@ -94,7 +94,10 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
     if prior is not None:
         params.update(threadId=_thread_id(prior), excludeTurns=True)
         method = "thread/resume"
-    thread = _owned_thread(_rpc(wire, 2, method, params), cwd, prior)
+    thread_result = _rpc(wire, 2, method, params)
+    thread = _owned_thread(thread_result, cwd, prior)
+    if not allow_questions and thread_result.get("approvalPolicy") != "never":
+        raise Unconfirmed("managed_noninteractive_thread_policy_required")
     if not guard():
         raise Unconfirmed("app_server_authorization_changed")
     before_turn(wire, thread)
@@ -315,6 +318,8 @@ def run(executable, *, prompt, cwd, environment, timeout, prior=None, guard=enab
         claim_interrupt=lambda *a: False, acknowledge_interrupt=lambda *a: None,
         before_turn=lambda wire, thread: None, before_reaped=lambda result: None,
         on_question=lambda phase,batch: None, allow_questions=False, scope_guard=None):
+    if allow_questions:
+        raise ValueError("managed_operator_question_denied")
     if not guard():
         raise Unconfirmed("app_server_disabled")
     deadline = time.monotonic() + timeout

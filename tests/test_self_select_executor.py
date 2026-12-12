@@ -68,6 +68,7 @@ def test_self_select_pr_executes_through_admission_and_retains_local_findings(tm
          patch("gway_agent_ops.self_select_target.resolve", return_value=item), \
          patch("gway_agent_ops.workspace.provision", return_value=tmp_path), \
          patch("gway_agent_ops.executor.resolve_codex_binary", return_value="/verified/codex"), \
+         patch("gway_agent_ops.noninteractive.validate_effective"), \
          patch("gway_agent_ops.coordination.reserve_admission", return_value=None), \
          patch("gway_agent_ops.activity_feed.publish"), patch("gway_agent_ops.lcd_notification.enabled", return_value=False):
         result = execute(ref, at=at, workspace_root=tmp_path, state_dir=state, runner=runner, runtime=context)

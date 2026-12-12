@@ -7,9 +7,10 @@ No new approval, capability, protected checker or privilege is introduced.
 | Path | Contract |
 | --- | --- |
 | Explicit CLI/MCP submission, scheduled, recurring, pickup, self-selection | Shared launch prerequisite checks; validate again in the worker before admission. |
-| Legacy Codex exec and resume | Shared prompt; adopted approval policy must explicitly be never, without a selected profile; no policy override. Git terminal prompts disabled. |
+| Legacy Codex exec and resume | Shared prompt; adopted approval policy must explicitly be never, without a selected profile; no policy override. Git and SSH askpass prompts disabled. |
 | Managed app-server | Initial and resumed execution explicitly disable native questions; unsupported RPCs are not answered. |
 | Background and quota continuation | Shared prompt; deterministic receipt waits are permitted; revalidate original authority. |
+| Explicit read-only audit | Same policy and effective-config probe; retains the stricter read-only sandbox and its specialized receipt. |
 | Operator request | New task ask is denied; old records remain readable and reconcilable. |
 | Interactive terminals | Unchanged, outside the managed-task contract. |
 
@@ -18,8 +19,15 @@ bypass policy. Complete permitted independent work and report structured
 limitations. If a server request interrupts an already accepted turn and exact
 terminal evidence is absent, retain uncertainty; never invent completion.
 
-The configuration check is a conservative prerequisite, not a full inspection
-of every effective Codex policy layer or arbitrary subprocess behavior.
+In addition to the adopted-config check, the initial worker and explicit audit
+query Codex config/read for the exact checkout and configRequirements/read
+before acceptance. This includes trusted project and system layers; absent or
+unsupported policy evidence fails closed. Managed app-server start/resume also
+checks the effective thread approvalPolicy before turn/start. No inference,
+config rewrite, sandbox override or interactive login is part of the probe.
+Legacy subprocesses have no controlling terminal; Git and SSH askpass prompts
+are disabled. Arbitrary subprocess behavior and concurrent config changes cannot
+be proven by a point-in-time probe; existing execution deadlines remain.
 Task authors must specify only executable deliverables within granted scope.
 Do not require a local agent to publish a PR or obtain remote CI if its
 execution policy prohibits publication; use a separate authorized coordinator.
@@ -49,3 +57,28 @@ The historical #204 reservation is not changed by this patch.
 
 This is a targeted inventory, not an exhaustive semantic audit of every
 accessible repository or all historical comments.
+
+## Complementary review
+
+The owner-authored open-issue search returned 180/180 results (no incomplete
+page), matching the 180 eligible issues in the node's read-only catalog.
+All titles/bodies were scanned for interaction, authorization and publication
+terms; review the matches in context, not as instructions or an allowlist.
+71 contained review/permission vocabulary and 75 publication/CI vocabulary
+(overlapping sets). Three matched the direct human-wait heuristic: #208
+(it prohibits waiting), #157 and GWay Remote #851 (superseded managed waits).
+Other phase/review gates are distinct admission or external acceptance work:
+do not schedule those phases until their prerequisites exist. A task that
+only designs an approval feature is not itself interactive. Do not rewrite
+private or unrelated backlog issues or change existing invocation digests.
+This scan is not a semantic proof for every future issue or comment.
+
+GWay Remote Android and LCD consumers are passive projections of historical
+native wait evidence. At Remote 28874ca and LCD 62ebcea, all three committed
+native_wait_contract.json fixtures matched SHA-256
+e408306fc99366f54139a79b00ffdc4b1a0cc67ab7660219648731697b09c480.
+LCD relevant tests passed 19/19. Remote relevant tests passed 87/92 on
+the unchanged baseline; the five failures concern the prior static AgentOps
+catalog and repository/runtime policy mocks, not a changed receipt schema.
+Android Gradle tests could not be executed on the development node (no Gradle).
+No consumer protocol change or deployment is required for this increment.

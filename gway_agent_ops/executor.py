@@ -116,6 +116,10 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
         codex_executable = resolve_codex_binary(environment=context["environment"])
     except ValueError as exc:
         raise ExecutionError("codex_unavailable") from exc
+    try:
+        noninteractive.validate_effective(codex_executable, resolved, context["environment"])
+    except ValueError as exc:
+        raise ExecutionError(str(exc)) from None
     at = timestamp(at)
     prompt = build_self_select_prompt(issue) if self_selected else build_issue_prompt(issue)
     digest = hashlib.sha256((issue["title"] + "\n" + issue["body"]).encode()).hexdigest()
@@ -259,6 +263,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                         command,
                         input=prompt, cwd=resolved, env=environment,
                         text=True, capture_output=True, timeout=timeout_seconds, check=False,
+                        start_new_session=True,
                     )
             except managed_app_server.Unconfirmed as exc:
                 progress.mark("uncertain")

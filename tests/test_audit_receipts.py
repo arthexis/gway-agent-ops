@@ -80,7 +80,9 @@ class AuditTests(unittest.TestCase):
             (home / "config.toml").write_text('approval_policy = "never"\n')
             return {"authentication_available": True, "codex_home": str(home),
                     "environment": {"CODEX_HOME": str(home)}}
-        result = audit(ISSUE, scope=scope, at=AT, allowed_repositories=("arthexis/example",),
+        from unittest.mock import patch
+        with patch("gway_agent_ops.audit.resolve_codex_binary", return_value="/verified/codex"), patch("gway_agent_ops.noninteractive.validate_effective"):
+            result = audit(ISSUE, scope=scope, at=AT, allowed_repositories=("arthexis/example",),
                        workspace_root=self.root, state_dir=self.state, resolver=resolver,
                        runner=runner, git_runner=git_runner, runtime=runtime)
         return result
