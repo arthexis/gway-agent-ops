@@ -77,7 +77,7 @@ class AuditTests(unittest.TestCase):
         def runtime():
             home = self.root / "codex-home"
             home.mkdir(exist_ok=True)
-            (home / "config.toml").write_text("test")
+            (home / "config.toml").write_text('approval_policy = "never"\n')
             return {"authentication_available": True, "codex_home": str(home),
                     "environment": {"CODEX_HOME": str(home)}}
         result = audit(ISSUE, scope=scope, at=AT, allowed_repositories=("arthexis/example",),

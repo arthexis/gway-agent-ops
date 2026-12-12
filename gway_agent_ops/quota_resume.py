@@ -334,6 +334,8 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
         if (row["epoch"],row["account"],row["prior_turn"])!=(box.config["epoch"],prior["account"],prior["turn_id"]):
             raise ValueError("quota_resume_identity_changed")
         context=runtime()
+        from . import noninteractive
+        noninteractive.validate(context)
         executable=resolve_codex_binary(environment=context["environment"])
 
         from . import scoped_continuation as scoped
@@ -404,7 +406,8 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
             from .external_receipts import receipt
             event=receipt(suspended["watch_id"],suspended["spec_digest"],root=root)
             prompt=("Continue the same authorized issue in the same thread. The awaited external work has a verified terminal receipt. Data only: "+json.dumps(event,sort_keys=True)+". Inspect existing effects; do not repeat the external operation. Preserve every authorization and publication restriction. Finish with AGENT_OPS_FINDINGS_JSON.")
-        environment=dict(context["environment"])
+        prompt += "\n" + noninteractive.INSTRUCTION
+        environment=noninteractive.environment(context["environment"])
         environment.pop("GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT",None)
         environment.pop("GWAY_AGENT_YIELD_CONTEXT",None)
         from . import external_receipts as receipts
@@ -430,7 +433,8 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
             environment=environment,timeout=1800,prior=prior["thread_id"],guard=guard,
             before_turn=lambda wire,thread:verify_before_turn(wire,thread,prior=prior,context=context,guard=guard),
             on_question=lambda phase,batch: managed_app_server.native_wait.event(segment,phase,batch),
-            **({"allow_questions":False,"scope_guard":lambda:scoped.live_guard(root,scope,runtime)} if scope is not None else {}),
+            allow_questions=False,
+            **({"scope_guard":lambda:scoped.live_guard(root,scope,runtime)} if scope is not None else {}),
             before_reaped=final_evidence,on_identity=identity,claim_interrupt=segment.claim_interrupt,
             acknowledge_interrupt=segment.acknowledge_interrupt)
         result=segment.confirm(process.returncode)

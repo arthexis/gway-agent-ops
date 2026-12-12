@@ -34,13 +34,20 @@ def service(fixture, monkeypatch):
 
 def ask_and_yield(fixture, monkeypatch):
     state, _, issue, runtime = fixture
-    def runner(argv, **kw):
-        monkeypatch.setenv("GWAY_AGENT_YIELD_CONTEXT", kw["env"]["GWAY_AGENT_YIELD_CONTEXT"])
-        marker = o.ask(request_id=RID, expires_at=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat(),
-                       title="Question", message="Where?", choices=["canary:Canary"], allow_text=True)
-        return subprocess.CompletedProcess(argv, 0, events(marker), "")
-    return executor.execute(REF, at=AT, workspace_root=state, state_dir=state,
-        runtime=runtime, resolver=lambda *a, **kw: issue, runner=runner)
+    # Reconstruct an already persisted historical wait, not a new request.
+    # The scheduler must retain the old recovery/expiry contract.
+    from gway_agent_ops.dispatch import admission
+    token = "c" * 32
+    binding = o.task_binding(token)
+    records = o.call("create", "--id", RID, "--task-id", binding)
+    monkeypatch.setattr(o, "verify_intent", lambda *a: binding)
+    with admission(REF, AT, state_dir=state):
+        row = c.persist(REF, AT, task_id=RID, thread=THREAD, issue=issue,
+                        workspace=state.parent / "workspace",
+                        codex_home=runtime()["codex_home"], token=token,
+                        root=state, kind="operator")
+    return {"status": "yielded", "wait_state": "waiting_for_operator",
+            "continuation_at": row["next_at"]}
 
 
 def test_answer_resumes_exact_thread_once(fixture, service, monkeypatch):
@@ -114,12 +121,9 @@ def test_no_duplicate_question_and_no_unmanaged_ask(fixture, service, monkeypatc
     with pytest.raises(ValueError):
         o.ask(**args)
     monkeypatch.setenv("GWAY_AGENT_YIELD_CONTEXT", "c"*32)
-    assert o.ask(**args) == "AGENT_OPS_ASK: " + RID
-    assert o.ask(**args) == "AGENT_OPS_ASK: " + RID
-    with pytest.raises(ValueError):
-        o.ask(**{**args, "message": "Changed"})
-    with pytest.raises(ValueError):
-        o.ask(**{**args, "request_id": "d"*32})
+    with pytest.raises(ValueError, match="managed_operator_question_denied"):
+        o.ask(**args)
+    assert service[1] == []
 
 
 def test_unavailable_answer_never_dispatches(fixture, service, monkeypatch):

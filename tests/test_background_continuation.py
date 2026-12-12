@@ -43,7 +43,7 @@ def fixture(tmp_path, monkeypatch):
     checkout.mkdir()
     home = tmp_path / "codex"
     home.mkdir()
-    (home / "config.toml").touch()
+    (home / "config.toml").write_text('approval_policy = "never"\n')
     issue = {"repository": "arthexis/example", "number": 19, "title": "Synthetic",
              "body": "No real work", "comments": 0, "labels": ["agentops:implementation"],
              "url": "https://github.com/arthexis/example/issues/19"}

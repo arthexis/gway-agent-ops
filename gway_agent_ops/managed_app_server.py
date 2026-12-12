@@ -3,7 +3,8 @@
 The legacy inspected 0.173/0.174 paths remain unchanged; scoped 0.177.3
 acceptance is gated independently. No approval RPC is answered
 by this runner, no permission settings are overridden, and no uncertain turn
-is retried using the legacy CLI. Native questions retain the execution slot.
+is retried using the legacy CLI. Managed execution never bridges native questions. The low-level protocol
+fixture retains explicit opt-in for historical compatibility tests.
 """
 import json
 import os
@@ -313,7 +314,7 @@ def run(executable, *, prompt, cwd, environment, timeout, prior=None, guard=enab
         on_wait=lambda waiting: None, on_identity=lambda *a, **kw: None,
         claim_interrupt=lambda *a: False, acknowledge_interrupt=lambda *a: None,
         before_turn=lambda wire, thread: None, before_reaped=lambda result: None,
-        on_question=lambda phase,batch: None, allow_questions=True, scope_guard=None):
+        on_question=lambda phase,batch: None, allow_questions=False, scope_guard=None):
     if not guard():
         raise Unconfirmed("app_server_disabled")
     deadline = time.monotonic() + timeout

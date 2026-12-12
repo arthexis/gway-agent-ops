@@ -53,7 +53,7 @@ def test_self_select_pr_executes_through_admission_and_retains_local_findings(tm
         "state": "requested", "source": "self-select", "trigger": "four-hour-budget"}))
     home = tmp_path / "codex-home"
     home.mkdir()
-    (home / "config.toml").write_text("")
+    (home / "config.toml").write_text('approval_policy = "never"\n')
     item = {"repository": "arthexis/example", "number": 9, "title": "Fix", "body": "Details",
             "comments": 0, "labels": [], "kind": "pull_request", "head_sha": "a" * 40,
             "url": "https://github.com/arthexis/example/pull/9"}

@@ -41,7 +41,7 @@ def add_arguments(parser):
         else:
             command.add_argument("task_id")
         command.add_argument("--json",action="store_true")
-    ask = sub.add_parser("ask", help="Yield a managed turn for an operator response")
+    ask = sub.add_parser("ask", help="Retired for managed tasks; returns a non-interactive policy error")
     ask.add_argument("title")
     ask.add_argument("--message", required=True)
     ask.add_argument("--request-id", required=True)
