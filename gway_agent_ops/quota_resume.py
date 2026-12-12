@@ -147,21 +147,25 @@ def _accepted(root,ref,at):
 def _binding(root,ref,at,*,now=None):
     from .quota_suspension import record_for as suspension
     from .repository_leases import present
-    if not enabled() or present(root,ref):
+    from . import scoped_continuation as scoped
+    scope=scoped.bound(root,ref,at)
+    if (not enabled() and scope is None) or present(root,ref):
         raise ValueError("quota_resume_disabled_or_reserved")
     suspended=suspension(ref,at,root)
     if suspended is None:
         raise ValueError("quota_resume_suspension_missing")
+    if scope is not None:
+        scoped.suspension_scope(root,suspended)
     generation=suspended.get("generation",0)
     external=suspended["reason"]=="external_receipt"
     if external:
         from . import external_receipts
-        if not external_receipts.enabled():
+        if not external_receipts.enabled() and scope is None:
             raise ValueError("external_await_disabled")
     prior=(Journal(ref,at,root=root) if generation==0 else _segment(root,ref,at,generation)).confirm(0 if external else 1)
     accepted=_accepted(root,ref,at)
     box=coordination.configured(root)
-    if box is None or box.config.get("quota_probe_coordination") is not True:
+    if box is None or (box.config.get("quota_probe_coordination") is not True and scope is None):
         raise ValueError("quota_resume_coordination_unavailable")
     if ("epoch" in suspended and suspended["epoch"]!=box.config["epoch"]) or (external and "epoch" not in suspended):
         raise ValueError("quota_resume_epoch_changed")
@@ -190,6 +194,12 @@ def _fresh_probe(root,prior,suspended,box,*,now=None):
     if (not row or row["phase"]!="released" or row["outcome"]!="eligible"
             or row["account"]!=prior["account"] or row["epoch"]!=box.config["epoch"]):
         raise ValueError("quota_resume_probe_unavailable")
+    from . import scoped_continuation as scoped
+    scope=scoped.bound(root,suspended["issue"],suspended["at"])
+    if (scope is not None and (row["nonce"]!=scope["probe_nonce"]
+                               or row.get("scope_digest")!=scoped.digest(scope))
+            or scope is None and row.get("scope_digest") is not None):
+        raise ValueError("scoped_probe_identity_changed")
     stamp=datetime.fromisoformat(row["observed_at"].replace("Z","+00:00"))
     since=datetime.fromisoformat(suspended["suspended_at"].replace("Z","+00:00"))
     if suspended["reason"]=="external_receipt":
@@ -243,6 +253,9 @@ def schedule(ref,at,*,root=None,runner=subprocess.run):
         _fresh_probe(root,prior,suspended,box)
         executable=_launch_prerequisites()
         generation=1 if old is None else old["generation"]+1
+        from . import scoped_continuation as scoped
+        if scoped.bound(root,ref,at) is not None and generation!=1:
+            raise ValueError("scoped_continuation_single_resume")
         if generation>MAX_GENERATIONS:
             raise ValueError("quota_resume_history_full")
         if old is not None:
@@ -323,12 +336,19 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
         context=runtime()
         executable=resolve_codex_binary(environment=context["environment"])
 
+        from . import scoped_continuation as scoped
+        scope=scoped.bound(root,ref,at)
+        if scope is not None:
+            managed_app_server.check_scoped_version(executable,context["environment"])
         def guard():
-            if not enabled():
+            if scope is not None:
+                if scoped.suspension_scope(root,suspended)!=scope:
+                    return False
+            elif not enabled():
                 return False
             if suspended["reason"]=="external_receipt":
                 from . import external_receipts
-                if not external_receipts.enabled() or external_receipts.receipt(suspended["watch_id"],suspended["spec_digest"],root=root) is None:
+                if (not external_receipts.enabled() and scope is None) or external_receipts.receipt(suspended["watch_id"],suspended["spec_digest"],root=root) is None:
                     return False
             fresh=resolver(ref)
             current=runtime()
@@ -344,7 +364,7 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
                 return False
             _workspace(ref,prior,bound)
             latest=coordination.configured(root)
-            if latest is None or latest.config["epoch"]!=row["epoch"] or latest.config.get("quota_probe_coordination") is not True:
+            if latest is None or latest.config["epoch"]!=row["epoch"] or (latest.config.get("quota_probe_coordination") is not True and scope is None):
                 return False
             latest.verify(ref,at,accepted["coordination_claim"])
             return True
@@ -389,7 +409,7 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
         environment.pop("GWAY_AGENT_YIELD_CONTEXT",None)
         from . import external_receipts as receipts
         token=None
-        if receipts.enabled():
+        if receipts.enabled() and scope is None:
             import secrets
             token=secrets.token_hex(16)
             environment["GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT"]=token
@@ -410,6 +430,7 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
             environment=environment,timeout=1800,prior=prior["thread_id"],guard=guard,
             before_turn=lambda wire,thread:verify_before_turn(wire,thread,prior=prior,context=context,guard=guard),
             on_question=lambda phase,batch: managed_app_server.native_wait.event(segment,phase,batch),
+            **({"allow_questions":False,"scope_guard":lambda:scoped.bound(root,ref,at)==scope} if scope is not None else {}),
             before_reaped=final_evidence,on_identity=identity,claim_interrupt=segment.claim_interrupt,
             acknowledge_interrupt=segment.acknowledge_interrupt)
         result=segment.confirm(process.returncode)
@@ -719,7 +740,8 @@ def tick(root=None):
     """Rotate at most four candidates, queue at most one worker per tick."""
     from .quota_suspension import active
     root=Path(root or DEFAULT_STATE)
-    if not enabled():
+    from . import scoped_continuation as scoped
+    if not enabled() and not any(scoped.permits_suspension(root,r) for r in active(root)):
         return {"state":"disabled"}
     _private_directory(root)
     cursor_path=root/"quota-resume-cursor.json"

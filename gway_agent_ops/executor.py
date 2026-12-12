@@ -132,7 +132,9 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
         prompt = continuation.prompt(receipt)
     managed = prior is not None or (not self_selected and continuation.enabled()
         and continuation.manual(key, at, state_dir) and continuation.eligible_issue(issue))
-    if managed and prior is None:
+    from . import scoped_continuation as scoped
+    scope = scoped.candidate(state_dir,key,at)
+    if managed and prior is None and scope is None:
         prompt += continuation.instruction()
     environment = dict(context["environment"])
     environment.pop("GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT",None)
@@ -145,7 +147,9 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
         command = ([codex_executable, "exec", "resume", "--json", prior["thread"], "-"]
                    if prior else [codex_executable, "exec", "--json", "-"])
     from . import managed_app_server
-    use_app_server = managed and managed_app_server.enabled()
+    if scope is not None and (not managed or prior is not None or self_selected):
+        raise ExecutionError("scoped_continuation_requires_manual_initial_turn")
+    use_app_server = managed and (scope is not None or managed_app_server.enabled())
     account = None
     if use_app_server:
         from .adaptive_budget import context_id
@@ -154,10 +158,28 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
         except (OSError, ValueError, TypeError, KeyError):
             raise ExecutionError("codex_account_binding_unavailable") from None
 
+    if scope is not None:
+        environment.pop("GWAY_AGENT_YIELD_CONTEXT",None)
+        from . import coordination
+        from .dispatch import DEFAULT_STATE
+        box = coordination.configured(Path(state_dir or DEFAULT_STATE))
+        if box is None:
+            raise ExecutionError("scoped_coordination_unavailable")
+        scoped.check(scope,workspace=resolved,codex_home=context["codex_home"],
+                     account=account,policy=continuation.policy_digest(issue),epoch=box.config["epoch"])
+        managed_app_server.check_scoped_version(codex_executable,environment)
     def app_server_guard():
-        if not managed_app_server.enabled():
-            return False
         try:
+            if scope is not None:
+                if scoped.bound(state_dir,key,at)!=scope:
+                    return False
+                fresh_box=coordination.configured(Path(state_dir or DEFAULT_STATE))
+                if fresh_box is None or fresh_box.config["epoch"]!=scope["epoch"]:
+                    return False
+                from .quota_resume import _accepted
+                fresh_box.verify(key,at,_accepted(Path(state_dir or DEFAULT_STATE),key,at)["coordination_claim"])
+            elif not managed_app_server.enabled():
+                return False
             fresh = resolver(key)
             return (continuation.eligible_issue(fresh)
                     and continuation.policy_digest(fresh) == continuation.policy_digest(issue)
@@ -182,15 +204,23 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
             try:
                 if use_app_server:
                     from .app_server_journal import Journal
+                    if scope is not None:
+                        if not accepted.get("coordination_claim") or accepted["at"]!=at:
+                            raise ExecutionError("scoped_continuation_claim_required")
+                        box.verify(key,at,accepted["coordination_claim"])
+                        scoped.bind(state_dir,key,at,scope)
                     journal = Journal(key, accepted["at"], root=state_dir).create(
                         workspace=resolved, codex_home=context["codex_home"],
                         policy=continuation.policy_digest(issue), account=account,
                         prior=prior["thread"] if prior else None)
                     from . import external_receipts, quota_resume, initial_await
                     capture_await=lambda result: None
-                    if external_receipts.enabled() and quota_resume.enabled() and accepted.get("coordination_claim"):
+                    if (scope is not None or (external_receipts.enabled() and quota_resume.enabled())) and accepted.get("coordination_claim"):
                         environment={**environment,"GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT":token}
-                        prompt += external_receipts.instruction()
+                        if scope is None:
+                            prompt += external_receipts.instruction()
+                        else:
+                            prompt += scoped.instruction(scope)
                         initial_await.arm(journal,token)
                         capture_await=lambda result: initial_await.capture(journal,result,token)
                     process = managed_app_server.run(codex_executable, prompt=prompt,
@@ -198,6 +228,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                         prior=prior["thread"] if prior else None, guard=app_server_guard,
                         on_wait=lambda waiting: progress.mark("waiting_for_operator" if waiting else "executing"),
                         on_question=lambda phase,batch: managed_app_server.native_wait.event(journal,phase,batch),
+                        **({"allow_questions":False,"scope_guard":lambda:scoped.bound(state_dir,key,at)==scope} if scope is not None else {}),
                         before_reaped=capture_await, on_identity=journal.transition, claim_interrupt=journal.claim_interrupt,
                         acknowledge_interrupt=journal.acknowledge_interrupt)
                     binding = journal.confirm(process.returncode)
@@ -257,6 +288,8 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                     yielded = continuation.YIELD.fullmatch(output.strip())
                     asked = continuation.ASK.fullmatch(output.strip())
                     if yielded or asked:
+                        if scope is not None:
+                            raise ValueError("scoped_continuation_marker_denied")
                         if use_app_server and binding.get("interrupt") is not None:
                             # Cancellation racing a successful yield must not schedule more work.
                             progress.mark("uncertain")

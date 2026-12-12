@@ -1,0 +1,186 @@
+"""One administrator-authorized synthetic managed invocation."""
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import socket
+
+from . import background as b, coordination as c, continuation
+from .background_compute import approved_file, digest
+from .dispatch import DEFAULT_STATE, ISSUE, timestamp, _private_directory
+from .reporting import _key
+
+CONFIG = Path("/etc/gway-agent-ops/managed-continuation-scope.json")
+FIELDS = {"schema", "node", "issue", "at", "epoch", "workspace", "codex_home",
+          "account", "policy", "task_id", "watch_id", "approval_sha256",
+          "probe_nonce", "expires_at"}
+
+
+def pin_path(root, ref, at):
+    return Path(root or DEFAULT_STATE)/"scoped-continuations"/(_key(ref,at)+".json")
+
+
+def config():
+    try:
+        row=approved_file(CONFIG)
+    except FileNotFoundError:
+        return None
+    return validate_config(row)
+
+
+def validate_config(row):
+    if (type(row) is not dict or set(row)!=FIELDS or type(row["schema"]) is not int
+            or row["schema"]!=1 or row["node"]!=socket.gethostname()
+            or row["node"]!="gway-001" or not c.matches(ISSUE,row["issue"])
+            or row["at"]!=timestamp(row["at"])
+            or not c.matches(c.TOKEN,row["epoch"])
+            or not all(c.matches(c.HEX,row[k]) for k in
+                       ("account","policy","approval_sha256","probe_nonce"))
+            or not all(c.matches(c.TOKEN,row[k]) for k in ("task_id","watch_id"))
+            or row["task_id"]==row["watch_id"]):
+        raise ValueError("scoped_continuation_invalid")
+    for key in ("workspace","codex_home"):
+        if type(row[key]) is not str or not Path(row[key]).is_absolute() or str(Path(row[key]).resolve())!=row[key]:
+            raise ValueError("scoped_continuation_path_invalid")
+    expiry=datetime.fromisoformat(row["expires_at"].replace("Z","+00:00"))
+    start=datetime.fromisoformat(row["at"].replace("Z","+00:00"))
+    if expiry.tzinfo is None or expiry.utcoffset()!=timedelta(0) or not start<expiry<=start+timedelta(hours=24):
+        raise ValueError("scoped_continuation_expiry_invalid")
+    return row
+
+
+def candidate(root, ref, at):
+    path=pin_path(root,ref,at)
+    pinned=path.exists() or path.is_symlink()
+    try:
+        raw=approved_file(CONFIG)
+    except FileNotFoundError:
+        raw=None
+    if not pinned and (type(raw) is not dict or (raw.get("issue"),raw.get("at"))!=(ref,at)):
+        return None
+    row=validate_config(raw) if raw is not None else None
+    if row is None or (row["issue"],row["at"])!=(ref,at):
+        if pinned:
+            raise ValueError("scoped_continuation_revoked")
+        return None
+    if not continuation.enabled():
+        raise ValueError("scoped_continuation_disabled")
+    if datetime.now(timezone.utc)>=datetime.fromisoformat(row["expires_at"].replace("Z","+00:00")):
+        raise ValueError("scoped_continuation_expired")
+    if pinned:
+        _private_directory(path.parent)
+        if b._read(path)!={"schema":1,"digest":digest(row)}:
+            raise ValueError("scoped_continuation_changed")
+    return row
+
+
+def check(row, *, workspace, codex_home, account, policy, epoch):
+    if (str(Path(workspace).resolve()),str(Path(codex_home).resolve()),account,policy,epoch)!=(
+            row["workspace"],row["codex_home"],row["account"],row["policy"],row["epoch"]):
+        raise ValueError("scoped_continuation_identity_changed")
+
+
+def bind(root, ref, at, row):
+    path=pin_path(root,ref,at)
+    _private_directory(path.parent)
+    with b._lock(path.parent/"scope.lock"):
+        if path.exists() or path.is_symlink() or candidate(root,ref,at)!=row:
+            raise ValueError("scoped_continuation_already_bound")
+        b._atomic(path,{"schema":1,"digest":digest(row)})
+
+
+def bound(root,ref,at):
+    path=pin_path(root,ref,at)
+    if not path.exists() and not path.is_symlink():
+        return None
+    return candidate(root,ref,at)
+
+
+def journal_scope(journal,box):
+    row=bound(journal.folder.parent,journal.ref,journal.at)
+    if row is not None:
+        data=journal.read()
+        check(row,workspace=data["workspace"],codex_home=data["codex_home"],
+              account=data["account"],policy=data["policy"],epoch=box.config["epoch"])
+    return row
+
+
+def watch_scope(root, watch_id, spec, token):
+    """No bearer supplied by an agent grants scope; match durable armed intent."""
+    from . import initial_await, external_receipts
+    row=config()
+    if row is None or row["watch_id"]!=watch_id:
+        return None
+    ref,at=row["issue"],row["at"]
+    if bound(root,ref,at)!=row:
+        raise ValueError("scoped_watch_not_bound")
+    intent=initial_await.read(Path(root or DEFAULT_STATE),ref,at)
+    if (intent is None or intent["phase"]!="armed" or intent["epoch"]!=row["epoch"]
+            or intent["context_digest"]!=external_receipts.digest(token)):
+        raise ValueError("scoped_watch_context_invalid")
+    validate_watch(row,watch_id,spec)
+    return row
+
+
+def validate_watch(row, watch_id, spec):
+    if (watch_id!=row["watch_id"] or spec.get("kind")!="background"
+            or spec.get("repository")!=row["issue"].split("#",1)[0].casefold()
+            or spec.get("task_id")!=row["task_id"]):
+        raise ValueError("scoped_watch_identity_changed")
+    from .background_compute import verify_receipt
+    task=b._read(b._task_dir(row["task_id"])/"record.json")
+    if (task.get("operation")!="compute" or task.get("sha256")!=row["approval_sha256"]
+            or task.get("compute_repository")!=spec["repository"]):
+        raise ValueError("scoped_compute_identity_changed")
+    verify_receipt(task,row["task_id"])
+    if "task_digest" in spec and task["digest"]!=spec["task_digest"]:
+        raise ValueError("scoped_compute_identity_changed")
+
+
+def suspension_scope(root, suspended):
+    from . import external_receipts
+    from .app_server_journal import Journal
+    row=bound(root,suspended["issue"],suspended["at"])
+    if row is None:
+        return None
+    if (suspended["reason"]!="external_receipt" or suspended.get("generation",0)!=0
+            or suspended["watch_id"]!=row["watch_id"] or suspended["account"]!=row["account"]):
+        raise ValueError("scoped_continuation_single_resume")
+    box=c.configured(root)
+    if box is None:
+        raise ValueError("scoped_coordination_unavailable")
+    journal_scope(Journal(row["issue"],row["at"],root=root),box)
+    watch=external_receipts._load(root,row["watch_id"])
+    validate_watch(row,row["watch_id"],watch["spec"])
+    if watch["spec_digest"]!=suspended["spec_digest"]:
+        raise ValueError("scoped_watch_identity_changed")
+    from .quota_resume import _accepted
+    box.verify(row["issue"],row["at"],_accepted(Path(root or DEFAULT_STATE),row["issue"],row["at"])["coordination_claim"])
+    return row
+
+
+def demand(root):
+    from .quota_suspension import active
+    from .external_receipts import receipt
+    for suspended in active(root):
+        try:
+            row=suspension_scope(root,suspended)
+            if row is not None and receipt(row["watch_id"],suspended["spec_digest"],root=root) is not None:
+                return row
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+            continue
+    return None
+
+
+def permits_suspension(root, suspended):
+    try:
+        return suspension_scope(root,suspended) is not None
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+        return False
+
+
+def instruction(row):
+    return ("\nThis invocation authorizes only the reviewed synthetic compute recipe. "
+            "Use exactly task ID "+row["task_id"]+" and approval digest "+row["approval_sha256"]+
+            ". Register only agent task await-background "+row["watch_id"]+" "+
+            row["issue"].split("#",1)[0].casefold()+" "+row["task_id"]+
+            " --json; return exactly its AGENT_OPS_AWAIT marker. Do not poll, retry, "
+            "start another agent, ask an operator question, or yield another task.\n")

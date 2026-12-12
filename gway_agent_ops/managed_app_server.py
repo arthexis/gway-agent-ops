@@ -1,6 +1,7 @@
 """Opt-in headless app-server runner for already admitted managed turns.
 
-Only the inspected 0.173.0 and 0.174.0 protocol versions are supported. No approval RPC is answered
+The legacy inspected 0.173/0.174 paths remain unchanged; scoped 0.177.3
+acceptance is gated independently. No approval RPC is answered
 by this runner, no permission settings are overridden, and no uncertain turn
 is retried using the legacy CLI. Native questions retain the execution slot.
 """
@@ -37,6 +38,14 @@ def enabled():
         return False
 
 
+def check_scoped_version(executable, environment):
+    """Exact scoped protocol gate; do not modify the ordinary runtime."""
+    result = subprocess.run([executable, "--version"], env=environment,
+                            capture_output=True, text=True, timeout=5)
+    if result.returncode or result.stdout.strip() != "codex-cli 0.177.3":
+        raise Unconfirmed("scoped_codex_version_unreviewed")
+
+
 def _thread_id(value):
     if type(value) is not str or not continuation.THREAD.fullmatch(value):
         raise Unconfirmed("app_server_invalid_identity")
@@ -70,7 +79,8 @@ def _terminal_output(thread, final, status):
 def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=lambda: True,
              on_wait=lambda waiting: None, on_identity=lambda *a, **kw: None,
              claim_interrupt=lambda *a: False, acknowledge_interrupt=lambda *a: None,
-             before_turn=lambda wire, thread: None, on_question=lambda phase,batch: None):
+             before_turn=lambda wire, thread: None, on_question=lambda phase,batch: None,
+             allow_questions=True, scope_guard=None):
     """Return legacy JSONL evidence only after the exact turn is terminal.
 
     A native server request is not a continuation marker. It is handled on
@@ -112,6 +122,7 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
     interrupt_sent = False
     interrupt_acked = False
     next_interrupt_poll = 0.0
+    next_scope_poll = 0.0
 
     def stop_wait(*, abandoned=True):
         nonlocal active
@@ -136,6 +147,10 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
                         and type(params) is dict and params.get("threadId") == thread
                         and type(params.get("turn")) is dict and params["turn"].get("id") == turn)
             now = time.monotonic()
+            if scope_guard is not None and not terminal and now >= next_scope_poll:
+                next_scope_poll = now + 2
+                if not scope_guard():
+                    raise Unconfirmed("scoped_continuation_authorization_changed")
             if not interrupt_sent and not terminal and now >= next_interrupt_poll:
                 next_interrupt_poll = now + INTERRUPT_POLL_SECONDS
                 if claim_interrupt(thread, turn):
@@ -189,7 +204,7 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
                     acknowledge_interrupt(thread, turn)
                     interrupt_acked = True
                     continue
-                if method != native.METHOD:
+                if not allow_questions or method != native.METHOD:
                     raise Unconfirmed("app_server_local_approval_or_unsupported_rpc")
                 batch = native.parse(message, session=session)
                 if interrupt_sent:
@@ -298,7 +313,7 @@ def run(executable, *, prompt, cwd, environment, timeout, prior=None, guard=enab
         on_wait=lambda waiting: None, on_identity=lambda *a, **kw: None,
         claim_interrupt=lambda *a: False, acknowledge_interrupt=lambda *a: None,
         before_turn=lambda wire, thread: None, before_reaped=lambda result: None,
-        on_question=lambda phase,batch: None):
+        on_question=lambda phase,batch: None, allow_questions=True, scope_guard=None):
     if not guard():
         raise Unconfirmed("app_server_disabled")
     deadline = time.monotonic() + timeout
@@ -309,7 +324,7 @@ def run(executable, *, prompt, cwd, environment, timeout, prior=None, guard=enab
         result = run_turn(Wire(process, deadline), cwd=cwd, prompt=prompt, prior=prior,
                           guard=guard, on_wait=on_wait, on_identity=on_identity,
                           claim_interrupt=claim_interrupt, acknowledge_interrupt=acknowledge_interrupt,
-                          before_turn=before_turn,on_question=on_question)
+                          before_turn=before_turn,on_question=on_question,allow_questions=allow_questions,scope_guard=scope_guard)
     except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError):
         raise Unconfirmed("app_server_transport_unconfirmed") from None
     finally:

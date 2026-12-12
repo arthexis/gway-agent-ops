@@ -91,14 +91,15 @@ def _load(root,watch_id):
 
 def register(watch_id,spec,*,root=None,token=None):
     """Register an already-started job and emit a single safe-boundary marker."""
-    if not enabled():
-        raise ValueError("external_await_disabled")
     token=os.environ.get("GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT","") if token is None else token
     if not background.ID.fullmatch(token):
         raise ValueError("external_watch_context_invalid")
     binding=os.environ.get("GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT")
     if binding!=token:
         raise ValueError("external_await_managed_context_required")
+    from . import scoped_continuation as scoped
+    if not enabled() and scoped.watch_scope(root,watch_id,spec,token) is None:
+        raise ValueError("external_await_disabled")
     if type(spec) is dict and spec.get("kind")=="background" and set(spec)=={"kind","task_id","repository"}:
         task=background._read(background._task_dir(spec["task_id"])/"record.json")
         if task.get("operation") == "compute":
@@ -225,12 +226,12 @@ def sweep(root=None,*,runner=subprocess.run,limit=4):
     folder=_root(root)
     if not folder.exists() and not folder.is_symlink():
         return {"observed":0,"terminal":0}
-    if not enabled():
-        return {"observed":0,"terminal":0}
+    from . import scoped_continuation as scoped
     _private_directory(folder)
     out={"observed":0,"terminal":0}
     with background._lock(folder/"sweep.lock",nonblocking=True):
         rows=sorted({r["watch_id"] for r in active(root) if r["reason"]=="external_receipt"
+                     and (enabled() or scoped.permits_suspension(root,r))
                      and receipt(r["watch_id"],r["spec_digest"],root=root) is None})
         cursor_path=folder/"cursor"
         try:

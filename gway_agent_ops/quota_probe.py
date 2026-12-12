@@ -96,8 +96,10 @@ def tick(root=None,*,reader=read_live_budgets_diagnostic):
     """
     root=Path(root or DEFAULT_STATE)
     box=c.configured(root)
+    from . import scoped_continuation as scoped
+    scope=scoped.demand(root) if box is not None and box.config.get("quota_probe_coordination") is not True else None
     if box is None or (box.config.get("quota_probe_coordination") is not True
-                       and not (root/FILE).exists()):
+                       and scope is None and not (root/FILE).exists()):
         return {"state":"disabled"}
     _private_directory(root)
     with background._lock(root/"quota-probe.lock",nonblocking=True):
@@ -114,8 +116,9 @@ def tick(root=None,*,reader=read_live_budgets_diagnostic):
                 return _public(row,"released")
             box.quota_terminal(row["account"],row["nonce"],row["claim"],row["outcome"])
             return _public(row,"release_pending")
-        enabled=box.config.get("quota_probe_coordination") is True
-        demand=_demand(root) if enabled else set()
+        ordinary=box.config.get("quota_probe_coordination") is True
+        enabled=ordinary or scope is not None
+        demand=_demand(root) if ordinary else ({scope["account"]} if scope else set())
         try:
             ctx,account=_current() if demand else (None,None)
         except (OSError,ValueError,RuntimeError,KeyError,TypeError):
@@ -127,10 +130,19 @@ def tick(root=None,*,reader=read_live_budgets_diagnostic):
                 observed=datetime.fromisoformat(row["observed_at"].replace("Z","+00:00"))
                 if _now()-observed<LOCAL_INTERVAL:
                     return _public(row,"cooldown")
-            row={"schema":1,"account":account,"nonce":secrets.token_hex(32),
+            if scope is not None and row and row["nonce"]==scope["probe_nonce"]:
+                return _public(row,"scoped_probe_consumed")
+            row={"schema":1,"account":account,"nonce":scope["probe_nonce"] if scope is not None else secrets.token_hex(32),
                  "epoch":box.config["epoch"],"phase":"requested"}
+            if scope is not None:
+                row["scope_digest"]=scoped.digest(scope)
             _save(root,row)
         needed=enabled and account==row["account"] and account in demand
+        if scope is not None and (row["nonce"]!=scope["probe_nonce"]
+                                  or row.get("scope_digest")!=scoped.digest(scope)):
+            needed=False
+        elif scope is None and row.get("scope_digest") is not None:
+            needed=False
         state,claim=box.quota_submission(row["account"],row["nonce"],create=needed)
         if state=="absent" and not needed:
             # No mailbox request ever committed, no possible grant.

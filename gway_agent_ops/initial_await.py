@@ -32,7 +32,9 @@ def arm(journal,token):
     from .quota_resume import _accepted
     root=journal.folder.parent
     box=coordination.configured(root)
-    if box is None or box.config.get("quota_probe_coordination") is not True:
+    from . import scoped_continuation as scoped
+    if box is None or (box.config.get("quota_probe_coordination") is not True
+                       and scoped.journal_scope(journal,box) is None):
         raise Unconfirmed("external_await_coordination_unavailable")
     box.verify(journal.ref,journal.at,_accepted(root,journal.ref,journal.at)["coordination_claim"])
     path=path_for(root,journal.ref,journal.at)
@@ -61,6 +63,10 @@ def capture(journal,process,token):
         if match:
             if evidence.get("interrupt") is not None or evidence["terminal_status"]!="completed":
                 raise Unconfirmed("initial_await_boundary_unverified")
+            from . import scoped_continuation as scoped
+            scope=scoped.bound(root,journal.ref,journal.at)
+            if scope is not None:
+                scoped.validate_watch(scope,match[1],receipts._load(root,match[1])["spec"])
             spec=receipts.verify_intent(match[1],token,journal.ref.split("#",1)[0],root=root)
             row={**row,"phase":"await","watch_id":match[1],"spec_digest":spec,
                  "turn_id":evidence["turn_id"]}

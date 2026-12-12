@@ -461,3 +461,52 @@ Ansible/render watches are no longer locally read by the scheduler. Fixed intern
 
 ### P3.6a — original await crash fence
 Arm a private epoch/context-bound intent before the original managed turn can start an external wait. After child cleanup, persist the exact final marker (or verified ordinary result) before process_reaped. A crash before marker confirmation stays fenced; a reaped exact await intent can be recovered by the bounded scheduler or quota-resume-reconcile --generation 0 without inference. Old generic release cannot retire this uncertainty. Retirement revalidates the immutable terminal receipt digest across archive/release retries; resumed and federated waits require matching source epoch. Existing generationless records lacking epoch remain fenced. No configuration or deployment.
+
+### #204: one invocation-scoped compute continuation (staged)
+
+The separately approved root-owned file
+`/etc/gway-agent-ops/managed-continuation-scope.json` is optional. It is
+not installed by deployment and does not enable any global flag. It uses
+the same protected file/ancestor validation as compute approvals. Its
+exact schema-1 fields are:
+
+- node (gway-001), issue (canonical trusted owner/repo#N), at (normalized
+  UTC microsecond dispatch timestamp), epoch (existing coordination epoch);
+- workspace and codex_home (canonical absolute paths), account (existing
+  runtime account digest), policy (trusted issue policy digest);
+- task_id, watch_id (distinct stable 32-hex IDs), approval_sha256 (approved
+  compute recipe digest), probe_nonce (64-hex), expires_at (UTC, at most
+  24 hours after at).
+
+Only the exact manually managed eligible initial issue may select the
+scoped runner, subject to ordinary admission and the existing retained
+Watchtower claim. The private dispatch journal pins the complete authority
+digest once. No legacy fallback after binding; expiry, changed or missing
+authority fences execution. Only the approved compute receipt and exact
+armed context/watch are accepted. No legacy yield, native questions,
+approval RPCs, arbitrary external producers or chained scoped resume.
+The resumed turn must be the exact original thread with a new turn ID.
+Existing durable cleanup, reporting, release and uncertain recovery remain
+authoritative. Do not remove the pin or infer successful cleanup on expiry.
+
+With global quota coordination false, the node may request only the
+scope's exact nonce after the terminal watch is observed. The companion
+GWay Remote PR #1026 adds the corresponding central allowlist. Derive its
+issue identity with coordination.keys(issue,at)[1], account partition and
+probe identity with coordination.quota_keys(account,probe_nonce). Match
+the enrolled node and UTC expiry. No new wire shape. The scope-tagged probe
+cannot authorize an unrelated resume. The ordinary account exclusivity,
+cooldowns, fresh quota and exact grant/release checks still apply.
+A revoked or uncertain grant must settle under existing rules, never replay.
+Explicit separate approval is required for central configuration and rollout.
+
+Scoped protocol selection requires exactly codex-cli 0.177.3; legacy
+runner selection is unchanged. On the development canary, experimental
+JSON Schema generation and credential-free stdio initialize/reap using
+temporary HOME/CODEX_HOME passed. Inspected thread/start/resume,
+turn/start/completed, thread/turns/list, account rate-limit and item
+completion shapes. Synthetic tests exercise the same lifecycle projections
+and reject unsupported questions, approval RPCs, ambiguous output and
+revoked scope. No live inference or actual same-thread resume has yet
+been exercised on 0.177.3. The scope is not an OS sandbox. Do not activate
+until coordinated review, exact CI and separate rollout authorization.
