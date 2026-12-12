@@ -74,28 +74,62 @@ def _trusted_descriptor(path: Path) -> int:
     return fd
 
 
+def _cgroup_absent(supervisor):
+    """Only ENOENT under the actual unified kernel mount is absence proof."""
+    mount = Path("/sys/fs/cgroup")
+    raw = supervisor["cgroup"]
+    parts = raw.split("/")[1:]
+    if (not raw.startswith("/") or not parts or parts[-1] != supervisor["unit"]
+            or any(part in ("", ".", "..") for part in parts)):
+        return False
+    try:
+        matches = [line.split() for line in Path("/proc/self/mountinfo").read_text().splitlines()
+                   if line.split()[4] == str(mount)]
+        if len(matches) != 1 or matches[0][3] != "/" or matches[0][matches[0].index("-")+1] != "cgroup2":
+            return False
+        fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for part in parts:
+                try:
+                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                except FileNotFoundError:
+                    return True
+                os.close(fd)
+                fd = child
+            return False
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, IndexError):
+        return False
+
+
 def _systemd_inactive(supervisor, *, runner):
     """Trust only the same systemd invocation with an empty controlled cgroup."""
     props = ("LoadState", "ActiveState", "SubState", "InvocationID",
              "KillMode", "Restart", "TasksCurrent", "MainPID", "ControlPID",
              "ControlGroup")
     user_env = systemd_user_environment()
-    result = runner(["systemctl", "--user", "show", supervisor["unit"],
+    def snapshot():
+        result = runner(["systemctl", "--user", "show", supervisor["unit"],
                      *("--property=" + key for key in props)],
                     capture_output=True, text=True, check=False, timeout=10,
                     env=user_env)
-    if result.returncode != 0 or not isinstance(result.stdout, str):
-        raise ValueError("direct_supervisor_unavailable")
-    parsed = {}
-    for line in result.stdout.splitlines():
-        key, sep, value = line.partition("=")
-        if not sep or key not in props or key in parsed:
+        if result.returncode != 0 or not isinstance(result.stdout, str):
+            raise ValueError("direct_supervisor_unavailable")
+        parsed = {}
+        for line in result.stdout.splitlines():
+            key, sep, value = line.partition("=")
+            if not sep or key not in props or key in parsed:
+                raise ValueError("invalid_supervisor_evidence")
+            parsed[key] = value
+        if set(parsed) != set(props):
             raise ValueError("invalid_supervisor_evidence")
-        parsed[key] = value
+        return parsed
+    parsed = snapshot()
     required = {
         "LoadState": "loaded",
         "InvocationID": supervisor["invocation_id"], "KillMode": "control-group",
-        "Restart": "no", "TasksCurrent": "0", "MainPID": "0", "ControlPID": "0",
+        "Restart": "no", "MainPID": "0", "ControlPID": "0",
     }
     if any(parsed.get(key) != value for key, value in required.items()):
         raise ValueError("direct_supervisor_not_inactive")
@@ -110,6 +144,15 @@ def _systemd_inactive(supervisor, *, runner):
     # the original unit. A different nonempty cgroup is always rejected.
     if parsed.get("ControlGroup") not in ("", supervisor["cgroup"]):
         raise ValueError("direct_supervisor_cgroup_changed")
+    if parsed["TasksCurrent"] == "0":
+        return
+    # systemd 252 clears the task counter after removing the cgroup.
+    # Do not infer absence from [not set] alone; require two identical
+    # manager snapshots bracketing independent kernel absence checks.
+    if (parsed["TasksCurrent"] != "[not set]" or parsed["ControlGroup"] != ""
+            or not _cgroup_absent(supervisor) or snapshot() != parsed
+            or not _cgroup_absent(supervisor)):
+        raise ValueError("direct_supervisor_not_inactive")
 
 
 def recover_direct(ref: str, at: str, *, state_dir: Path | None = None,

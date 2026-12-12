@@ -1,0 +1,45 @@
+---
+# Separate explicitly approved administrator operation; not called by deploy.sh.
+- name: Provision optional root-owned read-only workspace process probe
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Require explicit administrator authorization
+      ansible.builtin.assert:
+        that:
+          - lookup('pipe', 'id -u') == '0'
+          - agentops_provision_workspace_probe | default(false) | bool
+    - name: Inspect installation directory
+      ansible.builtin.stat:
+        path: /usr/local/libexec
+        follow: false
+      register: directory
+    - name: Reject unsafe existing directory
+      ansible.builtin.assert:
+        that:
+          - not directory.stat.exists or (directory.stat.isdir and directory.stat.uid == 0 and not directory.stat.wgrp and not directory.stat.woth)
+    - name: Ensure trusted directory
+      ansible.builtin.file:
+        path: /usr/local/libexec
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      when: not directory.stat.exists
+    - name: Inspect existing probe
+      ansible.builtin.stat:
+        path: /usr/local/libexec/gway-agentops-workspace-probe
+        follow: false
+      register: probe
+    - name: Reject unsafe existing probe
+      ansible.builtin.assert:
+        that:
+          - not probe.stat.exists or (probe.stat.isreg and probe.stat.uid == 0 and not probe.stat.wgrp and not probe.stat.woth)
+    - name: Install reviewed standalone read-only probe
+      ansible.builtin.copy:
+        src: ../scripts/workspace_process_probe.py
+        dest: /usr/local/libexec/gway-agentops-workspace-probe
+        owner: root
+        group: root
+        mode: '0755'

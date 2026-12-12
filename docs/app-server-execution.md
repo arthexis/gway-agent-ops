@@ -551,3 +551,43 @@ under the registry lock. It preserves the workspace archive and claim
 until the ordinary terminal acknowledgement. Never reauthorize or replay
 the scope merely to clean up. This path does not apply to general quota
 suspensions.
+
+### #204 live acceptance recovery
+
+A same-UID nondumpable process (e.g. ssh-agent) may make the ordinary
+workspace cwd/fd scan fail with EACCES before a resume journal exists.
+Never skip that process or infer safety from its executable name.
+The optional standalone root-owned workspace process probe repeats
+the bounded scan using kernel UID and cwd/fd evidence; its only outputs
+are clear, active or unavailable. It accepts only the invoking sudo
+user's conventional private AgentOps checkout, not arbitrary commands,
+other users' paths or custom workspace roots. Missing/unsafe helper,
+denied sudo, timeout, malformed response and inaccessible evidence
+remain fail-closed. This is not a sandbox or protection against arbitrary
+concurrent same-UID processes starting after the scan.
+
+Provisioning is a **separate administrator approval**, not part of
+ordinary deployment: review the exact script and run
+ansible/provision-workspace-process-probe.yml with
+agentops_provision_workspace_probe=true only on the intended host.
+It does not install sudoers rules or grant privileges. Existing sudo
+authority for the exact fixed executable is required. Never execute
+a mutable user checkout as root in the live scan. Preserve the helper
+on compatible rollbacks or explicitly remove it after proving quiescence.
+
+For a stopped, exact loaded invocation, TasksCurrent=[not set] is
+acceptable only with empty ControlGroup, zero main/control PIDs,
+no restart, control-group kill mode, stable InvocationID, two identical
+systemd observations and two absence checks beneath the unified kernel
+cgroup mount. A different invocation, nonempty cgroup, unreadable path,
+live PID, unknown counter or collected unit remains fenced.
+
+The retained live generation 1 is not eligible for another turn.
+Following separately approved deployment and probe provisioning, verify
+the exact systemd evidence, revoked scope, original terminal compute
+receipt and workspace. Use the canonical quota-resume-reconcile for
+generation 1, first without retirement to reconcile the prelaunch
+failure, then with --retire to preserve the checkout and report
+interruption. Await central release acknowledgement. Never replay this
+scope, reset the failed unit before reconciliation, edit the ledger or
+fabricate terminal evidence. A new live test needs fresh authorization.

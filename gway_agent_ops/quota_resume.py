@@ -26,6 +26,31 @@ MAX_GENERATIONS=256
 QUEUE_GRACE=timedelta(minutes=5)
 
 
+# Fixed codes only: do not disclose arbitrary exception text, paths, or RPC data.
+_DIAGNOSTIC_CODES = {
+    "workspace_process_scan_unavailable": "workspace_fence",
+    "workspace_process_scan_limit": "workspace_fence",
+    "workspace_process_active": "workspace_fence",
+    "workspace_background_active": "workspace_fence",
+    "quota_resume_probe_stale": "quota_freshness",
+    "quota_resume_probe_unavailable": "quota_freshness",
+    "quota_resume_probe_unacknowledged": "quota_freshness",
+    "quota_resume_authorization_changed": "authorization",
+    "scoped_codex_version_unreviewed": "runtime_version",
+    "quota_resume_latest_turn_unverified": "protocol",
+    "quota_resume_terminal_changed": "protocol",
+    "quota_resume_authority_unavailable": "protocol",
+}
+
+
+def failure_diagnostic(exc):
+    code = str(exc)
+    stage = _DIAGNOSTIC_CODES.get(code)
+    if stage is None:
+        stage, code = "unconfirmed", "resume_evidence_unavailable"
+    return {"state": "quota_resume_unconfirmed", "stage": stage, "reason": code}
+
+
 def enabled():
     try:
         background._private_file(FLAG)
