@@ -9,7 +9,7 @@ from .contracts import envelope, json_line
 
 def add_arguments(parser):
     sub = parser.add_subparsers(dest="task_action", required=True)
-    for name in ("download", "extract"):
+    for name in ("download", "extract", "compute"):
         command = sub.add_parser(name)
         command.add_argument("source")
         command.add_argument("--target", required=True)
@@ -89,7 +89,9 @@ def run(args):
         elif action == "yield":
             from .continuation import yield_marker
             data = {"yield_marker": yield_marker(args.task_id), "task_id": args.task_id}
-        elif action in ("download", "extract"):
+        elif action in ("download", "extract", "compute"):
+            if action == "compute" and args.yield_task:
+                background.fail("compute_use_await_background")
             if args.yield_task:
                 from .continuation import require_yield_context
                 require_yield_context()

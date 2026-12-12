@@ -137,6 +137,8 @@ def require_yield_context():
 def yield_marker(task_id):
     token = require_yield_context()
     directory = background._task_dir(task_id)
+    if background.status(task_id).get("operation") == "compute":
+        background.fail("compute_use_await_background")
     background._atomic(directory / ("yield-" + token + ".json"), {"task_id": task_id})
     return "AGENT_OPS_YIELD: " + task_id
 
@@ -171,7 +173,8 @@ def persist(ref, at, *, task_id, thread, issue, workspace, codex_home, token, ro
         intent = background._task_dir(task_id) / ("yield-" + token + ".json")
         if not intent.exists() or background._read(intent) != {"task_id": task_id}:
             raise ValueError("yield_intent_missing")
-        background.status(task_id)
+        if background.status(task_id).get("operation") == "compute":
+            raise ValueError("compute_use_await_background")
     else:
         raise ValueError("invalid_continuation_kind")
     folder = _dir(root)

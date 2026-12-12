@@ -101,6 +101,11 @@ def register(watch_id,spec,*,root=None,token=None):
         raise ValueError("external_await_managed_context_required")
     if type(spec) is dict and spec.get("kind")=="background" and set(spec)=={"kind","task_id","repository"}:
         task=background._read(background._task_dir(spec["task_id"])/"record.json")
+        if task.get("operation") == "compute":
+            from .background_compute import verify_receipt
+            verify_receipt(task, spec["task_id"])
+            if task.get("compute_repository") != spec["repository"]:
+                raise ValueError("compute_repository_mismatch")
         spec={**spec,"task_digest":task["digest"]}
     spec=_spec(spec)
     folder=_root(root)
@@ -138,7 +143,7 @@ def verify_digest(watch_id,context_digest,repository,spec_digest,*,root=None):
 def instruction():
     return ("\nFor already-started external operations only, use agent task await-ci WATCH_ID REPO RUN_ID ATTEMPT HEAD_SHA, "
              "agent task await-background WATCH_ID REPO TASK_ID, agent task await-ansible WATCH_ID REPO APPLICATION REQUEST_ID SHA, "
-            "or agent task await-render WATCH_ID REPO JOB_ID MIDI_SHA. Return exactly AGENT_OPS_AWAIT marker, stop; do not poll or replay. "
+            "or agent task await-render WATCH_ID REPO JOB_ID MIDI_SHA. For an explicitly approved compute recipe, submit task compute with its pinned approval digest, then use await-background. Return exactly AGENT_OPS_AWAIT marker, stop; do not poll or replay. "
             "Use a new stable 32-hex watch ID for every wait.\n")
 
 
@@ -171,12 +176,22 @@ def _github(spec,runner):
 
 def _background(spec):
     row=background._read(background._task_dir(spec["task_id"])/"record.json")
-    if row.get("task_id")!=spec["task_id"] or row.get("digest")!=spec["task_digest"] or row.get("operation") not in ("download","extract"):
+    if row.get("task_id")!=spec["task_id"] or row.get("digest")!=spec["task_digest"] or row.get("operation") not in ("download","extract","compute"):
         raise ValueError("external_background_identity_changed")
+    if row.get("operation") == "compute":
+        from .background_compute import verify_receipt
+        verify_receipt(row, spec["task_id"])
+        if row.get("compute_repository") != spec["repository"]:
+            raise ValueError("compute_repository_mismatch")
     if row.get("state") not in TERMINAL:
         return None
     # Do not expose source, target, logs or arbitrary error text.
-    return {"state":row["state"],"task_id":spec["task_id"],"operation":row["operation"]}
+    result = {"state":row["state"],"task_id":spec["task_id"],"operation":row["operation"]}
+    if row["operation"] == "compute":
+        result["compute_receipt_sha256"] = row["compute_receipt_sha256"]
+        if row["state"] == "succeeded":
+            result["output_sha256"] = row["compute_receipt"]["output_sha256"]
+    return result
 
 
 def observe(watch_id,*,root=None,runner=subprocess.run):

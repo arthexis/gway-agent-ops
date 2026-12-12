@@ -9,8 +9,9 @@ running; submission only queues work. No model calls are made by the worker.
 
 ## Zero-configuration operation
 
-No additional setup or authorization is required on an existing AgentOps
-installation with its scheduler running. Default destinations and archive
+For download/extract only, no additional setup or authorization is required on an
+existing AgentOps installation with its scheduler running. Compute requires
+separate administrator-owned authorization. Default destinations and archive
 sources are the verified checkouts under the existing protected runtime.env
 workspace root and the owner-private ~/.local/share/gway-agent-downloads
 directory (created automatically on first use). Relative CLI paths resolve
@@ -165,3 +166,121 @@ Field contract validated on gway-001 with Codex CLI 0.172.0: JSONL thread.starte
 per-turn context propagation into the shell, and exact UUID resume in a
 temporary user-systemd unit. Use synthetic fixtures for end-to-end acceptance,
 not the original Metal GTX archive.
+
+## Approved compute recipes (#204)
+
+A separate typed `compute` operation reuses the durable worker and scheduler,
+not the synchronous `slow-run` wrapper. There is no arbitrary-command or
+caller-supplied environment/argv interface. Before compute can be admitted,
+an administrator must explicitly provision a root-owned, non-group/world-writable
+JSON approval at `/etc/gway-agent-ops/compute-recipes/RECIPE.json`. All
+ancestors must be root-owned and not group/world-writable. No approval or
+configuration is created by the agent. Compute additionally requires a separate administrator-owned scope file;
+see below. The regular background archive policy is not used for compute.
+
+The approval has exactly the fields `schema` (1), `repository` (canonical
+owner/name), `workspace` (absolute dedicated private Git checkout),
+`revision` (exact 40-hex HEAD), `script` (relative Python recipe path),
+`inputs` (relative immutable file paths mapped to SHA-256, including the
+script), `target` (absolute nonexistent output), and `policy` (all background
+policy keys, administrator-approved ceilings/floors). The submitted SHA is the
+SHA-256 of UTF-8 `json.dumps(approval, sort_keys=True, allow_nan=False)`.
+Request policy may only tighten both the separate compute scope policy and
+approval caps. Archive roots and ceilings are unchanged.
+A recipe must never modify its declared immutable inputs; mutable build
+intermediates may stay in the dedicated checkout. Large dependency trees can
+be bound via approved checksum manifests that the recipe itself verifies.
+
+    agent task compute RECIPE --target ABSOLUTE_OUTPUT --sha256 APPROVAL_DIGEST --task-id TASK_ID --policy '{"deadline_seconds":3600}' --json
+    agent task await-background WATCH_ID owner/repo TASK_ID --json
+
+Return exactly the managed await marker. Legacy `--yield` is intentionally
+not supported for compute; the external wait binds the immutable task digest,
+repository and exact managed session. The worker verifies CPU, memory, task
+limits and NoNewPrivileges in the dedicated systemd unit; wall-clock expiry
+includes queued time. It runs the pinned script with a sanitized host environment
+and an owner-private output staging path as its single argument. Logs are
+capped at 8 MiB and are not delivered to the model by the observer. The worker
+checks disk pressure, cancels/reaps descendants in its unit, hashes
+outputs and atomically publishes without replacement. Terminal receipts
+include request and cleanup evidence. Unknown launch, crash or publication
+is fenced as uncertain, never automatically replayed; the original workspace
+and target remain reserved until independent reconciliation. No new daemon.
+
+This is trusted administrator-reviewed local code, **not a security sandbox**:
+it must be offline, not read credentials from disk, not access unrelated
+paths or invoke privileged/system-install/deployment commands. Environment
+sanitization does not itself prohibit network access or arbitrary file reads.
+Output and disk checks are not a filesystem quota. Real unit capabilities,
+limits and operational acceptance require separate approval before use.
+
+### Operational admission and failure receipts
+
+A compute request requires an explicit stable task ID. Its durable digest
+also binds creation time, repository, workspace identity and task ID. A
+corrupt or missing terminal receipt cannot wake a managed turn. Unknown
+execution is not terminal; a synchronous wait reports reconciliation
+required rather than retrying. A nonempty unit before payload execution is
+uncertain, not a verified cleanup. A missing user bus is not evidence that
+a previous unit has stopped.
+
+Hard memory accounting is mandatory. In particular, a Raspberry Pi booted
+with `cgroup_disable=memory` may accept a systemd MemoryMax setting without
+enforcing it. The worker must see the actual finite `memory.max` in its
+dedicated cgroup, along with verified CPU and PID limits and NoNewPrivileges.
+If the memory controller is absent, the worker records
+`compute_memory_controller_unavailable` and never launches the recipe.
+Do not replace aggregate cgroup memory enforcement with a per-process limit
+or weaken the gate to make such a host pass. Host configuration changes
+require separate authorization and subsequent disposable acceptance.
+
+Receipt hashes detect inconsistent records; they are not signatures
+against an adversary with write access to the worker's own state. The
+trusted local administrator and same-UID boundary remain unchanged.
+
+### Separate compute authority
+
+Compute is disabled unless the administrator provisions
+`/etc/gway-agent-ops/compute-policy.json`, using the same root ownership,
+ancestor, file-mode and duplicate-key validation as recipe approvals.
+It has exactly this versioned structure:
+
+    {
+      "schema": 1,
+      "recipes": {
+        "example-compile": {
+          "workspace": "/home/operator/private-build/engine",
+          "output_root": "/home/operator/private-build/receipts",
+          "policy": {
+            "worker_cpu_percent": 100,
+            "worker_memory_bytes": 2147483648,
+            "deadline_seconds": 14400
+          }
+        }
+      }
+    }
+
+Each recipe ID binds one exact private Git workspace and a separate private
+output directory. The approved target must be an immediate child of that
+output directory. The workspace and output root may not overlap, include
+the task state/configuration directories, or be broad home/ancestor roots.
+Input paths must remain within the exact workspace; symlinks, hardlinks,
+parent traversal and Git metadata are denied by the existing path checks.
+The approval still pins the script, immutable input hashes, exact target,
+Git revision, repository and per-request policy.
+
+Only this per-recipe scope supplies compute ceilings; missing fields inherit
+the original defaults. Download, extract and local slow-run keep their
+existing `background.json` policy, including implicit download/workspace
+roots and existing limits. Global remote and continuation disable switches
+remain effective. No compute permissions are granted to archive operations.
+An absent or invalid compute policy fails compute closed without disabling
+archive operations. Policy and approval are rechecked before scheduler launch,
+before execution, periodically while executing and before output publication.
+Revocation terminates the payload and emits a verified failure receipt only
+after cleanup; ambiguous cleanup remains uncertain, never replayed.
+
+This is an authorization boundary for declared paths and recipes, not an OS
+sandbox. Trusted recipes may read explicitly reviewed supporting files outside
+their workspace; no unrelated donor directory belongs in their declared
+workspace or output scope. Review such dependencies before approval.

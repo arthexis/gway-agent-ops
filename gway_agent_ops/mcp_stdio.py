@@ -104,9 +104,9 @@ TOOLS += tuple({"name": "daily_health_"+op,
     "annotations":{"readOnlyHint":op == "status"}} for op in ("create","status","pause","resume","cancel"))
 # Existing trusted federation enforces execute scope; owner overrides may restrict it.
 TOOLS += (
-    {"name": "task_start", "description": "Queue an approved typed background task; requires gway:execute.",
+    {"name": "task_start", "description": "Queue an approved typed background task; compute uses a recipe ID as source and approval digest as sha256. Requires gway:execute.",
      "inputSchema": {"type": "object", "properties": {
-         "operation": {"type": "string", "enum": ["download", "extract"]},
+         "operation": {"type": "string", "enum": ["download", "extract", "compute"]},
          "source": {"type": "string"}, "target": {"type": "string"},
          "task_id": {"type": "string"}, "policy": {"type": "object"},
          "sha256": {"type": "string"}, "extract": {"type": "boolean"}},
