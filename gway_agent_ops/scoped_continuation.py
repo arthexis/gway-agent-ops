@@ -241,3 +241,35 @@ def live_guard(root,row,runtime):
         return True
     except (OSError,ValueError,TypeError,KeyError,RuntimeError):
         return False
+
+
+def quota_retirement_evidence(root,ref,at,generation):
+    """Explicit evidence-only retirement of a non-resumable quota terminal."""
+    from .app_server_journal import Journal
+    from . import background_compute as compute, quota_resume
+    row=historical_scope(root,ref,at)
+    if row is None or generation not in (0,1):
+        raise ValueError("scoped_retirement_missing_or_generation")
+    journal=Journal(ref,at,root=root) if generation==0 else quota_resume._segment(root,ref,at,generation)
+    result=journal.confirm(1)
+    if (not journal.classify()["quota_recovery_candidate"]
+            or any(result[k]!=row[k] for k in ("account","workspace","codex_home","policy"))):
+        raise ValueError("scoped_retirement_terminal_unverified")
+    # This path is for the isolated one-recipe acceptance only. No fresh
+    # compute admission while its approval is still installed.
+    if any(p.exists() or p.is_symlink() for p in (compute.COMPUTE_POLICY,compute.APPROVALS)):
+        raise ValueError("scoped_retirement_compute_authority_present")
+    directory=b._root()
+    with b._lock(directory/"registry.lock"):
+        path=directory/row["task_id"]
+        if path.exists() or path.is_symlink():
+            task=b._read(b._task_dir(row["task_id"])/"record.json")
+            validate_watch(row,row["watch_id"],{"kind":"background","repository":ref.split("#",1)[0].casefold(),"task_id":row["task_id"]})
+            if task["state"] not in b.TERMINAL:
+                raise ValueError("scoped_retirement_compute_pending")
+            proof=task["compute_receipt_sha256"]
+        else:
+            if generation:
+                raise ValueError("scoped_retirement_compute_missing")
+            proof=None
+    return {"scope_digest":digest(row),"journal_digest":digest(result),"compute_receipt":proof}

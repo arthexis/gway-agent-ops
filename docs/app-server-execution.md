@@ -540,3 +540,14 @@ identity and cwd. Empty thread history and resume returned -32600:
 the thread is not materialized until its first user message. No first
 message was sent. The materialized thread/turn lifecycle and exact live
 same-thread continuation remain separate live acceptance gates.
+
+If either scoped turn exhausts quota, it remains fenced rather than
+entering general quota recovery. For the isolated acceptance only, the
+existing explicit quota-resume reconciliation with retirement may settle
+the exact reaped quota terminal after both compute authorization paths
+are absent. It checks the historical scope, terminal journal and exact
+task receipt (or verified absent task before the initial turn's wait)
+under the registry lock. It preserves the workspace archive and claim
+until the ordinary terminal acknowledgement. Never reauthorize or replay
+the scope merely to clean up. This path does not apply to general quota
+suspensions.

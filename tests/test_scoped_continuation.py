@@ -64,8 +64,8 @@ def test_exact_scope_and_revocation(scope_fixture,monkeypatch):
         s.bound(root,REF,AT)
 
 
-@pytest.mark.parametrize("revoked",[False,True])
-def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,revoked):
+@pytest.mark.parametrize("revoked,resume_quota",[(False,False),(True,False),(False,True)])
+def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,revoked,resume_quota):
     from gway_agent_ops import background_compute as compute
     from test_quota_probe import diagnostic,decide
     from unittest.mock import Mock
@@ -140,7 +140,16 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,
     assert probe.tick(root,reader=reader)["state"]=="released"
     reader.assert_called_once()
     assert queue(root)["state"]=="queued"
-    assert worker((root,path,box,issue,ctx))["state"]=="finished"
+    if resume_quota:
+        assert worker((root,path,box,issue,ctx),status="failed")["state"]=="quota_suspended"
+        with pytest.raises(ValueError,match="single_resume"):
+            queue(root)
+        monkeypatch.setattr(compute,"COMPUTE_POLICY",root/"fixture-policy")
+        monkeypatch.setattr(compute,"APPROVALS",root/"fixture-approvals")
+        monkeypatch.setattr(s,"approved_file",lambda p: (_ for _ in ()).throw(FileNotFoundError()))
+        assert q.reconcile(REF,AT,generation=1,root=root,retire=True)["state"]=="interrupted"
+    else:
+        assert worker((root,path,box,issue,ctx))["state"]=="finished"
     assert (root/"accepted.jsonl").read_bytes()==original
     assert box.submission(REF,AT,create=False)[0]=="terminal"
     assert not q.enabled() and not e.enabled() and not m.enabled()
@@ -204,3 +213,36 @@ def test_scope_submission_marker_survives_revocation(scope_fixture,monkeypatch):
     n.tick_explicit(state_dir=root,runner=runner)
     runner.assert_not_called()
     assert box.snapshot()==[{**original,"state":"terminal"}]
+
+
+def test_initial_quota_exhaustion_retirement(scope_fixture,monkeypatch):
+    from gway_agent_ops import background_compute as compute
+    root,path,box,issue,ctx,row=scope_fixture
+    monkeypatch.setattr(compute,"COMPUTE_POLICY",root/"fixture-policy")
+    monkeypatch.setattr(compute,"APPROVALS",root/"fixture-approvals")
+    box.submission(REF,AT)
+    box.apply([{**box.snapshot()[0],"state":"reserved"}])
+    with admission(REF,AT,state_dir=root):
+        parking.bind(REF,AT,checkout=path,initial=parking.snapshot(path,REPO),root=root)
+        s.bind(root,REF,AT,row)
+        journal=Journal(REF,AT,root=root).create(workspace=path,codex_home=ctx["codex_home"],
+                policy=row["policy"],account=ACCOUNT)
+        journal.transition("launch_pending",thread_id=THREAD)
+        journal.transition("acknowledged",thread_id=THREAD,turn_id=TURN)
+        journal.transition("terminal_observed",thread_id=THREAD,turn_id=TURN,status="failed",error_code="usageLimitExceeded")
+        journal.transition("process_reaped")
+        suspension.persist(journal)
+    assert observation.observe(REF,AT,state_dir=root)["state"]=="quota_suspended"
+    with pytest.raises(ValueError,match="single_resume"):
+        queue(root)
+    compute.COMPUTE_POLICY.touch()
+    with pytest.raises(ValueError,match="authority_present"):
+        q.reconcile(REF,AT,generation=0,root=root,retire=True)
+    compute.COMPUTE_POLICY.unlink()
+    monkeypatch.setattr(s,"approved_file",lambda p: (_ for _ in ()).throw(FileNotFoundError()))
+    assert q.reconcile(REF,AT,generation=0,root=root,retire=True)["state"]=="interrupted"
+    assert box.submission(REF,AT,create=False)[0]=="terminal"
+    assert not path.exists()
+    terminal=next(r for r in box.snapshot() if r["state"]=="terminal")
+    box.apply([{**terminal,"state":"released"}])
+    assert q.reconcile(REF,AT,generation=0,root=root)["coordination_release_confirmed"]

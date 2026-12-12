@@ -555,7 +555,11 @@ def _retire(root,row,runner):
     box=coordination.configured(root)
     if box is None or box.config["epoch"]!=row["epoch"]:
         raise ValueError("quota_resume_epoch_changed")
-    if row.get("wait_retirement"):
+    if row.get("scoped_quota_retirement"):
+        from . import scoped_continuation as scoped
+        if scoped.quota_retirement_evidence(root,ref,at,row["generation"])!=row["scoped_quota_retirement"]:
+            raise ValueError("scoped_retirement_evidence_changed")
+    elif row.get("wait_retirement"):
         from . import external_receipts as receipts
         binding=row["wait_receipt"]
         event=receipts.receipt(binding["watch_id"],binding["spec_digest"],root=root)
@@ -613,7 +617,29 @@ def _retire_wait(root,ref,at,row,runner):
     from .quota_suspension import record_for as suspension
     from . import external_receipts as receipts
     from .observation import observe
-    if observe(ref,at,state_dir=root)["state"]!="external_waiting":
+    observed=observe(ref,at,state_dir=root)["state"]
+    if observed=="quota_suspended":
+        from . import scoped_continuation as scoped
+        scope=scoped.historical_scope(root,ref,at)
+        if scope is not None:
+            current=suspension(ref,at,root)
+            if current is None or current["reason"]!="included_usage_exhausted":
+                raise ValueError("scoped_retirement_terminal_unverified")
+            gen=current.get("generation",0)
+            proof=scoped.quota_retirement_evidence(root,ref,at,gen)
+            box=coordination.configured(root)
+            accepted=_accepted(root,ref,at)
+            if box is None or box.config["epoch"]!=scope["epoch"]:
+                raise ValueError("quota_resume_epoch_changed")
+            box.verify(ref,at,accepted["coordination_claim"])
+            if row is None:
+                row={"schema":1,"issue":ref,"at":at,"generation":0,"source_generation":0,
+                     "source_suspended_at":current["suspended_at"],"queued_at":timestamp(),
+                     "prior_turn":current["turn_id"],"account":current["account"],"epoch":scope["epoch"]}
+            row={**row,"phase":"retiring","wait_retirement":True,"scoped_quota_retirement":proof}
+            _save(root,row)
+            return _retire(root,row,runner)
+    if observed!="external_waiting":
         raise ValueError("external_wait_missing")
     current=suspension(ref,at,root)
     if current is None or current["reason"]!="external_receipt":
