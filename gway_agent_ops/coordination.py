@@ -305,7 +305,12 @@ class Mailbox:
                 return row["state"],None
             if not create:
                 return "absent",None
-            require(self.config.get("quota_probe_coordination") is True)
+            if self.config.get("quota_probe_coordination") is not True:
+                from . import scoped_continuation as scoped
+                scope=scoped.config()
+                require(scope is not None and scope["epoch"]==self.config["epoch"]
+                        and (scope["account"],scope["probe_nonce"])==(account,nonce)
+                        and scoped.bound(self.root,scope["issue"],scope["at"])==scope)
             require(db.execute("SELECT count(*) FROM quota_intents").fetchone()[0]<MAX_HISTORY)
             require(not any(db.execute("SELECT 1 FROM "+table+" WHERE identity=?",(ident,)).fetchone()
                             for table in ("intents","external_intents")))

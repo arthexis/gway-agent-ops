@@ -90,8 +90,16 @@ def publish_external(journal,watch_id,spec_digest,*,expected_epoch=None):
         raise Unconfirmed("external_await_boundary_unverified")
     accepted=quota_resume._accepted(root,journal.ref,journal.at)
     box=quota_resume.coordination.configured(root)
-    if box is None or box.config.get("quota_probe_coordination") is not True:
+    from . import scoped_continuation as scoped
+    scope=scoped.journal_scope(journal,box,settlement=True) if box is not None else None
+    if box is None or (box.config.get("quota_probe_coordination") is not True and scope is None):
         raise Unconfirmed("external_await_coordination_unavailable")
+    if scope is not None:
+        from .external_receipts import _load
+        watch=_load(root,watch_id)
+        scoped.validate_watch(scope,watch_id,watch["spec"])
+        if watch["spec_digest"]!=spec_digest:
+            raise Unconfirmed("scoped_watch_identity_changed")
     if expected_epoch is not None and box.config["epoch"]!=expected_epoch:
         raise Unconfirmed("external_await_epoch_changed")
     box.verify(journal.ref,journal.at,accepted["coordination_claim"])

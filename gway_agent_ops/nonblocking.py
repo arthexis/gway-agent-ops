@@ -255,6 +255,12 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
                 local = _local_mode(box)
             except _COORDINATION_FAILURE:
                 return {"issue": ref, "at": at, "state": "coordination_unavailable"}
+        from . import scoped_continuation as scoped
+        scope=scoped.candidate(root,ref,at)
+        if scope is not None:
+            if (source,trigger) not in EXPLICIT or box is None or box.config.get("quota_probe_coordination") is True:
+                raise ValueError("scoped_submission_requires_coordinated_explicit_request")
+            local=False
         if local and _case_variant_owned(root, ref, at):
             return {"issue": ref, "at": at, "state": "already_requested"}
         blocked = _local_admission(root, ref, at, source)
@@ -278,6 +284,12 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
         executable = _launch_prerequisites()
         request_record = {"issue": ref, "at": at, "state": "requested",
                           "source": source, "trigger": trigger, "submitted_at": timestamp()}
+        if scope is not None:
+            if (not scoped.continuation.eligible_issue(fresh)
+                    or scoped.continuation.policy_digest(fresh)!=scope["policy"]
+                    or box.config["epoch"]!=scope["epoch"]):
+                raise ValueError("scoped_submission_identity_changed")
+            request_record["scoped_continuation_digest"]=scoped.digest(scope)
         if trace_id:
             request_record["submission_trace_id"] = trace_id
         if schedule_trace_id:
@@ -452,6 +464,13 @@ def tick_explicit(*, state_dir=None, runner=subprocess.run, budget_reader=None, 
             submitted = datetime.fromisoformat(record["submitted_at"].replace("Z", "+00:00"))
             if record["state"] != "cancelled_unsettled" and current - submitted >= MAX_WAIT:
                 record = _set_state(marker, record, "cancelled_unsettled", "explicit_wait_expired")
+            if record.get("scoped_continuation_digest") is not None and record["state"]!="cancelled_unsettled":
+                from . import scoped_continuation as scoped
+                try:
+                    if scoped.candidate(root,ref,at) is None:
+                        raise ValueError("scoped_submission_revoked")
+                except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+                    record=_set_state(marker,record,"cancelled_unsettled","explicit_cancelled")
             record, claim = _refresh_explicit(root, marker, record)
             outcomes.append(_outcome(record))
             local_ready = (record.get("coordination_mode") == "node-local"

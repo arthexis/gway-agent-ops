@@ -51,6 +51,7 @@ def _load(root):
     if (type(row) is not dict or row.get("schema")!=1
             or not c.matches(c.HEX,row.get("account")) or not c.matches(c.HEX,row.get("nonce"))
             or not c.matches(c.TOKEN,row.get("epoch"))
+            or ("scope_digest" in row and not c.matches(c.HEX,row["scope_digest"]))
             or row.get("phase") not in ("requested","started","completed","released")):
         raise ValueError("quota_probe_record_invalid")
     if row["phase"] in ("completed","released"):
@@ -78,9 +79,11 @@ def _public(row,state):
 
 def _demand(root):
     from .quota_suspension import active
-    from . import external_receipts
-    return {row["account"] for row in active(root) if row["reason"]!="external_receipt"
-            or (external_receipts.enabled() and external_receipts.receipt(row["watch_id"],row["spec_digest"],root=root) is not None)}
+    from . import external_receipts, scoped_continuation as scoped
+    return {row["account"] for row in active(root)
+            if not scoped.pin_path(root,row["issue"],row["at"]).exists()
+            and (row["reason"]!="external_receipt"
+            or (external_receipts.enabled() and external_receipts.receipt(row["watch_id"],row["spec_digest"],root=root) is not None))}
 
 
 def _current():
@@ -96,8 +99,10 @@ def tick(root=None,*,reader=read_live_budgets_diagnostic):
     """
     root=Path(root or DEFAULT_STATE)
     box=c.configured(root)
+    from . import scoped_continuation as scoped
+    scope=scoped.demand(root) if box is not None and box.config.get("quota_probe_coordination") is not True else None
     if box is None or (box.config.get("quota_probe_coordination") is not True
-                       and not (root/FILE).exists()):
+                       and scope is None and not (root/FILE).exists()):
         return {"state":"disabled"}
     _private_directory(root)
     with background._lock(root/"quota-probe.lock",nonblocking=True):
@@ -114,10 +119,13 @@ def tick(root=None,*,reader=read_live_budgets_diagnostic):
                 return _public(row,"released")
             box.quota_terminal(row["account"],row["nonce"],row["claim"],row["outcome"])
             return _public(row,"release_pending")
-        enabled=box.config.get("quota_probe_coordination") is True
-        demand=_demand(root) if enabled else set()
+        ordinary=box.config.get("quota_probe_coordination") is True
+        enabled=ordinary or scope is not None
+        demand=_demand(root) if ordinary else ({scope["account"]} if scope else set())
         try:
             ctx,account=_current() if demand else (None,None)
+            if scope is not None and (ctx is None or str(Path(ctx["codex_home"]).resolve())!=scope["codex_home"]):
+                ctx,account=None,None
         except (OSError,ValueError,RuntimeError,KeyError,TypeError):
             ctx,account=None,None
         if row is None or row["phase"]=="released":
@@ -127,10 +135,19 @@ def tick(root=None,*,reader=read_live_budgets_diagnostic):
                 observed=datetime.fromisoformat(row["observed_at"].replace("Z","+00:00"))
                 if _now()-observed<LOCAL_INTERVAL:
                     return _public(row,"cooldown")
-            row={"schema":1,"account":account,"nonce":secrets.token_hex(32),
+            if scope is not None and row and row["nonce"]==scope["probe_nonce"]:
+                return _public(row,"scoped_probe_consumed")
+            row={"schema":1,"account":account,"nonce":scope["probe_nonce"] if scope is not None else secrets.token_hex(32),
                  "epoch":box.config["epoch"],"phase":"requested"}
+            if scope is not None:
+                row["scope_digest"]=scoped.digest(scope)
             _save(root,row)
         needed=enabled and account==row["account"] and account in demand
+        if scope is not None and (row["nonce"]!=scope["probe_nonce"]
+                                  or row.get("scope_digest")!=scoped.digest(scope)):
+            needed=False
+        elif scope is None and row.get("scope_digest") is not None:
+            needed=False
         state,claim=box.quota_submission(row["account"],row["nonce"],create=needed)
         if state=="absent" and not needed:
             # No mailbox request ever committed, no possible grant.
@@ -144,13 +161,24 @@ def tick(root=None,*,reader=read_live_budgets_diagnostic):
         row={**row,"claim":claim,"phase":"started"}
         _save(root,row)
         outcome="unknown"
+        if scope is not None and needed:
+            # A grant may have arrived after revocation; settle it without
+            # reading the account unless the exact authority is still live.
+            try:
+                current,account_now=_current()
+                needed=(scoped.demand(root)==scope and account_now==row["account"]
+                        and str(Path(current["codex_home"]).resolve())==scope["codex_home"])
+            except (OSError,ValueError,RuntimeError,KeyError,TypeError):
+                needed=False
         if needed:
             result=reader(context=ctx)
             if type(result) is not dict or result.get("stage")=="cleanup" or result.get("reason")=="unreaped_child":
                 return _public(row,"probe_unconfirmed")
             try:
-                _,after=_current()
-                if after==row["account"] and context_id(runtime=lambda:ctx)==row["account"]:
+                current,after=_current()
+                if (after==row["account"] and context_id(runtime=lambda:ctx)==row["account"]
+                        and (scope is None or (scoped.demand(root)==scope
+                             and str(Path(current["codex_home"]).resolve())==scope["codex_home"]))):
                     outcome=classify(result,now=_now())
             except (OSError,ValueError,RuntimeError,KeyError,TypeError):
                 pass
