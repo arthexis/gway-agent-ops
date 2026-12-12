@@ -64,8 +64,8 @@ def test_exact_scope_and_revocation(scope_fixture,monkeypatch):
         s.bound(root,REF,AT)
 
 
-@pytest.mark.parametrize("revoked,resume_quota",[(False,False),(True,False),(False,True)])
-def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,revoked,resume_quota):
+@pytest.mark.parametrize("revoked,resume_quota,preflight_error",[(False,False,False),(True,False,False),(False,True,False),(False,False,True)])
+def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,revoked,resume_quota,preflight_error):
     from gway_agent_ops import background_compute as compute
     from test_quota_probe import diagnostic,decide
     from unittest.mock import Mock
@@ -140,7 +140,34 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,
     assert probe.tick(root,reader=reader)["state"]=="released"
     reader.assert_called_once()
     assert queue(root)["state"]=="queued"
-    if resume_quota:
+    if preflight_error:
+        from test_quota_resume import supervisor
+        scan=Mock(side_effect=ValueError("workspace_process_scan_unavailable"))
+        monkeypatch.setattr(parking,"check_processes",scan)
+        runner=Mock()
+        with pytest.raises(ValueError,match="scan_unavailable"):
+            q.execute(REF,AT,generation=1,root=root,resolver=lambda ref:issue,
+                      runtime=lambda:ctx,runner=runner,supervise=supervisor)
+        runner.assert_not_called()
+        assert not q._segment(root,REF,AT,1).path.exists()
+        assert q.record_for(REF,AT,root)["phase"]=="running"
+        assert box.submission(REF,AT,create=False)[0]=="reserved"
+        assert observation.observe(REF,AT,state_dir=root)["state"]=="quota_resume_uncertain"
+        monkeypatch.setattr(s,"approved_file",lambda p: (_ for _ in ()).throw(FileNotFoundError()))
+        monkeypatch.setattr("gway_agent_ops.direct_recovery._systemd_inactive",Mock())
+        assert q.reconcile(REF,AT,generation=1,root=root)["state"]=="retryable"
+        assert box.submission(REF,AT,create=False)[0]=="reserved"
+        assert capacity.unresolved(root)==[]
+        with pytest.raises(ValueError,match="revoked"):
+            queue(root)
+        with pytest.raises(ValueError,match="scan_unavailable"):
+            q.reconcile(REF,AT,generation=1,root=root,retire=True)
+        assert box.submission(REF,AT,create=False)[0]=="reserved"
+        scan.side_effect=None
+        assert q.reconcile(REF,AT,generation=1,root=root,retire=True)["state"]=="interrupted"
+        assert e._load(root,WATCH)["state"]=="succeeded"
+        compute.verify_receipt(b._read(task/"record.json"),TASK)
+    elif resume_quota:
         assert worker((root,path,box,issue,ctx),status="failed")["state"]=="quota_suspended"
         with pytest.raises(ValueError,match="single_resume"):
             queue(root)

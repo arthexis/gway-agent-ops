@@ -551,3 +551,25 @@ under the registry lock. It preserves the workspace archive and claim
 until the ordinary terminal acknowledgement. Never reauthorize or replay
 the scope merely to clean up. This path does not apply to general quota
 suspensions.
+
+### Recovery of a stopped pre-journal resume
+
+The worker records its generation as running before the preflight checks
+and before creating a segment journal. An exception in those checks is
+not a turn acknowledgement. The projection remains uncertain until the
+existing exact systemd supervision evidence can be reconciled. For a
+loaded, stopped invocation with an unset task counter, reconciliation
+requires matching identity, zero main/control PIDs, no restart, the
+original kill mode, empty ControlGroup, two identical manager snapshots
+and repeated kernel confirmation that the original cgroup is absent.
+
+Reconciliation does not require reactivating the revoked scope or its
+compute approval. For the historical scoped test, release the uncertain
+admission slot through the existing reconciliation path and preserve
+the repository claim until explicit retirement can safely archive the
+workspace. Do not replay the generation. The ordinary workspace process
+scan is unchanged except for a sanitized error when access is denied.
+If that evidence remains unavailable, retirement must remain blocked;
+do not skip processes or introduce privileged helpers, new approvals,
+or permission changes. The original failing preflight was not recorded
+with sufficient detail to prove its cause retrospectively.

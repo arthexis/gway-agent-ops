@@ -147,6 +147,10 @@ def check_processes(path):
                     raise ValueError("workspace_process_active")
         except FileNotFoundError:
             continue
+        except PermissionError:
+            # An inaccessible same-UID process is not evidence of inactivity.
+            # Keep the existing fence; never escalate privileges or skip it.
+            raise ValueError("workspace_process_scan_unavailable") from None
 
 
 def enroll(repository, *, root=None):
