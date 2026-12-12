@@ -41,7 +41,7 @@ class FakeWire:
             self.inbox.append({"id": 1, "result": {}})
         elif msg.get("method") in ("thread/start", "thread/resume"):
             self.inbox.append({"id": 2, "result": {"thread": {"id": self.thread,
-                "ephemeral": False, "status": {"type": "idle"}}, "cwd": str(self.cwd)}})
+                "ephemeral": False, "status": {"type": "idle"}}, "cwd": str(self.cwd), "approvalPolicy": "never"}})
         elif msg.get("method") == "turn/start":
             self.inbox.extend(self.early)
             self.inbox.append({"id": 3, "result": {"turn": {"id": TURN, "status": "inProgress"}}})

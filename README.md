@@ -1,5 +1,7 @@
 # GWAY Agent Ops
 
+Managed tasks are fully non-interactive; see [execution policy](docs/noninteractive-execution.md).
+
 Source archive for local agent/approval helpers that should not remain as
 ad-hoc state under the GWAY field workspace.
 

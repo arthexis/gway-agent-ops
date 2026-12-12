@@ -22,6 +22,7 @@ def scope_fixture(managed,monkeypatch):
     root.mkdir(mode=0o700)
     home=root/"codex"
     home.mkdir(parents=True,mode=0o700)
+    (home / "config.toml").write_text('approval_policy = "never"\n')
     issue={"repository":REPO,"number":19,"title":"Implement","body":"Synthetic","comments":0,"labels":["agentops:implementation"]}
     box=c.Mailbox(root,{"epoch":EPOCH,"members":["gway-001","gway-004"],
                        "general_pickup_accepted":False,"quota_probe_coordination":False},node="gway-001")

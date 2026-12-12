@@ -53,7 +53,7 @@ def test_self_select_pr_executes_through_admission_and_retains_local_findings(tm
         "state": "requested", "source": "self-select", "trigger": "four-hour-budget"}))
     home = tmp_path / "codex-home"
     home.mkdir()
-    (home / "config.toml").write_text("")
+    (home / "config.toml").write_text('approval_policy = "never"\n')
     item = {"repository": "arthexis/example", "number": 9, "title": "Fix", "body": "Details",
             "comments": 0, "labels": [], "kind": "pull_request", "head_sha": "a" * 40,
             "url": "https://github.com/arthexis/example/pull/9"}
@@ -68,6 +68,7 @@ def test_self_select_pr_executes_through_admission_and_retains_local_findings(tm
          patch("gway_agent_ops.self_select_target.resolve", return_value=item), \
          patch("gway_agent_ops.workspace.provision", return_value=tmp_path), \
          patch("gway_agent_ops.executor.resolve_codex_binary", return_value="/verified/codex"), \
+         patch("gway_agent_ops.noninteractive.validate_effective"), \
          patch("gway_agent_ops.coordination.reserve_admission", return_value=None), \
          patch("gway_agent_ops.activity_feed.publish"), patch("gway_agent_ops.lcd_notification.enabled", return_value=False):
         result = execute(ref, at=at, workspace_root=tmp_path, state_dir=state, runner=runner, runtime=context)

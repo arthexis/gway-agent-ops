@@ -190,7 +190,7 @@ class NonblockingTests(unittest.TestCase):
                     side_effect=lambda name: "/bin/true"), patch(
                     "gway_agent_ops.nonblocking.Path.is_file", return_value=True), patch(
                     "gway_agent_ops.nonblocking._same_user_runtime_dir",
-                    return_value="/run/user/1000"):
+                    return_value="/run/user/1000"), patch("gway_agent_ops.runtime.runtime_context", return_value={"authentication_available": True}), patch("gway_agent_ops.noninteractive.validate"):
                 self.assertEqual(_launch_prerequisites(), "/bin/true")
                 os.chmod(workspace, 0o755)
                 with self.assertRaisesRegex(ValueError, "agent_workspace_unsafe"):
@@ -217,7 +217,7 @@ class NonblockingTests(unittest.TestCase):
                        side_effect=lambda name: "/old/release/bin/agent" if name == "agent"
                                       else "/usr/bin/systemd-run") as lookup, \
                  patch("gway_agent_ops.nonblocking._same_user_runtime_dir",
-                       return_value="/run/user/1000"):
+                       return_value="/run/user/1000"), patch("gway_agent_ops.runtime.runtime_context", return_value={"authentication_available": True}), patch("gway_agent_ops.noninteractive.validate"):
                 self.assertEqual(_launch_prerequisites(), str(executable))
                 lookup.assert_called_once_with("systemd-run")
 
