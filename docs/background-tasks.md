@@ -9,8 +9,9 @@ running; submission only queues work. No model calls are made by the worker.
 
 ## Zero-configuration operation
 
-No additional setup or authorization is required on an existing AgentOps
-installation with its scheduler running. Default destinations and archive
+For download/extract only, no additional setup or authorization is required on an
+existing AgentOps installation with its scheduler running. Compute requires
+separate administrator-owned authorization. Default destinations and archive
 sources are the verified checkouts under the existing protected runtime.env
 workspace root and the owner-private ~/.local/share/gway-agent-downloads
 directory (created automatically on first use). Relative CLI paths resolve
@@ -174,8 +175,8 @@ caller-supplied environment/argv interface. Before compute can be admitted,
 an administrator must explicitly provision a root-owned, non-group/world-writable
 JSON approval at `/etc/gway-agent-ops/compute-recipes/RECIPE.json`. All
 ancestors must be root-owned and not group/world-writable. No approval or
-configuration is created by the agent. The regular background owner policy must
-also explicitly allow the dedicated private workspace and output parent.
+configuration is created by the agent. Compute additionally requires a separate administrator-owned scope file;
+see below. The regular background archive policy is not used for compute.
 
 The approval has exactly the fields `schema` (1), `repository` (canonical
 owner/name), `workspace` (absolute dedicated private Git checkout),
@@ -184,7 +185,8 @@ owner/name), `workspace` (absolute dedicated private Git checkout),
 script), `target` (absolute nonexistent output), and `policy` (all background
 policy keys, administrator-approved ceilings/floors). The submitted SHA is the
 SHA-256 of UTF-8 `json.dumps(approval, sort_keys=True, allow_nan=False)`.
-Request policy may only tighten both existing owner policy and approval caps.
+Request policy may only tighten both the separate compute scope policy and
+approval caps. Archive roots and ceilings are unchanged.
 A recipe must never modify its declared immutable inputs; mutable build
 intermediates may stay in the dedicated checkout. Large dependency trees can
 be bound via approved checksum manifests that the recipe itself verifies.
@@ -235,3 +237,50 @@ require separate authorization and subsequent disposable acceptance.
 Receipt hashes detect inconsistent records; they are not signatures
 against an adversary with write access to the worker's own state. The
 trusted local administrator and same-UID boundary remain unchanged.
+
+### Separate compute authority
+
+Compute is disabled unless the administrator provisions
+`/etc/gway-agent-ops/compute-policy.json`, using the same root ownership,
+ancestor, file-mode and duplicate-key validation as recipe approvals.
+It has exactly this versioned structure:
+
+    {
+      "schema": 1,
+      "recipes": {
+        "example-compile": {
+          "workspace": "/home/operator/private-build/engine",
+          "output_root": "/home/operator/private-build/receipts",
+          "policy": {
+            "worker_cpu_percent": 100,
+            "worker_memory_bytes": 2147483648,
+            "deadline_seconds": 14400
+          }
+        }
+      }
+    }
+
+Each recipe ID binds one exact private Git workspace and a separate private
+output directory. The approved target must be an immediate child of that
+output directory. The workspace and output root may not overlap, include
+the task state/configuration directories, or be broad home/ancestor roots.
+Input paths must remain within the exact workspace; symlinks, hardlinks,
+parent traversal and Git metadata are denied by the existing path checks.
+The approval still pins the script, immutable input hashes, exact target,
+Git revision, repository and per-request policy.
+
+Only this per-recipe scope supplies compute ceilings; missing fields inherit
+the original defaults. Download, extract and local slow-run keep their
+existing `background.json` policy, including implicit download/workspace
+roots and existing limits. Global remote and continuation disable switches
+remain effective. No compute permissions are granted to archive operations.
+An absent or invalid compute policy fails compute closed without disabling
+archive operations. Policy and approval are rechecked before scheduler launch,
+before execution, periodically while executing and before output publication.
+Revocation terminates the payload and emits a verified failure receipt only
+after cleanup; ambiguous cleanup remains uncertain, never replayed.
+
+This is an authorization boundary for declared paths and recipes, not an OS
+sandbox. Trusted recipes may read explicitly reviewed supporting files outside
+their workspace; no unrelated donor directory belongs in their declared
+workspace or output scope. Review such dependencies before approval.

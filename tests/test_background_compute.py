@@ -46,12 +46,16 @@ def fixture(tmp_path, monkeypatch):
     monkeypatch.setitem(b.DEFAULTS, "min_disk_bytes", 1)
     monkeypatch.setattr(c, "cgroup", lambda *a: object())
     monkeypatch.setattr(c, "alone", lambda group: True)
-    target = root / "output"
+    output = root / "results"
+    output.mkdir(mode=0o700)
+    target = output / "output"
     recipe = {"schema": 1, "repository": REPO, "workspace": str(work),
               "revision": rev, "script": "recipe.py", "target": str(target),
               "inputs": {name: c.file_hash(work / name) for name in ("recipe.py", "input.c")},
               "policy": dict(b.DEFAULTS)}
-    monkeypatch.setattr(c, "approved_file", lambda path: recipe)
+    scope = {"schema": 1, "recipes": {"fixture": {
+        "workspace": str(work), "output_root": str(output), "policy": {}}}}
+    monkeypatch.setattr(c, "approved_file", lambda path: scope if path == c.COMPUTE_POLICY else recipe)
     return recipe, work, target
 
 
@@ -330,4 +334,116 @@ def test_nonempty_unit_never_claims_cleanup(fixture, monkeypatch):
     row = b.status(TASK)
     assert row["state"] == "uncertain"
     assert "compute_receipt" not in row
+    assert not fixture[2].exists()
+
+
+def test_compute_scope_preserves_archive_policy(fixture):
+    recipe, work, target = fixture
+    archive_root = work.parent / "archives"
+    archive_root.mkdir(mode=0o700)
+    b.CONFIG.write_text(json.dumps({"roots":[str(archive_root)], "policy":{
+        "worker_cpu_percent": 40, "worker_memory_bytes": 134217728}}))
+    scope = c.approved_file(c.COMPUTE_POLICY)
+    scope["recipes"]["fixture"]["policy"] = {"worker_cpu_percent":100,
+                                             "worker_memory_bytes":2147483648}
+    recipe["policy"].update(scope["recipes"]["fixture"]["policy"])
+    before = b._policy()
+    row = start(fixture, policy={"worker_cpu_percent":100,"worker_memory_bytes":2147483648})
+    assert row["policy"]["worker_memory_bytes"] == 2147483648
+    assert b._policy() == before
+    with pytest.raises(b.TaskError, match="task_path_not_allowed"):
+        b.start("download","https://example.org/input.zip",str(target.with_name("archive")))
+    with pytest.raises(b.TaskError, match="task_policy_exceeds_owner_limit"):
+        b.start("download","https://example.org/input.zip",str(archive_root/"output"),
+                policy={"worker_memory_bytes":2147483648})
+    assert b.start("download","https://example.org/input.zip",
+                   str(archive_root/"output"))["policy"]["worker_cpu_percent"] == 40
+
+
+def test_missing_compute_policy_does_not_disable_archives(fixture, monkeypatch):
+    _, work, target = fixture
+    monkeypatch.setattr(c,"approved_file",Mock(side_effect=FileNotFoundError))
+    with pytest.raises(b.TaskError,match="compute_policy_not_configured"):
+        start(fixture)
+    assert b.start("download","https://example.org/input.zip",str(target))["state"] == "queued"
+
+
+def test_compute_exact_workspace_and_output(fixture):
+    recipe, work, target = fixture
+    donor = work.parent / "private-donor"
+    donor.mkdir(mode=0o700)
+    recipe["workspace"] = str(donor)
+    with pytest.raises(b.TaskError,match="compute_workspace_not_authorized"):
+        start(fixture)
+    recipe["workspace"] = str(work)
+    subdir = target.parent / "nested"
+    subdir.mkdir(mode=0o700)
+    recipe["target"] = str(subdir / "output")
+    with pytest.raises(b.TaskError,match="compute_output_not_authorized"):
+        b.start("compute","fixture",recipe["target"],task_id=TASK,sha256=c.digest(recipe))
+    recipe["target"] = str(target)
+    scope = c.approved_file(c.COMPUTE_POLICY)
+    scope["recipes"]["fixture"]["output_root"] = str(work.parent)
+    with pytest.raises(b.TaskError,match="compute_scope_overlap"):
+        start(fixture)
+
+
+def test_revoked_compute_scope_never_dispatched(fixture, monkeypatch):
+    start(fixture)
+    c.approved_file(c.COMPUTE_POLICY)["recipes"].clear()
+    monkeypatch.setattr(b,"systemd_user_environment",lambda:{})
+    run=Mock(return_value=subprocess.CompletedProcess([],0,"inactive",""))
+    monkeypatch.setattr(b.subprocess,"run",run)
+    result=b.tick()
+    assert result["reason"]=="compute_authorization_failed"
+    assert b.status(TASK)["error"]=="compute_recipe_not_authorized"
+    assert run.call_count==1
+
+
+def test_compute_limits_cannot_exceed_scope(fixture):
+    recipe, _, _ = fixture
+    scope=c.approved_file(c.COMPUTE_POLICY)
+    scope["recipes"]["fixture"]["policy"]={"worker_memory_bytes":134217728}
+    recipe["policy"]["worker_memory_bytes"]=2147483648
+    with pytest.raises(b.TaskError,match="task_policy_exceeds_owner_limit"):
+        start(fixture,policy={"worker_memory_bytes":2147483648})
+
+
+def test_compute_policy_preserves_implicit_archive_defaults(fixture, monkeypatch):
+    recipe, work, target = fixture
+    b.CONFIG.unlink()
+    before=b._policy()
+    assert before[0] is None
+    monkeypatch.setattr(b,"_workspace_for",lambda path:None)
+    monkeypatch.setattr(b,"DOWNLOAD_ROOT",work.parent/"downloads")
+    scope=c.approved_file(c.COMPUTE_POLICY)
+    scope["recipes"]["fixture"]["policy"]={"worker_memory_bytes":2147483648}
+    recipe["policy"]["worker_memory_bytes"]=2147483648
+    assert start(fixture)["policy"]["worker_memory_bytes"]==2147483648
+    assert b._policy()==before
+    with pytest.raises(b.TaskError,match="task_path_not_allowed"):
+        b.start("download","https://example.org/input.zip",str(target.with_name("archive")))
+    assert b.start("download","https://example.org/input.zip",
+                   str(b.DOWNLOAD_ROOT/"output"))["policy"]["worker_memory_bytes"]==before[2]["worker_memory_bytes"]
+
+
+def test_running_authorization_revocation(fixture):
+    change_script(fixture,"import time; time.sleep(30)\n")
+    start(fixture)
+    scope=c.approved_file(c.COMPUTE_POLICY)
+    thread=threading.Thread(target=b.worker,args=(TASK,))
+    thread.start()
+    try:
+        end=time.monotonic()+5
+        while b.status(TASK)["state"]!="running" and time.monotonic()<end:
+            time.sleep(.02)
+        assert b.status(TASK)["state"]=="running"
+        scope["recipes"].clear()
+    finally:
+        thread.join(10)
+    assert not thread.is_alive()
+    row=b.status(TASK)
+    assert row["state"]=="failed"
+    assert row["error"]=="compute_authorization_revoked"
+    assert row["compute_receipt"]["cleanup_verified"]
     assert not fixture[2].exists()

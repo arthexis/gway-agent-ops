@@ -18,6 +18,7 @@ from . import background as b
 from .slow_mode import verify_cpu_limit
 
 APPROVALS = Path("/etc/gway-agent-ops/compute-recipes")
+COMPUTE_POLICY = Path("/etc/gway-agent-ops/compute-policy.json")
 RECIPE = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 LOG_LIMIT = 8 * 2**20
 MAX_INPUT = 64 * 2**20
@@ -55,8 +56,82 @@ def file_hash(path):
     return h.hexdigest()
 
 
-def validate(source, target, sha256, roots, policy):
-    if not RECIPE.fullmatch(source) or not sha256 or roots is None:
+def private_root(value):
+    if type(value) is not str:
+        b.fail("compute_scope_invalid")
+    path = Path(value)
+    if (not path.is_absolute() or str(path) != value or path.resolve() != path
+            or any(part == ".git" or part.startswith(".agent-task-") for part in path.parts)
+            or path == Path.home() or Path.home().is_relative_to(path)
+            or any(path.is_relative_to(p) or p.is_relative_to(path)
+                   for p in (b.STATE, b.CONFIG.parent))):
+        b.fail("compute_scope_invalid")
+    b._owned_directory(path)
+    if path.stat().st_mode & 0o077:
+        b.fail("compute_scope_not_private")
+    return path
+
+
+def compute_policy(source, overrides=None):
+    """Independent, administrator-owned per-recipe authorization.
+
+    No archive roots or limits are consulted or changed.
+    """
+    if type(source) is not str or not RECIPE.fullmatch(source):
+        b.fail("compute_approval_required")
+    try:
+        config = approved_file(COMPUTE_POLICY)
+    except FileNotFoundError as exc:
+        raise b.TaskError("compute_policy_not_configured") from exc
+    if (type(config) is not dict or set(config) != {"schema", "recipes"}
+            or type(config["schema"]) is not int or config["schema"] != 1
+            or type(config["recipes"]) is not dict or len(config["recipes"]) > 64):
+        b.fail("compute_policy_invalid")
+    scope = config["recipes"].get(source)
+    if scope is None:
+        b.fail("compute_recipe_not_authorized")
+    if type(scope) is not dict or set(scope) != {"workspace", "output_root", "policy"}:
+        b.fail("compute_policy_invalid")
+    work, output = private_root(scope["workspace"]), private_root(scope["output_root"])
+    if work.is_relative_to(output) or output.is_relative_to(work):
+        b.fail("compute_scope_overlap")
+    limits = dict(b.DEFAULTS)
+    caps = scope["policy"]
+    if type(caps) is not dict or set(caps) - limits.keys():
+        b.fail("compute_policy_invalid")
+    for k, v in caps.items():
+        if not b._valid_number(k, v):
+            b.fail("compute_policy_invalid")
+        limits[k] = v
+    overrides = {} if overrides is None else overrides
+    if type(overrides) is not dict or set(overrides) - limits.keys():
+        b.fail("invalid_task_policy")
+    for k, v in overrides.items():
+        if not b._valid_number(k, v):
+            b.fail("invalid_task_policy")
+        if v < limits[k] if k in b.MINIMUM else v > limits[k]:
+            b.fail("task_policy_exceeds_owner_limit")
+        limits[k] = v
+    return scope, limits
+
+
+def authorize_record(record):
+    """Cheap current authority check; full immutable-input validation stays in the worker."""
+    scope, _ = compute_policy(record["source"], record["policy"])
+    if (digest(scope["workspace"]) != record["compute_workspace"]
+            or Path(record["target"]).parent != Path(scope["output_root"])):
+        b.fail("compute_scope_changed")
+    try:
+        approval = approved_file(APPROVALS / (record["source"] + ".json"))
+    except FileNotFoundError as exc:
+        raise b.TaskError("compute_approval_revoked") from exc
+    if digest(approval) != record["sha256"]:
+        b.fail("compute_approval_changed")
+    return scope
+
+
+def validate(source, target, sha256, scope, policy):
+    if not RECIPE.fullmatch(source) or not sha256 or scope is None:
         b.fail("compute_approval_required")
     recipe = approved_file(APPROVALS / (source + ".json"))
     if (type(recipe) is not dict or set(recipe) != {
@@ -79,6 +154,10 @@ def validate(source, target, sha256, roots, policy):
     if (not workspace.is_absolute() or workspace.resolve() != workspace
             or not re.fullmatch(r"[0-9a-f]{40}", recipe["revision"])):
         b.fail("compute_workspace_invalid")
+    if str(workspace) != scope["workspace"]:
+        b.fail("compute_workspace_not_authorized")
+    if Path(target).parent != Path(scope["output_root"]):
+        b.fail("compute_output_not_authorized")
     b._owned_directory(workspace)
     if workspace.stat().st_mode & 0o077:
         b.fail("compute_workspace_not_private")
@@ -91,10 +170,10 @@ def validate(source, target, sha256, roots, policy):
         if (p.is_absolute() or ".." in p.parts or str(p) != name
                 or type(expected) is not str or not b.SHA.fullmatch(expected)):
             b.fail("compute_inputs_invalid")
-        path = b._path(str(workspace / p), roots)
+        path = b._path(str(workspace / p), [scope["workspace"]])
         if path.stat().st_size > MAX_INPUT or file_hash(path) != expected:
             b.fail("compute_input_changed")
-    b._path(target, roots, target=True)
+    b._path(target, [scope["output_root"]], target=True)
     result = subprocess.run(["/usr/bin/git", "-C", str(workspace), "rev-parse", "--show-toplevel", "HEAD"],
                             env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent",
                                  "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"},
@@ -269,6 +348,7 @@ def run_payload(directory, record, recipe, group):
             b.fail("cancelled")
         if time.time() >= record["created_at"] + record["policy"]["deadline_seconds"]:
             b.fail("deadline_exceeded")
+        authorize_record(record)
         b._save(directory, record, state="running", stage="compute", compute_started=True)
     deadline = time.monotonic() + max(0, record["created_at"] + record["policy"]["deadline_seconds"] - time.time())
     proc = subprocess.Popen(["/usr/bin/python3", "-I", str(script), str(staging)],
@@ -291,6 +371,11 @@ def run_payload(directory, record, recipe, group):
                     break
                 if time.monotonic() >= next_disk_check:
                     next_disk_check = time.monotonic() + 2
+                    try:
+                        authorize_record(record)
+                    except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+                        reason = "compute_authorization_revoked"
+                        break
                     if shutil.disk_usage(staging).free < record["policy"]["min_disk_bytes"]:
                         reason = "compute_disk_pressure"
                         break
@@ -324,8 +409,8 @@ def run_payload(directory, record, recipe, group):
                 reason or "compute_exit_nonzero", exit_code=proc.returncode)
         return
     try:
-        roots, _, _ = b._policy(record["policy"])
-        validate(record["source"], record["target"], record["sha256"], roots, record["policy"])
+        scope = authorize_record(record)
+        validate(record["source"], record["target"], record["sha256"], scope, record["policy"])
         rows, size = output_manifest(staging, record["policy"])
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         receipt(directory, record, "failed",
@@ -340,6 +425,11 @@ def run_payload(directory, record, recipe, group):
         if time.monotonic() >= deadline:
             receipt(directory, record, "failed", "deadline_exceeded", exit_code=0)
             return
+        try:
+            authorize_record(record)
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+            receipt(directory, record, "failed", "compute_authorization_revoked", exit_code=0)
+            return
         b._save(directory, record, state="publishing", stage="publishing")
         b._publish(staging, target)
         receipt(directory, record, "succeeded", exit_code=0,
@@ -352,8 +442,8 @@ def worker(directory, record):
         if record.get("compute_started") or record["state"] in ("publishing", "uncertain"):
             unknown(directory, record)
             return
-        roots, _, _ = b._policy(record["policy"])
-        recipe = validate(record["source"], record["target"], record["sha256"], roots, record["policy"])
+        scope = authorize_record(record)
+        recipe = validate(record["source"], record["target"], record["sha256"], scope, record["policy"])
         if (record["compute_repository"] != recipe["repository"]
                 or record["compute_workspace"] != digest(recipe["workspace"])):
             b.fail("compute_approval_changed")
@@ -362,8 +452,8 @@ def worker(directory, record):
             unknown(directory, record)
             return
         b.Guard(directory, record).check("waiting_resources", force=True)
-        roots, _, _ = b._policy(record["policy"])
-        recipe = validate(record["source"], record["target"], record["sha256"], roots, record["policy"])
+        scope = authorize_record(record)
+        recipe = validate(record["source"], record["target"], record["sha256"], scope, record["policy"])
         run_payload(directory, record, recipe, group)
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         if record.get("compute_started"):

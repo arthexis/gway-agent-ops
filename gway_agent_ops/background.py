@@ -374,7 +374,13 @@ def start(operation, source, target, *, task_id=None, policy=None, sha256=None, 
     task_id = uuid.uuid4().hex if task_id is None else task_id
     if type(task_id) is not str or not ID.fullmatch(task_id):
         fail("invalid_task_id")
-    roots, hosts, limits = _policy(policy)
+    scope = None
+    if operation == "compute":
+        from .background_compute import compute_policy
+        scope, limits = compute_policy(source, policy)
+        roots, hosts = [scope["output_root"]], None
+    else:
+        roots, hosts, limits = _policy(policy)
     if type(target) is not str or type(source) is not str:
         fail("invalid_task_path")
     target = str(Path(target).expanduser().absolute())
@@ -404,7 +410,7 @@ def start(operation, source, target, *, task_id=None, policy=None, sha256=None, 
             _url(source, hosts)
         elif operation == "compute":
             from .background_compute import validate
-            recipe = validate(source, target, sha256, roots, limits)
+            recipe = validate(source, target, sha256, scope, limits)
         else:
             request["source"] = str(_path(source, roots))
         request["target"] = str(target_path)
@@ -978,6 +984,15 @@ def tick():
                     unknown(directory, record)
                     return {"enabled": True, "task_id": task_id, "dispatched": False,
                             "reason": "compute_execution_unconfirmed"}
+                if record["operation"] == "compute":
+                    from .background_compute import authorize_record, receipt
+                    try:
+                        authorize_record(record)
+                    except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+                        receipt(directory, record, "failed",
+                                str(exc) if type(exc) is TaskError else "compute_preflight_failed")
+                        return {"enabled": True, "task_id": task_id, "dispatched": False,
+                                "reason": "compute_authorization_failed"}
                 launches = record.get("launch_attempts", 0) + 1
                 if launches > 8:
                     _save(directory, record, state="failed", error="worker_launch_retry_limit")
