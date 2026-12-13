@@ -429,6 +429,14 @@ def test_preflight_diagnostic_and_automatic_reconciliation(ready,monkeypatch,his
     assert not view["execution_terminal"]
     assert q.pending_release_repo(root,REF)
     assert box.submission(REF,AT,create=False)[0]=="reserved"
+    from gway_agent_ops.admission_status import status
+    admission=status(state_dir=root)
+    assert admission["active_count"]==0 and admission["available"]
+    assert admission["reservations"]==[]
+    retained=admission["retained_resume_reservations"]
+    assert len(retained)==1 and retained[0]["issue"]==REF
+    assert retained[0]["reservation_state"]=="retained"
+    assert retained[0]["capacity_state"]=="released"
     assert q.tick(root)["state"]=="idle"
     assert (root/"accepted.jsonl").read_bytes()==original
     assert Journal(REF,AT,root=root).read()==prior

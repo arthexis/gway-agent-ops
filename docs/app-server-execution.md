@@ -583,3 +583,8 @@ only sees ordinary suspended/waiting work, never a recovered failed attempt.
 Capacity release is independent of execution and repository release; the
 retained reservation continues fencing writers until the existing retirement
 or settlement contract is fulfilled. No new privilege or approval is involved.
+
+The admission summary preserves the existing capacity-counted `reservations`
+list and `active_count`; `retained_resume_reservations` separately exposes
+local claim evidence for resumptions that no longer consume capacity. These
+are local protocol states, not new attestations from Watchtower.

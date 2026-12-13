@@ -93,6 +93,29 @@ def execution_projection(row):
             **({"resume_diagnostic":row["diagnostic"]} if "diagnostic" in row else {})}
 
 
+def retained_reservations(root):
+    """Bounded local reservation evidence independent of worker capacity."""
+    root=Path(root)
+    folder=root/"quota-resumes"
+    if not folder.exists() and not folder.is_symlink():
+        return []
+    _private_directory(folder)
+    paths=sorted(folder.glob("*.json"))
+    if len(paths)>4096:
+        raise ValueError("quota_resume_inventory_limit")
+    result=[]
+    for path in paths:
+        raw=background._read(path)
+        if path!=_path(root,raw["issue"],raw["at"]):
+            raise ValueError("quota_resume_record_invalid")
+        row=record_for(raw["issue"],raw["at"],root)
+        view=execution_projection(row)
+        if view["capacity_state"]=="released" and view["reservation_state"]!="released":
+            result.append({"issue":row["issue"],"at":row["at"],
+                           "generation":row.get("generation"),**view})
+    return result
+
+
 def enabled():
     try:
         background._private_file(FLAG)
