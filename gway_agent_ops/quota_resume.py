@@ -306,7 +306,7 @@ def _capacity(root,ref,at):
         raise ValueError("quota_resume_capacity_unavailable")
 
 
-def schedule(ref,at,*,root=None,runner=subprocess.run):
+def schedule(ref,at,*,root=None,runner=subprocess.run,automatic=False):
     from .observation import observe
     from .nonblocking import _launch_prerequisites
     root=Path(root or DEFAULT_STATE)
@@ -315,6 +315,10 @@ def schedule(ref,at,*,root=None,runner=subprocess.run):
         raise ValueError("invalid_issue_ref")
     with _locks(root,ref):
         old=record_for(ref,at,root)
+        # Recheck under admission locks: a scheduler snapshot may predate
+        # reconciliation. Explicit scheduling is not an automatic retry.
+        if automatic and old is not None and old["phase"]=="retryable":
+            raise ValueError("quota_resume_retry_not_automatic")
         if old is not None and ("generation" not in old or old["phase"] not in ("suspended","retryable")):
             return {"state":"already_requested"}
         if observe(ref,at,state_dir=root)["state"] not in ("quota_suspended","external_waiting","quota_resume_preflight_failed"):
@@ -879,7 +883,7 @@ def tick(root=None):
         index=next((i for i,row in enumerate(rows) if _key(row["issue"],row["at"])>cursor["last"]),0)
         for row in (rows[index:]+rows[:index])[:4]:
             try:
-                return schedule(row["issue"],row["at"],root=root)
+                return schedule(row["issue"],row["at"],root=root,automatic=True)
             except (OSError,ValueError,RuntimeError,TypeError,KeyError):
                 continue
             finally:

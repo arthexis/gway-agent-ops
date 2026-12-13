@@ -156,7 +156,8 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,
         assert q.record_for(REF,AT,root)["diagnostic"]["stage"]=="workspace_fence"
         monkeypatch.setattr(s,"approved_file",lambda p: (_ for _ in ()).throw(FileNotFoundError()))
         monkeypatch.setattr("gway_agent_ops.direct_recovery._systemd_inactive",Mock())
-        assert q.reconcile(REF,AT,generation=1,root=root)["state"]=="retryable"
+        assert REF in q.sweep(root)["reconciled"]
+        assert q.record_for(REF,AT,root)["phase"]=="retryable"
         assert box.submission(REF,AT,create=False)[0]=="reserved"
         assert capacity.unresolved(root)==[]
         view=observation.observe(REF,AT,state_dir=root)

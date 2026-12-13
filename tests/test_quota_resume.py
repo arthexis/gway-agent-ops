@@ -194,7 +194,8 @@ def test_scheduler_rotates_past_blocked_candidates(tmp_path,monkeypatch):
     rows=[{"issue":f"arthexis/example#{i}","at":AT} for i in range(1,7)]
     rows.sort(key=lambda row:_key(row["issue"],row["at"]))
     tried=[]
-    def schedule(ref,at,*,root):
+    def schedule(ref,at,*,root,automatic=False):
+        assert automatic
         tried.append(ref)
         if ref!=rows[-1]["issue"]:
             raise ValueError("blocked")
@@ -318,6 +319,10 @@ def test_exact_inactive_prelaunch_recovery_and_ambiguous_turn(ready,monkeypatch)
     assert capacity.unresolved(root)==[]
     assert q.pending_release_repo(root,REF)
     assert q.tick(root)["state"]=="idle"
+    launch=Mock()
+    with pytest.raises(ValueError,match="retry_not_automatic"):
+        q.schedule(REF,AT,root=root,runner=launch,automatic=True)
+    launch.assert_not_called()
     # Existing explicit scheduling API remains separately callable for ordinary quota work.
     fresh_probe(root,box,"e"*64)
     queue(root)
@@ -381,3 +386,49 @@ def test_exact_segment_interrupt_never_targets_prior_turn(ready):
     assert Journal(REF,AT,root=root).read().get("interrupt") is None
     with pytest.raises(ValueError,match="generation_changed"):
         q.interrupt_segment(REF,AT,generation=1,root=root)
+
+
+@pytest.mark.parametrize("historical",[False,True])
+def test_preflight_diagnostic_and_automatic_reconciliation(ready,monkeypatch,historical):
+    root,path,box,issue,ctx=ready
+    original=(root/"accepted.jsonl").read_bytes()
+    prior=Journal(REF,AT,root=root).read()
+    queue(root)
+    def fail_scan(path):
+        raise ValueError("private diagnostic detail")
+    monkeypatch.setattr(parking,"check_processes",fail_scan)
+    runner=Mock()
+    with pytest.raises(ValueError,match="private diagnostic"):
+        q.execute(REF,AT,generation=1,root=root,resolver=lambda ref:issue,runtime=lambda:ctx,
+                  supervise=supervisor,runner=runner)
+    runner.assert_not_called()
+    row=q.record_for(REF,AT,root)
+    assert row["phase"]=="preflight"
+    assert row["diagnostic"]["stage"]=="workspace_fence"
+    assert row["diagnostic"]["reason"]=="resume_evidence_unavailable"
+    assert "private diagnostic" not in q._path(root,REF,AT).read_text()
+    assert not q._segment(root,REF,AT,1).path.exists()
+    if historical:
+        # Compatibility with the actual old record, before phase separation.
+        row.pop("diagnostic")
+        q._save(root,{**row,"phase":"running"})
+    assert capacity.unresolved(root)
+    assert box.submission(REF,AT,create=False)[0]=="reserved"
+    inactive=Mock(side_effect=ValueError("identity uncertain"))
+    monkeypatch.setattr("gway_agent_ops.direct_recovery._systemd_inactive",inactive)
+    assert q.sweep(root)["unresolved"]
+    assert capacity.unresolved(root)
+    inactive.side_effect=None
+    assert REF in q.sweep(root)["reconciled"]
+    assert not capacity.unresolved(root)
+    view=observation.observe_summary(REF,AT,state_dir=root)
+    assert view["state"]=="quota_resume_preflight_failed"
+    assert view["capacity_state"]=="released"
+    assert view["reservation_state"]=="retained"
+    assert view["execution_state"]=="preflight_failed"
+    assert not view["execution_terminal"]
+    assert q.pending_release_repo(root,REF)
+    assert box.submission(REF,AT,create=False)[0]=="reserved"
+    assert q.tick(root)["state"]=="idle"
+    assert (root/"accepted.jsonl").read_bytes()==original
+    assert Journal(REF,AT,root=root).read()==prior
