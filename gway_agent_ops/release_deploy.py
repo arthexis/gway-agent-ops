@@ -165,42 +165,93 @@ def _probe(link, *, run=subprocess.run):
 
 
 SCHEDULER_UNITS = ("gway-agent-ops-scheduler.service", "gway-agent-ops-scheduler.timer")
+REPORT_UNITS = ("gway-agent-report.service", "gway-agent-report.timer")
 
 
-def _install_scheduler_units(source, home):
-    """Publish private user unit files; never enable, start or reload systemd."""
+def _unit_snapshot(path):
+    if not path.exists() and not path.is_symlink():
+        return None
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_nlink != 1 or info.st_mode & 0o022 or info.st_size > 8192):
+        raise ValueError("unsafe user unit destination")
+    return path.read_bytes(), stat.S_IMODE(info.st_mode)
+
+
+def _plan_user_units(source, home):
+    """Validate every template/destination before publishing any unit."""
     root = home / ".config"
     for child in (root, root / "systemd", root / "systemd/user"):
         if child.is_symlink():
-            raise ValueError("unsafe scheduler unit directory")
+            raise ValueError("unsafe user unit directory")
         child.mkdir(mode=0o700, exist_ok=True)
         _directory(child)
-    for name in SCHEDULER_UNITS:
-        template = source / "packaging/systemd" / name
-        stat_info = template.lstat()
-        if not stat.S_ISREG(stat_info.st_mode) or stat_info.st_size > 8192:
-            raise ValueError("invalid scheduler unit template")
-        data = template.read_bytes()
-        dest = root / "systemd/user" / name
-        if dest.is_symlink():
-            raise ValueError("unsafe scheduler unit destination")
-        if dest.exists():
-            info = dest.lstat()
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                    or info.st_nlink != 1 or info.st_mode & 0o022):
-                raise ValueError("unsafe scheduler unit destination")
-            if dest.read_bytes() == data:
-                continue
-        temp = dest.parent / ("." + name + "." + uuid.uuid4().hex)
+    plan = {}
+    for folder, names in (("packaging/systemd", SCHEDULER_UNITS),
+                          ("systemd", REPORT_UNITS)):
+        for name in names:
+            template = source / folder / name
+            info = template.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 8192:
+                raise ValueError("invalid user unit template")
+            dest = root / "systemd/user" / name
+            plan[dest] = (_unit_snapshot(dest), template.read_bytes())
+    return plan
+
+
+def _write_unit(dest, data, mode=0o600):
+    temp = dest.parent / ("." + dest.name + "." + uuid.uuid4().hex)
+    try:
+        fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), mode)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, dest)
+        fd = os.open(dest.parent, os.O_DIRECTORY)
         try:
-            fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temp, dest)
+            os.fsync(fd)
         finally:
-            temp.unlink(missing_ok=True)
+            os.close(fd)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+@contextmanager
+def _user_unit_transaction(source, home):
+    """Stage scheduler and report units without enabling or starting services."""
+    plan = _plan_user_units(source, home)
+    try:
+        for dest, (prior, data) in plan.items():
+            if _unit_snapshot(dest) != prior:
+                raise ValueError("user unit changed during installation")
+            if prior is None or prior[0] != data:
+                _write_unit(dest, data)
+        yield
+    except BaseException:
+        failed = False
+        for dest, (prior, data) in reversed(tuple(plan.items())):
+            try:
+                current = _unit_snapshot(dest)
+                if current == prior:
+                    continue
+                if current != (data, 0o600):
+                    raise ValueError("user unit changed during rollback")
+                if prior is None:
+                    dest.unlink()
+                    fd = os.open(dest.parent, os.O_DIRECTORY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                else:
+                    _write_unit(dest, *prior)
+            except (OSError, ValueError):
+                failed = True
+        if failed:
+            raise RuntimeError("Agent Ops user unit rollback could not be confirmed")
+        raise
 
 
 @contextmanager
@@ -302,16 +353,16 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
             if entry.resolve(strict=True) != exe:
                 raise ValueError("installed activation mismatch")
             _probe(entry, run=run)
-            _install_scheduler_units(source, home)
-            if old is not None and old != destination:
-                _switch(previous, old)
-            if current.resolve() != destination or not current.is_symlink():
-                _switch(current, destination)
-            if publish_mcp:
-                # Ansible restores its manifest on a verification failure. Keep
-                # the owner lock held while it runs and restore our pointers too.
-                options = {"verify_live": True} if verify_live else {}
-                _publish_mcp(source, home, sha, run=run, **options)
+            with _user_unit_transaction(source, home):
+                if old is not None and old != destination:
+                    _switch(previous, old)
+                if current.resolve() != destination or not current.is_symlink():
+                    _switch(current, destination)
+                if publish_mcp:
+                    # Ansible restores its manifest on a verification failure.
+                    # Keep the owner lock held while restoring pointers and units.
+                    options = {"verify_live": True} if verify_live else {}
+                    _publish_mcp(source, home, sha, run=run, **options)
         except BaseException:
             _restore_links(snapshot)
             raise

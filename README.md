@@ -480,6 +480,27 @@ the timer. Do not perform
 this activation on Watchtower or satellites. This Draft changes no running
 services.
 
+### Durable report delivery
+
+The same canonical installer stages `gway-agent-report.service` and
+`gway-agent-report.timer` from `systemd/` into the owner's user unit
+directory. Unit publication is idempotent; a failed release or MCP publication
+restores the previous unit files (including absent files). No unit is enabled
+or started by installation. After verification on the authorized owner node,
+activate the outbox-only timer explicitly:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now gway-agent-report.timer
+```
+
+The timer retries queued reports every five minutes using the existing bounded
+`agent report --json` outbox, including older pending reports. It checks
+GitHub delivery markers and does not invoke Codex, submit issues, or repeat
+inference. No new credentials or permissions are required. Inspect pending
+reports before activation; disable the timer independently if delivery needs
+to be paused. Do not enable the scheduler as part of report activation.
+
 For transport retries, preserve the exact frozen `--at` identity supplied
 at the first schedule request. A deliberate new scheduling action uses a
 new timestamp. The scheduler does not resubmit ambiguous/claimed work.

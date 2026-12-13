@@ -32,6 +32,10 @@ class CanonicalDeployTests(unittest.TestCase):
         templates.mkdir(parents=True)
         for name in deployment.SCHEDULER_UNITS:
             (templates / name).write_text("[Unit]\nDescription=Owner scheduler fixture\n")
+        reports = self.source / "systemd"
+        reports.mkdir()
+        for name in deployment.REPORT_UNITS:
+            (reports / name).write_text("[Unit]\nDescription=Owner report fixture\n")
 
     def install(self, failing=None, *, publish_mcp=False):
         def run(argv, **kwargs):
@@ -119,11 +123,13 @@ class CanonicalDeployTests(unittest.TestCase):
         for name in deployment.SCHEDULER_UNITS:
             self.assertEqual((units / name).read_text(),
                              "[Unit]\nDescription=Owner scheduler fixture\n")
-        before = {name: (units / name).stat().st_ino
-                  for name in deployment.SCHEDULER_UNITS}
+        for name in deployment.REPORT_UNITS:
+            self.assertEqual((units / name).read_text(),
+                             "[Unit]\nDescription=Owner report fixture\n")
+        names = deployment.SCHEDULER_UNITS + deployment.REPORT_UNITS
+        before = {name: (units / name).stat().st_ino for name in names}
         self.install()
-        self.assertEqual(before, {name: (units / name).stat().st_ino
-                                  for name in deployment.SCHEDULER_UNITS})
+        self.assertEqual(before, {name: (units / name).stat().st_ino for name in names})
         self.assertFalse((units / "timers.target.wants").exists())
 
     def test_scheduler_units_reject_symlink_and_restore_cli(self):
@@ -134,6 +140,41 @@ class CanonicalDeployTests(unittest.TestCase):
             self.install()
         self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
         self.assertFalse((self.root / "current").exists())
+
+    def test_report_unit_symlink_rejected_before_any_unit_changes(self):
+        units = self.home / ".config/systemd/user"
+        units.mkdir(parents=True)
+        prior = units / deployment.SCHEDULER_UNITS[0]
+        prior.write_text("prior scheduler")
+        bad = units / deployment.REPORT_UNITS[-1]
+        bad.symlink_to(self.source)
+        with self.assertRaises(ValueError):
+            self.install()
+        self.assertEqual(prior.read_text(), "prior scheduler")
+        self.assertTrue(bad.is_symlink())
+        self.assertFalse((units / deployment.REPORT_UNITS[0]).exists())
+        self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
+
+    def test_publish_failure_restores_old_units_and_absent_report_timer(self):
+        units = self.home / ".config/systemd/user"
+        units.mkdir(parents=True)
+        prior = units / deployment.SCHEDULER_UNITS[0]
+        prior.write_text("prior scheduler")
+        prior.chmod(0o644)
+        report = units / deployment.REPORT_UNITS[0]
+        report.write_text("prior report")
+        report.chmod(0o640)
+        with patch.object(deployment, "_publish_mcp",
+                          side_effect=subprocess.CalledProcessError(1, "publisher")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.install(publish_mcp=True)
+        self.assertEqual(prior.read_text(), "prior scheduler")
+        self.assertEqual(prior.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(report.read_text(), "prior report")
+        self.assertEqual(report.stat().st_mode & 0o777, 0o640)
+        self.assertFalse((units / deployment.REPORT_UNITS[1]).exists())
+        self.assertFalse((units / deployment.SCHEDULER_UNITS[1]).exists())
+        self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
 
     def test_invalid_reservation_bundle_leaves_old_release_active(self):
         def run(argv, **kwargs):
