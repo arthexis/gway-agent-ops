@@ -28,6 +28,7 @@ QUEUE_GRACE=timedelta(minutes=5)
 
 
 # Fixed codes only: do not disclose arbitrary exception text, paths, or RPC data.
+# Historical process-scan codes remain readable in durable receipts.
 _DIAGNOSTIC_CODES = {
     "workspace_process_scan_unavailable": "workspace_fence",
     "workspace_process_scan_limit": "workspace_fence",
@@ -486,7 +487,7 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
                 raise Unconfirmed("quota_resume_authorization_changed")
             stage="workspace_fence"
             with parking.no_background_writers(Path(prior["workspace"])):
-                parking.check_processes(Path(prior["workspace"]))
+                pass
             stage="journal"
             segment.create(workspace=prior["workspace"],codex_home=prior["codex_home"],
                            policy=prior["policy"],account=prior["account"],prior=prior["thread_id"])

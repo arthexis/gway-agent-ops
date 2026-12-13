@@ -147,9 +147,10 @@ checkout before execution. Existing unmarked checkouts are not moved.
 Stale submitted accepted executions with verified absence and a bound clone
 are parked before release. Explicit same-owner release --park also supports
 quota-suspended submitted work. Background task registry and workspace locks
-are held during parking; nonterminal overlapping tasks and visible same-UID
-cwd/open-fd users block it. Independent external writers cannot be proven
-absent by these checks alone. The entire clone is atomically renamed without
+are held during parking; overlapping registered nonterminal tasks block it.
+Repository locks, exact execution identity and registered task receipts are
+the cooperative authority. There is no global same-UID process enumeration.
+Unwrapped writers are outside this contract and must use separate checkouts. The entire clone is atomically renamed without
 replacement to a hidden sibling .parked-<dispatch key>, after a durable intent.
 A crash after rename is reconciled by inode, never by overwriting a successor.
 Normal provision creates the next clean clone. No stash/reset/clean, deletion
@@ -171,12 +172,14 @@ lock for the child session. For remote multi-step work, use one bounded
 command/session or a separate checkout; per-call locks do not reserve time
 between calls. GWay Remote must still authorize the existing execution
 surface; this is not a new MCP tool or a cross-node claim. Raw terminal
-commands that bypass the wrapper are not fenced; parking still checks
-visible same-UID processes. No automatic expiry while a kernel lock is held.
+commands that bypass the wrapper are not fenced or detected by parking.
+Use the wrapper for managed checkouts, or work in separate checkouts. This
+is not OS-level isolation against arbitrary same-UID writers.
+No automatic expiry while a kernel lock is held.
 
 Explicit enrollment of an existing, idle checkout under the protected
 workspace root uses agent workspace-enroll OWNER/REPO --json. It verifies
-origin, absence of local reservations, background tasks and visible writers
+origin, absence of local reservations and overlapping registered background tasks
 and records provenance only for future dispatches, never an old identity.
 Direct systemd recovery also acquires the repository lock and supports
 recover-direct --park for an exact attested stopped worker. No automatic
@@ -245,11 +248,10 @@ unbound leases (including non-managed checkouts) remain manual-only.
 On expiry in the same boot, explicit reconcile, fresh submission for that
 repository or the bounded scheduler sweep may archive the bound checkout.
 The submission gate and repository flock are held; admission, coordination,
-workspace provenance, registered background jobs and visible processes are
-rechecked. The original checkout is moved via durable intent and no-replace
+workspace provenance and registered background jobs are rechecked. The original checkout is moved via durable intent and no-replace
 rename. The exact lease is removed and its directory fsynced only after a
 verified parked receipt. A missing/changed binding, reboot, active lock or
-ambiguous writer keeps the lease fenced. No automatic restore or deletion.
+ambiguous managed writer keeps the lease fenced. No automatic restore or deletion.
 List external receipts with agent workspace-lease archives. Explicit owner
 release is still possible; do not use it for work needing preservation.
 No raw command or detached-writer fencing beyond the existing cooperative

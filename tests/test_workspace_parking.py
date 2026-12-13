@@ -36,7 +36,6 @@ def managed(tmp_path, monkeypatch):
     (path / "ignored").write_text("ignored\n")
     state = tmp_path / "state"
     monkeypatch.setattr(p, "_configured_root", lambda: base)
-    monkeypatch.setattr(p, "check_processes", lambda path: None)
     monkeypatch.setattr(b, "STATE", tmp_path / "background")
     monkeypatch.setattr(coordination, "configured", lambda *a, **kw: None)
     return base, path, state, git
@@ -133,10 +132,12 @@ def test_failed_park_retains_accepted_reservation(managed, monkeypatch):
     b._atomic(state / "requests" / (_key(REF, AT)+".json"),
               {"issue": REF, "at": AT, "state": "requested"})
     monkeypatch.setattr("gway_agent_ops.stale_recovery.systemd_user_environment", lambda: {})
-    monkeypatch.setattr(p, "check_processes", lambda path: (_ for _ in ()).throw(ValueError("writer")))
+    task = b._root() / ("a"*32)
+    task.mkdir(mode=0o700)
+    b._atomic(task / "record.json", {"state": "queued", "target": str(path / "output")})
     def runner(argv, **kw):
         return subprocess.CompletedProcess(argv, 0, ABSENT, "")
-    with pytest.raises(ValueError, match="writer"):
+    with pytest.raises(ValueError, match="workspace_background_active"):
         nonblocking.release(REF, AT, state_dir=state, runner=runner, automatic_absent=True)
     assert observation.observe(REF, AT, state_dir=state)["state"] == "accepted"
     assert path.exists()
@@ -156,27 +157,16 @@ def test_enroll_idle_existing_checkout_for_future_dispatches(managed):
             p.enroll("arthexis/example", root=state)
 
 
-def test_unreadable_same_uid_process_is_not_inactivity(monkeypatch, tmp_path):
+def test_parking_does_not_enumerate_operator_processes(managed, monkeypatch):
     from pathlib import Path
-    from types import SimpleNamespace
-    import os
-    proc = Path("/proc/123")
-    original_iterdir = Path.iterdir
-    original_stat = Path.stat
-
-    def iterdir(path):
-        if path == Path("/proc"):
-            return iter([proc])
-        if path == proc / "fd":
-            raise PermissionError("private process detail")
-        return original_iterdir(path)
-
-    def stat_path(path, *args, **kwargs):
-        if path == proc:
-            return SimpleNamespace(st_uid=os.getuid())
-        return original_stat(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "iterdir", iterdir)
-    monkeypatch.setattr(Path, "stat", stat_path)
-    with pytest.raises(ValueError, match="^workspace_process_scan_unavailable$"):
-        p.check_processes(tmp_path)
+    _, path, state, _ = managed
+    original = Path.iterdir
+    def no_proc(directory):
+        if directory == Path("/proc"):
+            pytest.fail("global process enumeration")
+        return original(directory)
+    monkeypatch.setattr(Path, "iterdir", no_proc)
+    assert p.enroll("arthexis/example", root=state)["state"] == "enrolled"
+    bind(managed)
+    assert p.park(REF, AT, root=state)["state"] == "workspace_parked"
+    assert not path.exists()

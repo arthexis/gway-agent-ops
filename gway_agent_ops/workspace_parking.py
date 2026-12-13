@@ -2,6 +2,8 @@
 
 Call park only after dispatch termination evidence under the admission locks.
 Never modify arbitrary legacy checkouts. No stash, reset, clean or deletion.
+Writer authority is cooperative: repository locks and registered background
+jobs, not a scan of the operator's Linux processes.
 """
 from contextlib import contextmanager
 import ctypes
@@ -122,37 +124,6 @@ def no_background_writers(path):
         yield
 
 
-def check_processes(path):
-    """Conservative same-UID cwd/fd check, not proof about arbitrary services."""
-    count = descriptors = 0
-    for proc in Path("/proc").iterdir():
-        if not proc.name.isdecimal():
-            continue
-        count += 1
-        if count > 4096:
-            raise ValueError("workspace_process_scan_limit")
-        try:
-            if proc.stat().st_uid != os.getuid():
-                continue
-            for link in (proc / "cwd", *(proc / "fd").iterdir()):
-                descriptors += 1
-                if descriptors > 32768:
-                    raise ValueError("workspace_process_scan_limit")
-                try:
-                    target = os.readlink(link)
-                except FileNotFoundError:
-                    continue
-                # Ancestor directory fds alone are not evidence of a writer.
-                if target.startswith("/") and Path(target.removesuffix(" (deleted)")).is_relative_to(path):
-                    raise ValueError("workspace_process_active")
-        except FileNotFoundError:
-            continue
-        except PermissionError:
-            # An inaccessible same-UID process is not evidence of inactivity.
-            # Keep the existing fence; never escalate privileges or skip it.
-            raise ValueError("workspace_process_scan_unavailable") from None
-
-
 def enroll(repository, *, root=None):
     """Explicit owner enrollment of an idle checkout in the configured root.
 
@@ -172,7 +143,6 @@ def enroll(repository, *, root=None):
                 raise ValueError("workspace_missing")
             workspace._validate(path, repository)
             with no_background_writers(path):
-                check_processes(path)
                 if _provenance(path, repository) is None:
                     mark_created(path, repository, enrolled=True)
                 return {"repository": repository, "state": "enrolled"}
@@ -232,7 +202,6 @@ def park_bound(repo, row, *, archive_id, metadata, root=None):
                 if snapshot(path, repo) != bound:
                     raise ValueError("workspace_binding_changed")
                 workspace._validate(path, repo)
-                check_processes(path)
                 intent = {**expected, "phase": "prepared"}
                 background._atomic(receipt, intent)
             if parked.exists() or parked.is_symlink():
@@ -246,7 +215,6 @@ def park_bound(repo, row, *, archive_id, metadata, root=None):
                     raise ValueError("workspace_park_missing")
                 if snapshot(path, repo) != bound:
                     raise ValueError("workspace_binding_changed")
-                check_processes(path)
                 _rename_noreplace(path, parked)
             background._sync_dir(path.parent)
             if intent["phase"] != "parked":

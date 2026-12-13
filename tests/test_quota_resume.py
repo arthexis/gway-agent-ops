@@ -397,7 +397,7 @@ def test_preflight_diagnostic_and_automatic_reconciliation(ready,monkeypatch,his
     queue(root)
     def fail_scan(path):
         raise ValueError("private diagnostic detail")
-    monkeypatch.setattr(parking,"check_processes",fail_scan)
+    monkeypatch.setattr(parking,"no_background_writers",fail_scan)
     runner=Mock()
     with pytest.raises(ValueError,match="private diagnostic"):
         q.execute(REF,AT,generation=1,root=root,resolver=lambda ref:issue,runtime=lambda:ctx,
