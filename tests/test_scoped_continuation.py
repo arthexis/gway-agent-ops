@@ -279,3 +279,24 @@ def test_initial_quota_exhaustion_retirement(scope_fixture,monkeypatch):
     terminal=next(r for r in box.snapshot() if r["state"]=="terminal")
     box.apply([{**terminal,"state":"released"}])
     assert q.reconcile(REF,AT,generation=0,root=root)["coordination_release_confirmed"]
+
+
+@pytest.mark.parametrize("reason",["workspace_process_scan_unavailable", "workspace_process_active", "workspace_process_scan_limit"])
+def test_scoped_submission_rejects_unverifiable_workspace_before_claim(scope_fixture,monkeypatch,reason):
+    from gway_agent_ops import nonblocking as n
+    from gway_agent_ops.reporting import _key
+    from unittest.mock import Mock
+    root,path,box,issue,ctx,row=scope_fixture
+    monkeypatch.setattr(n,"resolve",lambda ref:issue)
+    scan=Mock(side_effect=ValueError(reason))
+    monkeypatch.setattr(parking,"check_processes",scan)
+    runner=Mock()
+    with pytest.raises(ValueError,match="^"+reason+"$"):
+        n.submit(REF,AT,state_dir=root,runner=runner,source="remote-api",trigger="mcp-submit")
+    scan.assert_called_once_with(path)
+    runner.assert_not_called()
+    assert not (root/"requests"/(_key(REF,AT)+".json")).exists()
+    assert not s.pin_path(root,REF,AT).exists()
+    assert box.snapshot()==[]
+    assert capacity.unresolved(root)==[]
+    assert observation.observe(REF,AT,state_dir=root)["state"]=="unknown"
