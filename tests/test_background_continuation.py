@@ -25,6 +25,7 @@ def events(message, thread=THREAD):
 
 @pytest.fixture
 def fixture(tmp_path, monkeypatch):
+    monkeypatch.setattr("gway_agent_ops.noninteractive.validate_effective", lambda *a: None)
     state, config, data = tmp_path / "state", tmp_path / "config" / "background.json", tmp_path / "data"
     data.mkdir(mode=0o700)
     # No background.json: continuation and private downloads are default-on.
@@ -43,7 +44,7 @@ def fixture(tmp_path, monkeypatch):
     checkout.mkdir()
     home = tmp_path / "codex"
     home.mkdir()
-    (home / "config.toml").touch()
+    (home / "config.toml").write_text('approval_policy = "never"\n')
     issue = {"repository": "arthexis/example", "number": 19, "title": "Synthetic",
              "body": "No real work", "comments": 0, "labels": ["agentops:implementation"],
              "url": "https://github.com/arthexis/example/issues/19"}

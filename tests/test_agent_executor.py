@@ -45,7 +45,7 @@ class ExecutionTests(unittest.TestCase):
             return {"codex_home": str(home), "authentication_available": True,
                     "environment": {"CODEX_HOME": str(home), "PATH": "/usr/bin"}}
         with patch("gway_agent_ops.executor.resolve_codex_binary",
-                   return_value="/verified/bin/codex"):
+                   return_value="/verified/bin/codex"), patch("gway_agent_ops.noninteractive.validate_effective"):
             result = execute("arthexis/example#19", at="2026-10-13T01:00:00Z",
                              allowed_repositories=("arthexis/example",),
                              workspace_root=self.root, state_dir=self.state,

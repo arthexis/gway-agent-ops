@@ -1,3 +1,9 @@
+> **Superseded for managed task execution (#208).** The native question and
+> new operator-request yield paths below are historical protocol documentation.
+> New managed turns never ask an operator. Historical receipts remain readable
+> and retain their existing reconciliation contract. Interactive terminals are
+> separate. See [non-interactive execution](noninteractive-execution.md).
+
 # Operator request continuations
 
 P3 of [GWay Remote #851](https://github.com/arthexis/gway-remote/issues/851),

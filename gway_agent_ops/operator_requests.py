@@ -3,10 +3,8 @@
 No new network client, token, shell evaluation or model polling. The fixed
 GWay Remote CLI owns authentication and the authoritative request ledger.
 """
-from datetime import datetime, timezone
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -80,41 +78,7 @@ def _checked(record, request_id, binding):
 
 
 def ask(*, request_id, expires_at, title, message, choices, multiple=False, allow_text=False):
-    from .continuation import require_yield_context
-    if not enabled():
-        raise ValueError("operator_requests_disabled")
-    token = require_yield_context()
-    binding = task_binding(token)
-    path = _intent_path(request_id, token)
-    # Only one question may be outstanding in a managed turn. Persist the
-    # immutable intent before any network side effect; retry the same ID.
-    expires = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
-    if expires.tzinfo is None or not 0 < (expires - datetime.now(timezone.utc)).total_seconds() <= 7*86400:
-        raise ValueError("invalid_request_expiry")
-    args = ["create", "--id", request_id, "--expires-at", expires_at,
-            "--task-id", binding, "--message=" + message]
-    for choice in choices:
-        args.append("--choice=" + choice)
-    if multiple:
-        args.append("--multiple")
-    if allow_text:
-        args.append("--allow-text")
-    args.extend(["--", title])
-    intent = {"request_id": request_id, "binding": binding,
-              "digest": hashlib.sha256(json.dumps(args, ensure_ascii=True).encode()).hexdigest()}
-    with background._lock(_dir() / "intent.lock"):
-        others = list(_dir().glob("*-" + binding + ".json"))
-        if any(other != path for other in others):
-            raise ValueError("operator_request_already_pending")
-        if path.exists():
-            if background._read(path) != intent:
-                raise ValueError("operator_request_intent_changed")
-        else:
-            background._atomic(path, intent)
-        record = _checked(call(*args), request_id, binding)
-    if record["state"] not in ("pending", "answered"):
-        raise ValueError("operator_request_closed")
-    return "AGENT_OPS_ASK: " + request_id
+    background.fail("managed_operator_question_denied")
 
 
 def verify_intent(request_id, token):

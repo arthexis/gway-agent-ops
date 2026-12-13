@@ -30,6 +30,7 @@ def ready(managed,monkeypatch):
     box.apply([{**box.snapshot()[0],"state":"reserved"}])
     home=root/"codex"
     home.mkdir(mode=0o700)
+    (home / "config.toml").write_text('approval_policy = "never"\n')
     issue={"repository":"arthexis/example","number":19,"title":"Implement", "body":"Work",
            "comments":0,"labels":["agentops:implementation"]}
     ctx={"environment":{},"codex_home":str(home),"authentication_available":True}

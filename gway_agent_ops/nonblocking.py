@@ -69,6 +69,12 @@ def _launch_prerequisites() -> str:
     # that socket instead of requiring a particular shell environment.
     if _same_user_runtime_dir() is None:
         raise ValueError("agent_user_bus_unavailable")
+    from . import noninteractive
+    from .runtime import runtime_context
+    context = runtime_context()
+    if not context["authentication_available"]:
+        raise ValueError("agent_auth_unavailable")
+    noninteractive.validate(context)
     return executable
 
 
