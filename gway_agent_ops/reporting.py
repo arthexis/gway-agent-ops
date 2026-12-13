@@ -16,6 +16,15 @@ from .dispatch import DEFAULT_STATE, _private_directory, timestamp
 ISSUE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$")
 
 
+# Operator-confirmed deletions only. A GitHub 404 also conceals private
+# repositories; it is never enough on its own to retire a report.
+CONFIRMED_RETIRED_REPOSITORIES = frozenset({"arthexis/gway-wire"})
+
+
+class _GitHubNotFound(RuntimeError):
+    pass
+
+
 def _key(issue: str, at: str) -> str:
     if not ISSUE.fullmatch(issue):
         raise ValueError("invalid issue")
@@ -144,6 +153,9 @@ def _api(args: list[str], *, runner=subprocess.run, timeout=25):
     result = runner(["gh", "api", *args], capture_output=True, text=True,
                     timeout=timeout, check=False)
     if result.returncode:
+        # Match the gh transport's diagnostic, not a substring from a body.
+        if re.fullmatch(r"gh: (?:Not Found \(HTTP 404\)|HTTP 404)", result.stderr.strip()):
+            raise _GitHubNotFound("github_reporting_not_found")
         raise RuntimeError("github_reporting_unavailable")
     return json.loads(result.stdout)
 
@@ -222,6 +234,20 @@ def deliver(record: dict, *, runner=subprocess.run, deadline=None,
     bounded_api([endpoint, "-f", f"body={message}"])
 
 
+def _confirm_retired_repository(issue: str, *, runner, deadline, clock) -> bool:
+    repository = issue.rsplit("#", 1)[0].lower()
+    if repository not in CONFIRMED_RETIRED_REPOSITORIES:
+        return False
+    remaining = deadline - clock()
+    if remaining <= 0:
+        return False
+    try:
+        _api([f"repos/{repository}"], runner=runner, timeout=min(25, remaining))
+    except _GitHubNotFound:
+        return True
+    return False
+
+
 def flush(*, state_dir: Path | None = None, runner=subprocess.run,
           max_reports=4, budget_seconds=80, clock=time.monotonic) -> dict:
     """Serialize bounded outbox-only GitHub delivery across concurrent callers.
@@ -261,6 +287,8 @@ def flush(*, state_dir: Path | None = None, runner=subprocess.run,
         pending = 0
         delivered = root / "delivered"
         _private_directory(delivered)
+        retired = root / "retired-reports"
+        _private_directory(retired)
         # A failed or malformed report must not monopolize the first batch
         # forever. Persist the last *attempted* filename under report.lock;
         # restart resumes at the next filename, with wrap-around.
@@ -293,10 +321,35 @@ def flush(*, state_dir: Path | None = None, runner=subprocess.run,
                 _validate_report(record, record["issue"], record["at"])
                 if path.name != _key(record["issue"], record["at"]) + ".json":
                     raise ValueError("invalid report filename")
+                retirement = retired / path.name
+                if retirement.is_symlink():
+                    raise ValueError("unsafe report retirement receipt")
+                if retirement.exists():
+                    receipt = json.loads(retirement.read_text(encoding="utf-8"))
+                    _validate_report(receipt, record["issue"], record["at"])
+                    if receipt.get("reason") != "confirmed_repository_deleted":
+                        raise ValueError("invalid report retirement receipt")
+                    # A crash after the receipt write can leave the outbox
+                    # copy behind. Finish retirement without touching GitHub.
+                    path.unlink()
+                    continue
                 if not record.get("delivery_attempted"):
                     record["delivery_attempted"] = True
                     _write(path, record)
-                deliver(record, runner=runner, deadline=deadline, clock=clock)
+                try:
+                    deliver(record, runner=runner, deadline=deadline, clock=clock)
+                except _GitHubNotFound:
+                    if not _confirm_retired_repository(
+                            record["issue"], runner=runner, deadline=deadline, clock=clock):
+                        raise
+                    _write(retirement, {
+                        "issue": record["issue"], "at": record["at"],
+                        "marker": record["marker"], "status": record["status"],
+                        "reason": "confirmed_repository_deleted",
+                        "retired_at": timestamp(),
+                    })
+                    path.unlink()
+                    continue
                 _write(delivered / path.name, {"marker": record["marker"], "status": record["status"],
                              "exit_code": record.get("exit_code"),
                              "audit": record.get("audit", False), "receipt_state": record.get("receipt_state"),
