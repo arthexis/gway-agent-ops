@@ -1,6 +1,6 @@
 """Opt-in headless app-server runner for already admitted managed turns.
 
-The legacy inspected 0.173/0.174 paths remain unchanged; scoped 0.177.3
+The legacy inspected 0.173/0.174 paths remain unchanged; scoped 0.177.3/0.177.4
 acceptance is gated independently. No approval RPC is answered
 by this runner, no permission settings are overridden, and no uncertain turn
 is retried using the legacy CLI. Managed execution never bridges native questions. The low-level protocol
@@ -43,7 +43,7 @@ def check_scoped_version(executable, environment):
     """Exact scoped protocol gate; do not modify the ordinary runtime."""
     result = subprocess.run([executable, "--version"], env=environment,
                             capture_output=True, text=True, timeout=5)
-    if result.returncode or result.stdout.strip() != "codex-cli 0.177.3":
+    if result.returncode or result.stdout.strip() not in ("codex-cli 0.177.3", "codex-cli 0.177.4"):
         raise Unconfirmed("scoped_codex_version_unreviewed")
 
 
