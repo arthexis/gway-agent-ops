@@ -39,6 +39,9 @@ _DIAGNOSTIC_CODES = {
     "quota_resume_probe_unacknowledged": "quota_freshness",
     "quota_resume_authorization_changed": "authorization",
     "scoped_codex_version_unreviewed": "runtime_version",
+    "managed_noninteractive_policy_required": "runtime",
+    "managed_noninteractive_policy_unavailable": "runtime",
+    "managed_effective_policy_unavailable": "runtime",
     "quota_resume_latest_turn_unverified": "protocol",
     "quota_resume_terminal_changed": "protocol",
     "quota_resume_authority_unavailable": "protocol",
@@ -488,6 +491,8 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
             stage="workspace_fence"
             with parking.no_background_writers(Path(prior["workspace"])):
                 pass
+            stage="runtime"
+            noninteractive.validate_effective(executable, Path(prior["workspace"]), context["environment"])
             stage="journal"
             segment.create(workspace=prior["workspace"],codex_home=prior["codex_home"],
                            policy=prior["policy"],account=prior["account"],prior=prior["thread_id"])

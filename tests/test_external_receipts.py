@@ -89,6 +89,7 @@ def make_waiting(managed, monkeypatch, spec):
     monkeypatch.setattr(q,"enabled",lambda:True)
     monkeypatch.setattr(q,"context_id",lambda **kw:ACCOUNT)
     monkeypatch.setattr(q,"resolve_codex_binary",lambda **kw:"/verified/codex")
+    monkeypatch.setattr("gway_agent_ops.noninteractive.validate_effective",lambda *a:None)
     monkeypatch.setattr("gway_agent_ops.nonblocking._launch_prerequisites",lambda:"/verified/agent")
     monkeypatch.setattr(q,"systemd_user_environment",lambda:{})
     with admission(REF,AT,state_dir=root):
