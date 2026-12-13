@@ -140,10 +140,12 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None,
                     "delivery_attempted": report.get("delivery_attempted", False), "delivery_confirmed": False,
                     "exit_code": report.get("exit_code"), **_provenance(root, ref, at)}
     from .native_wait import for_dispatch as native_wait_projection
-    from .quota_resume import record_for as resume_record
+    from .quota_resume import record_for as resume_record, execution_projection
     resumed = resume_record(ref, at, root)
-    if resumed is not None and resumed["phase"] not in ("suspended","retryable"):
-        return {"issue":ref,"at":at,"state":"quota_resume_queued" if resumed["phase"]=="queued" else "quota_resume_uncertain",
+    if resumed is not None and resumed["phase"]!="suspended":
+        state={"queued":"quota_resume_queued","preflight":"quota_resume_preflight",
+               "retryable":"quota_resume_preflight_failed"}.get(resumed["phase"],"quota_resume_uncertain")
+        return {"issue":ref,"at":at,"state":state,**execution_projection(resumed),
                 "execution_terminal":False, **admission, **_provenance(root,ref,at),
                 **(native_wait_projection(root,ref,at,resumed["generation"]) if resumed.get("generation") else {})}
     from .quota_suspension import record_for as suspended_record
@@ -152,6 +154,7 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None,
         return {"issue": ref, "at": at, "state": "external_waiting" if suspended["reason"]=="external_receipt" else "quota_suspended",
                 "exit_code": 0 if suspended["reason"]=="external_receipt" else 1, "segment_terminal": True, "execution_terminal": False,
                 "suspended_at": suspended["suspended_at"], "reason": suspended["reason"],
+                **(execution_projection(resumed) if resumed is not None else {}),
                 **admission, **_provenance(root, ref, at)}
     from .initial_await import read as initial_await_record
     intent=initial_await_record(root,ref,at)
@@ -186,6 +189,7 @@ def observe_summary(ref: str, at: str, *, state_dir: Path | None = None) -> dict
         "issue": full["issue"],
         "at": full["at"],
         "state": full["state"],
+        **{key: full[key] for key in ("resume_phase","execution_state","capacity_state","reservation_state","resume_diagnostic") if key in full},
         **{key: full[key] for key in (
             "delivery_attempted", "delivery_confirmed", "execution_terminal",
             "request_terminal", "segment_terminal", "reported",

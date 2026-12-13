@@ -150,14 +150,18 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,
                       runtime=lambda:ctx,runner=runner,supervise=supervisor)
         runner.assert_not_called()
         assert not q._segment(root,REF,AT,1).path.exists()
-        assert q.record_for(REF,AT,root)["phase"]=="running"
+        assert q.record_for(REF,AT,root)["phase"]=="preflight"
         assert box.submission(REF,AT,create=False)[0]=="reserved"
-        assert observation.observe(REF,AT,state_dir=root)["state"]=="quota_resume_uncertain"
+        assert observation.observe(REF,AT,state_dir=root)["state"]=="quota_resume_preflight"
+        assert q.record_for(REF,AT,root)["diagnostic"]["stage"]=="workspace_fence"
         monkeypatch.setattr(s,"approved_file",lambda p: (_ for _ in ()).throw(FileNotFoundError()))
         monkeypatch.setattr("gway_agent_ops.direct_recovery._systemd_inactive",Mock())
         assert q.reconcile(REF,AT,generation=1,root=root)["state"]=="retryable"
         assert box.submission(REF,AT,create=False)[0]=="reserved"
         assert capacity.unresolved(root)==[]
+        view=observation.observe(REF,AT,state_dir=root)
+        assert (view["state"],view["capacity_state"],view["reservation_state"])==("quota_resume_preflight_failed","released","retained")
+        assert q.tick(root)["state"]=="disabled"
         with pytest.raises(ValueError,match="revoked"):
             queue(root)
         with pytest.raises(ValueError,match="scan_unavailable"):

@@ -573,3 +573,13 @@ If that evidence remains unavailable, retirement must remain blocked;
 do not skip processes or introduce privileged helpers, new approvals,
 or permission changes. The original failing preflight was not recorded
 with sufficient detail to prove its cause retrospectively.
+
+The persisted `preflight` phase precedes the runner. A safe diagnostic
+records only a fixed stage, allowlisted reason, and timestamp. The existing
+recovery sweep can reconcile stopped pre-journal or prepared segments without
+live authority; the public projection is `quota_resume_preflight_failed`.
+The legacy `retryable` storage phase remains readable, but automatic scheduling
+only sees ordinary suspended/waiting work, never a recovered failed attempt.
+Capacity release is independent of execution and repository release; the
+retained reservation continues fencing writers until the existing retirement
+or settlement contract is fulfilled. No new privilege or approval is involved.

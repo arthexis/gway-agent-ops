@@ -314,6 +314,11 @@ def test_exact_inactive_prelaunch_recovery_and_ambiguous_turn(ready,monkeypatch)
     monkeypatch.setattr("gway_agent_ops.direct_recovery._systemd_inactive",inactive)
     assert q.reconcile(REF,AT,generation=1,root=root)["state"]=="retryable"
     inactive.assert_called_once()
+    assert observation.observe(REF,AT,state_dir=root)["state"]=="quota_resume_preflight_failed"
+    assert capacity.unresolved(root)==[]
+    assert q.pending_release_repo(root,REF)
+    assert q.tick(root)["state"]=="idle"
+    # Existing explicit scheduling API remains separately callable for ordinary quota work.
     fresh_probe(root,box,"e"*64)
     queue(root)
     def ambiguous(exe,**kw):
