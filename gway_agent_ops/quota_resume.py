@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sqlite3
 
 from . import background, capacity, continuation, coordination, managed_app_server, quota_probe
 from . import workspace_parking as parking
@@ -24,6 +25,95 @@ FLAG=Path.home()/".config/gway-agent-ops/quota-resume.enabled"
 MAX_AGE=timedelta(seconds=120)
 MAX_GENERATIONS=256
 QUEUE_GRACE=timedelta(minutes=5)
+
+
+# Fixed codes only: do not disclose arbitrary exception text, paths, or RPC data.
+_DIAGNOSTIC_CODES = {
+    "workspace_process_scan_unavailable": "workspace_fence",
+    "workspace_process_scan_limit": "workspace_fence",
+    "workspace_process_active": "workspace_fence",
+    "workspace_background_active": "workspace_fence",
+    "quota_resume_probe_stale": "quota_freshness",
+    "quota_resume_probe_unavailable": "quota_freshness",
+    "quota_resume_probe_unacknowledged": "quota_freshness",
+    "quota_resume_authorization_changed": "authorization",
+    "scoped_codex_version_unreviewed": "runtime_version",
+    "quota_resume_latest_turn_unverified": "protocol",
+    "quota_resume_terminal_changed": "protocol",
+    "quota_resume_authority_unavailable": "protocol",
+}
+
+
+def failure_diagnostic(exc):
+    code = str(exc)
+    stage = _DIAGNOSTIC_CODES.get(code)
+    if stage is None:
+        stage, code = "unconfirmed", "resume_evidence_unavailable"
+    return {"state": "quota_resume_unconfirmed", "stage": stage, "reason": code}
+
+
+_DIAGNOSTIC_STAGES = frozenset((*_DIAGNOSTIC_CODES.values(), "unconfirmed",
+    "capacity", "binding", "quota_freshness", "runtime", "authorization",
+    "workspace_fence", "journal", "execution", "settlement"))
+
+
+def _validate_diagnostic(data):
+    if (type(data) is not dict or set(data)!={"stage","reason","at"}
+            or data["stage"] not in _DIAGNOSTIC_STAGES
+            or data["reason"] not in (*_DIAGNOSTIC_CODES, "resume_evidence_unavailable")):
+        raise ValueError("quota_resume_diagnostic_invalid")
+    timestamp(data["at"])
+
+
+def _persist_failure(root, row, stage, exc):
+    # Called under the same repository lock; preserve any newer durable phase.
+    current=record_for(row["issue"],row["at"],root)
+    if (current is None or current.get("generation")!=row["generation"]
+            or current.get("supervisor")!=row.get("supervisor")
+            or current["phase"] not in ("preflight","running")):
+        return
+    diagnostic=failure_diagnostic(exc)
+    _save(root,{**current,"diagnostic":{"stage":stage,
+        "reason":diagnostic["reason"],"at":timestamp()}})
+
+
+def execution_projection(row):
+    """Local evidence only: retained is not a new remote claim attestation."""
+    phase=row["phase"]
+    execution={"queued":"queued","preflight":"preflight","running":"turn_unconfirmed",
+               "retryable":"preflight_failed","suspended":"suspended",
+               "terminal":"terminal","settled":"terminal","retiring":"interruption_pending",
+               "retired":"interrupted","released":"released"}[phase]
+    capacity_released=(phase in ("retryable","suspended","terminal","settled","retired","released")
+                      or (phase=="retiring" and "preflight_reconciled_at" in row))
+    reservation=("released" if phase=="released" else "release_pending" if phase in ("settled","retired") else "retained")
+    return {"resume_phase":phase,"execution_state":execution,
+            "capacity_state":"released" if capacity_released else "held",
+            "reservation_state":reservation,
+            **({"resume_diagnostic":row["diagnostic"]} if "diagnostic" in row else {})}
+
+
+def retained_reservations(root):
+    """Bounded local reservation evidence independent of worker capacity."""
+    root=Path(root)
+    folder=root/"quota-resumes"
+    if not folder.exists() and not folder.is_symlink():
+        return []
+    _private_directory(folder)
+    paths=sorted(folder.glob("*.json"))
+    if len(paths)>4096:
+        raise ValueError("quota_resume_inventory_limit")
+    result=[]
+    for path in paths:
+        raw=background._read(path)
+        if path!=_path(root,raw["issue"],raw["at"]):
+            raise ValueError("quota_resume_record_invalid")
+        row=record_for(raw["issue"],raw["at"],root)
+        view=execution_projection(row)
+        if view["capacity_state"]=="released" and view["reservation_state"]!="released":
+            result.append({"issue":row["issue"],"at":row["at"],
+                           "generation":row.get("generation"),**view})
+    return result
 
 
 def enabled():
@@ -46,12 +136,16 @@ def record_for(ref,at,root):
     _private_directory(path.parent)
     row=background._read(path)
     if (type(row) is not dict or row.get("schema")!=1 or row.get("issue")!=ref
-            or row.get("at")!=at or row.get("phase") not in ("queued","running","suspended","retryable","terminal","settled","retiring","retired","released")
+            or row.get("at")!=at or row.get("phase") not in ("queued","preflight","running","suspended","retryable","terminal","settled","retiring","retired","released")
             or not coordination.matches(coordination.TOKEN,row.get("epoch"))
             or not coordination.matches(coordination.HEX,row.get("account"))
             or not continuation.THREAD.fullmatch(row.get("prior_turn") or "")):
         raise ValueError("quota_resume_record_invalid")
     timestamp(row["queued_at"])
+    if "diagnostic" in row:
+        _validate_diagnostic(row["diagnostic"])
+    if "preflight_reconciled_at" in row:
+        timestamp(row["preflight_reconciled_at"])
     if "generation" in row:
         gen,source=row["generation"],row.get("source_generation")
         if type(gen) is not int or type(source) is not int or not (0<=source<gen<=MAX_GENERATIONS or (gen==source==0 and row.get("wait_retirement") is True and row["phase"] in ("retiring","retired","released"))):
@@ -129,7 +223,7 @@ def pending_release_repo(root,ref):
         checked=record_for(row["issue"],row["at"],root)
         if path!=_path(root,row["issue"],row["at"]):
             raise ValueError("quota_resume_record_invalid")
-        if checked["issue"].split("#",1)[0].casefold()==repo and checked["phase"] in ("terminal","settled","retiring","retired"):
+        if checked["issue"].split("#",1)[0].casefold()==repo and checked["phase"] in ("retryable","terminal","settled","retiring","retired"):
             return True
     return False
 
@@ -235,7 +329,7 @@ def _capacity(root,ref,at):
         raise ValueError("quota_resume_capacity_unavailable")
 
 
-def schedule(ref,at,*,root=None,runner=subprocess.run):
+def schedule(ref,at,*,root=None,runner=subprocess.run,automatic=False):
     from .observation import observe
     from .nonblocking import _launch_prerequisites
     root=Path(root or DEFAULT_STATE)
@@ -244,9 +338,13 @@ def schedule(ref,at,*,root=None,runner=subprocess.run):
         raise ValueError("invalid_issue_ref")
     with _locks(root,ref):
         old=record_for(ref,at,root)
+        # Recheck under admission locks: a scheduler snapshot may predate
+        # reconciliation. Explicit scheduling is not an automatic retry.
+        if automatic and old is not None and old["phase"]=="retryable":
+            raise ValueError("quota_resume_retry_not_automatic")
         if old is not None and ("generation" not in old or old["phase"] not in ("suspended","retryable")):
             return {"state":"already_requested"}
-        if observe(ref,at,state_dir=root)["state"] not in ("quota_suspended","external_waiting"):
+        if observe(ref,at,state_dir=root)["state"] not in ("quota_suspended","external_waiting","quota_resume_preflight_failed"):
             raise ValueError("quota_resume_not_suspended")
         _capacity(root,ref,at)
         prior,suspended,accepted,box,bound=_binding(root,ref,at)
@@ -326,136 +424,151 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
         supervisor=(supervise or direct_supervision)(ref,at,expected_unit=_unit(ref,at,generation))
         if supervisor is None or supervisor["unit"]!=_unit(ref,at,generation):
             raise ValueError("quota_resume_supervision_missing")
-        row={**row,"phase":"running","supervisor":supervisor}
+        row={**row,"phase":"preflight","supervisor":supervisor}
         _save(root,row)
-        _capacity(root,ref,at)
-        prior,suspended,accepted,box,bound=_binding(root,ref,at)
-        _fresh_probe(root,prior,suspended,box)
-        if (row["epoch"],row["account"],row["prior_turn"])!=(box.config["epoch"],prior["account"],prior["turn_id"]):
-            raise ValueError("quota_resume_identity_changed")
-        context=runtime()
-        from . import noninteractive
-        noninteractive.validate(context)
-        executable=resolve_codex_binary(environment=context["environment"])
+        stage="capacity"
+        try:
+            _capacity(root,ref,at)
+            stage="binding"
+            prior,suspended,accepted,box,bound=_binding(root,ref,at)
+            stage="quota_freshness"
+            _fresh_probe(root,prior,suspended,box)
+            if (row["epoch"],row["account"],row["prior_turn"])!=(box.config["epoch"],prior["account"],prior["turn_id"]):
+                raise ValueError("quota_resume_identity_changed")
+            stage="runtime"
+            context=runtime()
+            from . import noninteractive
+            noninteractive.validate(context)
+            executable=resolve_codex_binary(environment=context["environment"])
 
-        from . import scoped_continuation as scoped
-        scope=scoped.bound(root,ref,at)
-        if scope is not None:
-            managed_app_server.check_scoped_version(executable,context["environment"])
-        def guard():
+            from . import scoped_continuation as scoped
+            scope=scoped.bound(root,ref,at)
             if scope is not None:
-                if scoped.suspension_scope(root,suspended)!=scope or not scoped.live_guard(root,scope,runtime):
+                managed_app_server.check_scoped_version(executable,context["environment"])
+            def guard():
+                if scope is not None:
+                    if scoped.suspension_scope(root,suspended)!=scope or not scoped.live_guard(root,scope,runtime):
+                        return False
+                elif not enabled():
                     return False
-            elif not enabled():
-                return False
+                if suspended["reason"]=="external_receipt":
+                    from . import external_receipts
+                    if (not external_receipts.enabled() and scope is None) or external_receipts.receipt(suspended["watch_id"],suspended["spec_digest"],root=root) is None:
+                        return False
+                fresh=resolver(ref)
+                current=runtime()
+                if (f'{fresh["repository"]}#{fresh["number"]}'!=ref
+                        or not continuation.eligible_issue(fresh)
+                        or continuation.policy_digest(fresh)!=prior["policy"]
+                        or not context["authentication_available"]
+                        or str(Path(context["codex_home"]).resolve(strict=True))!=prior["codex_home"]
+                        or context_id(runtime=lambda:context)!=prior["account"]
+                        or not current["authentication_available"]
+                        or str(Path(current["codex_home"]).resolve(strict=True))!=prior["codex_home"]
+                        or context_id(runtime=lambda:current)!=prior["account"]):
+                    return False
+                _workspace(ref,prior,bound)
+                latest=coordination.configured(root)
+                if latest is None or latest.config["epoch"]!=row["epoch"] or (latest.config.get("quota_probe_coordination") is not True and scope is None):
+                    return False
+                latest.verify(ref,at,accepted["coordination_claim"])
+                return True
+
+            # Preserve the original journal. This new segment has its own
+            # canonical phase transitions and cannot overwrite the failed turn.
+            segment=_segment(root,ref,at,generation)
+            _private_directory(segment.folder.parent.parent.parent)
+            _private_directory(segment.folder.parent.parent)
+            _private_directory(segment.folder.parent)
+            release_gate()
+            stage="authorization"
+            if not guard():
+                raise Unconfirmed("quota_resume_authorization_changed")
+            stage="workspace_fence"
+            with parking.no_background_writers(Path(prior["workspace"])):
+                parking.check_processes(Path(prior["workspace"]))
+            stage="journal"
+            segment.create(workspace=prior["workspace"],codex_home=prior["codex_home"],
+                           policy=prior["policy"],account=prior["account"],prior=prior["thread_id"])
+
+            def identity(phase,**fields):
+                if phase=="acknowledged":
+                    turn=fields.get("turn_id")
+                    if turn==Journal(ref,at,root=root).read()["turn_id"]:
+                        raise Unconfirmed("quota_resume_turn_reused")
+                    for gen in range(1,generation):
+                        previous=_segment(root,ref,at,gen)
+                        if previous.path.exists() or previous.path.is_symlink():
+                            if previous.read().get("turn_id")==turn:
+                                raise Unconfirmed("quota_resume_turn_reused")
+                segment.transition(phase,**fields)
+
+            prompt=("Continue the existing authorized issue "+ref+" in this same thread. "
+                    "The previous turn ended because ordinary quota was exhausted. Inspect the current workspace "
+                    "and prior actions before continuing; do not repeat side effects without verifying their result. "
+                    "Respect all existing restrictions. Do not push, merge, deploy or publish. Finish with "
+                    "AGENT_OPS_FINDINGS_JSON: followed by the required summary, findings, evidence and limitations object.")
             if suspended["reason"]=="external_receipt":
-                from . import external_receipts
-                if (not external_receipts.enabled() and scope is None) or external_receipts.receipt(suspended["watch_id"],suspended["spec_digest"],root=root) is None:
-                    return False
-            fresh=resolver(ref)
-            current=runtime()
-            if (f'{fresh["repository"]}#{fresh["number"]}'!=ref
-                    or not continuation.eligible_issue(fresh)
-                    or continuation.policy_digest(fresh)!=prior["policy"]
-                    or not context["authentication_available"]
-                    or str(Path(context["codex_home"]).resolve(strict=True))!=prior["codex_home"]
-                    or context_id(runtime=lambda:context)!=prior["account"]
-                    or not current["authentication_available"]
-                    or str(Path(current["codex_home"]).resolve(strict=True))!=prior["codex_home"]
-                    or context_id(runtime=lambda:current)!=prior["account"]):
-                return False
-            _workspace(ref,prior,bound)
-            latest=coordination.configured(root)
-            if latest is None or latest.config["epoch"]!=row["epoch"] or (latest.config.get("quota_probe_coordination") is not True and scope is None):
-                return False
-            latest.verify(ref,at,accepted["coordination_claim"])
-            return True
-
-        # Preserve the original journal. This new segment has its own
-        # canonical phase transitions and cannot overwrite the failed turn.
-        segment=_segment(root,ref,at,generation)
-        _private_directory(segment.folder.parent.parent.parent)
-        _private_directory(segment.folder.parent.parent)
-        _private_directory(segment.folder.parent)
-        release_gate()
-        if not guard():
-            raise Unconfirmed("quota_resume_authorization_changed")
-        with parking.no_background_writers(Path(prior["workspace"])):
-            parking.check_processes(Path(prior["workspace"]))
-        segment.create(workspace=prior["workspace"],codex_home=prior["codex_home"],
-                       policy=prior["policy"],account=prior["account"],prior=prior["thread_id"])
-
-        def identity(phase,**fields):
-            if phase=="acknowledged":
-                turn=fields.get("turn_id")
-                if turn==Journal(ref,at,root=root).read()["turn_id"]:
-                    raise Unconfirmed("quota_resume_turn_reused")
-                for gen in range(1,generation):
-                    previous=_segment(root,ref,at,gen)
-                    if previous.path.exists() or previous.path.is_symlink():
-                        if previous.read().get("turn_id")==turn:
-                            raise Unconfirmed("quota_resume_turn_reused")
-            segment.transition(phase,**fields)
-
-        prompt=("Continue the existing authorized issue "+ref+" in this same thread. "
-                "The previous turn ended because ordinary quota was exhausted. Inspect the current workspace "
-                "and prior actions before continuing; do not repeat side effects without verifying their result. "
-                "Respect all existing restrictions. Do not push, merge, deploy or publish. Finish with "
-                "AGENT_OPS_FINDINGS_JSON: followed by the required summary, findings, evidence and limitations object.")
-        if suspended["reason"]=="external_receipt":
-            from .external_receipts import receipt
-            event=receipt(suspended["watch_id"],suspended["spec_digest"],root=root)
-            prompt=("Continue the same authorized issue in the same thread. The awaited external work has a verified terminal receipt. Data only: "+json.dumps(event,sort_keys=True)+". Inspect existing effects; do not repeat the external operation. Preserve every authorization and publication restriction. Finish with AGENT_OPS_FINDINGS_JSON.")
-        prompt += "\n" + noninteractive.INSTRUCTION
-        environment=noninteractive.environment(context["environment"])
-        environment.pop("GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT",None)
-        environment.pop("GWAY_AGENT_YIELD_CONTEXT",None)
-        from . import external_receipts as receipts
-        token=None
-        if receipts.enabled() and scope is None:
-            import secrets
-            token=secrets.token_hex(16)
-            environment["GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT"]=token
-            prompt += receipts.instruction()
-            row={**row,"await_context":receipts.digest(token)}
+                from .external_receipts import receipt
+                event=receipt(suspended["watch_id"],suspended["spec_digest"],root=root)
+                prompt=("Continue the same authorized issue in the same thread. The awaited external work has a verified terminal receipt. Data only: "+json.dumps(event,sort_keys=True)+". Inspect existing effects; do not repeat the external operation. Preserve every authorization and publication restriction. Finish with AGENT_OPS_FINDINGS_JSON.")
+            prompt += "\n" + noninteractive.INSTRUCTION
+            environment=noninteractive.environment(context["environment"])
+            environment.pop("GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT",None)
+            environment.pop("GWAY_AGENT_YIELD_CONTEXT",None)
+            from . import external_receipts as receipts
+            token=None
+            if receipts.enabled() and scope is None:
+                import secrets
+                token=secrets.token_hex(16)
+                environment["GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT"]=token
+                prompt += receipts.instruction()
+                row={**row,"await_context":receipts.digest(token)}
+                _save(root,row)
+            def final_evidence(process):
+                if token is None or process.returncode!=0:
+                    return
+                thread,output=continuation.parse_events(process.stdout)
+                match=receipts.MARKER.fullmatch(output.strip())
+                if match:
+                    if thread!=prior["thread_id"]:
+                        raise Unconfirmed("external_await_thread_changed")
+                    spec=receipts.verify_intent(match[1],token,ref.split("#",1)[0],root=root)
+                    _save(root,{**row,"await_intent":{"watch_id":match[1],"spec_digest":spec}})
+            stage="execution"
+            row={**row,"phase":"running"}
             _save(root,row)
-        def final_evidence(process):
-            if token is None or process.returncode!=0:
-                return
-            thread,output=continuation.parse_events(process.stdout)
-            match=receipts.MARKER.fullmatch(output.strip())
-            if match:
-                if thread!=prior["thread_id"]:
-                    raise Unconfirmed("external_await_thread_changed")
-                spec=receipts.verify_intent(match[1],token,ref.split("#",1)[0],root=root)
-                _save(root,{**row,"await_intent":{"watch_id":match[1],"spec_digest":spec}})
-        process=runner(executable,prompt=prompt,cwd=Path(prior["workspace"]),
-            environment=environment,timeout=1800,prior=prior["thread_id"],guard=guard,
-            before_turn=lambda wire,thread:verify_before_turn(wire,thread,prior=prior,context=context,guard=guard),
-            on_question=lambda phase,batch: managed_app_server.native_wait.event(segment,phase,batch),
-            allow_questions=False,
-            **({"scope_guard":lambda:scoped.live_guard(root,scope,runtime)} if scope is not None else {}),
-            before_reaped=final_evidence,on_identity=identity,claim_interrupt=segment.claim_interrupt,
-            acknowledge_interrupt=segment.acknowledge_interrupt)
-        result=segment.confirm(process.returncode)
-        if result["turn_id"]==prior["turn_id"] or result["thread_id"]!=prior["thread_id"]:
-            raise Unconfirmed("quota_resume_identity_changed")
-        if segment.classify()["quota_recovery_candidate"]:
-            return _suspend(root,row,segment)
-        findings=None
-        if process.returncode==0:
-            thread,output=continuation.parse_events(process.stdout)
-            from .external_receipts import MARKER
-            if thread!=prior["thread_id"] or continuation.YIELD.fullmatch(output.strip()) or continuation.ASK.fullmatch(output.strip()):
-                raise Unconfirmed("quota_resume_output_unconfirmed")
-            if MARKER.fullmatch(output.strip()):
-                if token is None:
-                    raise Unconfirmed("external_await_disabled")
-                final_evidence(process)
-                return _suspend_external(root,record_for(ref,at,root),segment)
-            findings=parse_findings(output)
-        row=_terminal_receipt(root,row,segment,process.returncode,findings)
-        return _settle(root,row)
+            process=runner(executable,prompt=prompt,cwd=Path(prior["workspace"]),
+                environment=environment,timeout=1800,prior=prior["thread_id"],guard=guard,
+                before_turn=lambda wire,thread:verify_before_turn(wire,thread,prior=prior,context=context,guard=guard),
+                on_question=lambda phase,batch: managed_app_server.native_wait.event(segment,phase,batch),
+                allow_questions=False,
+                **({"scope_guard":lambda:scoped.live_guard(root,scope,runtime)} if scope is not None else {}),
+                before_reaped=final_evidence,on_identity=identity,claim_interrupt=segment.claim_interrupt,
+                acknowledge_interrupt=segment.acknowledge_interrupt)
+            stage="settlement"
+            result=segment.confirm(process.returncode)
+            if result["turn_id"]==prior["turn_id"] or result["thread_id"]!=prior["thread_id"]:
+                raise Unconfirmed("quota_resume_identity_changed")
+            if segment.classify()["quota_recovery_candidate"]:
+                return _suspend(root,row,segment)
+            findings=None
+            if process.returncode==0:
+                thread,output=continuation.parse_events(process.stdout)
+                from .external_receipts import MARKER
+                if thread!=prior["thread_id"] or continuation.YIELD.fullmatch(output.strip()) or continuation.ASK.fullmatch(output.strip()):
+                    raise Unconfirmed("quota_resume_output_unconfirmed")
+                if MARKER.fullmatch(output.strip()):
+                    if token is None:
+                        raise Unconfirmed("external_await_disabled")
+                    final_evidence(process)
+                    return _suspend_external(root,record_for(ref,at,root),segment)
+                findings=parse_findings(output)
+            row=_terminal_receipt(root,row,segment,process.returncode,findings)
+            return _settle(root,row)
+        except (OSError,ValueError,RuntimeError,TypeError,KeyError,sqlite3.Error,subprocess.SubprocessError) as exc:
+            _persist_failure(root,row,stage,exc)
+            raise
 
 
 def _suspend_external(root,row,segment):
@@ -622,6 +735,11 @@ def _retire_wait(root,ref,at,row,runner):
     from . import external_receipts as receipts
     from .observation import observe
     observed=observe(ref,at,state_dir=root)["state"]
+    if observed=="quota_resume_preflight_failed":
+        current=suspension(ref,at,root)
+        if current is None:
+            raise ValueError("quota_resume_suspension_missing")
+        observed="external_waiting" if current["reason"]=="external_receipt" else "quota_suspended"
     if observed=="quota_suspended":
         from . import scoped_continuation as scoped
         scope=scoped.historical_scope(root,ref,at)
@@ -692,7 +810,7 @@ def reconcile(ref,at,*,generation,root=None,runner=subprocess.run,now=None,retir
             return _settle(root,row)
         if row["phase"] in ("retiring","retired"):
             return _retire(root,row,runner)
-        if observe(ref,at,state_dir=root)["state"] not in ("quota_resume_queued","quota_resume_uncertain"):
+        if observe(ref,at,state_dir=root)["state"] not in ("quota_resume_queued","quota_resume_preflight","quota_resume_uncertain"):
             raise ValueError("quota_resume_state_changed")
         box=coordination.configured(root)
         if box is None or box.config["epoch"]!=row["epoch"]:
@@ -725,7 +843,10 @@ def reconcile(ref,at,*,generation,root=None,runner=subprocess.run,now=None,retir
                 _save(root,row)
                 return _retire(root,row,runner)
             _inactive(row,runner)
-        _save(root,{**row,"phase":"retryable","suspended_at":timestamp()})
+        # Exact stopped/no-turn evidence frees capacity only. The repository
+        # claim remains reserved and the scheduler cannot replay this attempt.
+        stamp=timestamp()
+        _save(root,{**row,"phase":"retryable","suspended_at":stamp,"preflight_reconciled_at":stamp})
         return {"state":"retryable"}
 
 
@@ -789,7 +910,7 @@ def tick(root=None):
         index=next((i for i,row in enumerate(rows) if _key(row["issue"],row["at"])>cursor["last"]),0)
         for row in (rows[index:]+rows[:index])[:4]:
             try:
-                return schedule(row["issue"],row["at"],root=root)
+                return schedule(row["issue"],row["at"],root=root,automatic=True)
             except (OSError,ValueError,RuntimeError,TypeError,KeyError):
                 continue
             finally:

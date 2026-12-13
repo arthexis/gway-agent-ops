@@ -246,5 +246,29 @@ class DirectRecoveryTests(unittest.TestCase):
 
 
 
+    def test_unset_task_counter_requires_absent_kernel_cgroup_and_stable_identity(self):
+        from gway_agent_ops.direct_recovery import _systemd_inactive
+        runner = self.evidence(ActiveState="failed", SubState="failed",
+                               TasksCurrent="[not set]", ControlGroup="")
+        with patch("gway_agent_ops.direct_recovery._cgroup_absent", return_value=True) as absent:
+            _systemd_inactive(self.supervisor, runner=runner)
+            self.assertEqual(absent.call_count, 2)
+            self.assertEqual(runner.call_count, 2)
+        for values in ((False,), (True, False)):
+            with patch("gway_agent_ops.direct_recovery._cgroup_absent", side_effect=values):
+                with self.assertRaises(ValueError):
+                    _systemd_inactive(self.supervisor, runner=runner)
+        with patch("gway_agent_ops.direct_recovery._cgroup_absent", return_value=True):
+            for changes in ({"ControlGroup": self.cgroup}, {"InvocationID": "b"*32},
+                            {"MainPID": "123"}, {"Restart": "always"}, {"TasksCurrent": "1"}):
+                props = dict(ActiveState="failed", SubState="failed", TasksCurrent="[not set]", ControlGroup="")
+                props.update(changes)
+                with self.assertRaises(ValueError):
+                    _systemd_inactive(self.supervisor, runner=self.evidence(**props))
+            runner.side_effect = [runner.return_value, self.evidence(InvocationID="b"*32).return_value]
+            with self.assertRaises(ValueError):
+                _systemd_inactive(self.supervisor, runner=runner)
+
+
 if __name__ == "__main__":
     unittest.main()

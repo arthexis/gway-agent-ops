@@ -37,6 +37,12 @@ def status(*, state_dir: Path | None = None, display_snapshot: bool = False) -> 
     suspended = public_status(root)
     if suspended:
         pending["quota_suspensions"] = suspended
+    from .quota_resume import retained_reservations
+    retained = retained_reservations(root)
+    if retained:
+        # Keep the historical capacity-counted reservations field compatible.
+        # These claims fence repositories without occupying a worker slot.
+        pending["retained_resume_reservations"] = retained
     active = unresolved(root, display_snapshot=True) if display_snapshot else unresolved(root)
     legacy_busy = locked(root / "execution.lock")
     # A lock held without a corresponding durable identity is ambiguous:
@@ -68,7 +74,8 @@ def status(*, state_dir: Path | None = None, display_snapshot: bool = False) -> 
         # override an accepted/terminal identity or a repository lock.
         snapshot = observe(ref, at, state_dir=root)
         # Optional read-only projection; never change capacity or reservation state.
-        for field in ("progress", "native_wait"):
+        for field in ("progress", "native_wait", "resume_phase", "execution_state",
+                      "capacity_state", "reservation_state", "resume_diagnostic"):
             if field in snapshot:
                 row[field] = snapshot[field]
         reservations.append(row)

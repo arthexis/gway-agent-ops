@@ -82,6 +82,8 @@ def unresolved(root: Path, *, display_snapshot: bool = False) -> list[tuple[str,
         options = {"_display_acceptances": snapshot} if snapshot is not None else {}
         result = observe(ref, at, state_dir=root, **options)
         state = result["state"]
+        if result.get("capacity_state") == "released":
+            return None  # capacity only; does not assert execution success
         if display_snapshot and state == "finished" and result.get("execution_terminal") is True:
             finished.add(key)
         return state
@@ -98,7 +100,7 @@ def unresolved(root: Path, *, display_snapshot: bool = False) -> list[tuple[str,
             if not isinstance(ref, str) or not isinstance(at, str):
                 raise ValueError("invalid request journal")
             state = observe_state(ref, at)
-            if state not in TERMINAL and state not in DEFERRED:
+            if state is not None and state not in TERMINAL and state not in DEFERRED:
                 identities[(ref, at)] = state
     journal = root / "accepted.jsonl"
     if journal.is_symlink():
@@ -110,6 +112,6 @@ def unresolved(root: Path, *, display_snapshot: bool = False) -> list[tuple[str,
             if not isinstance(ref, str) or not isinstance(at, str):
                 raise ValueError("invalid acceptance journal")
             state = observe_state(ref, at)
-            if state not in TERMINAL and state not in DEFERRED:
+            if state is not None and state not in TERMINAL and state not in DEFERRED:
                 identities[(ref, at)] = state
     return [(ref, at, state) for (ref, at), state in sorted(identities.items())]

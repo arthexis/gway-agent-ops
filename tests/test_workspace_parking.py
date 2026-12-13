@@ -154,3 +154,29 @@ def test_enroll_idle_existing_checkout_for_future_dispatches(managed):
     with writer("arthexis/example", actor="remote", root=state):
         with pytest.raises(BlockingIOError):
             p.enroll("arthexis/example", root=state)
+
+
+def test_unreadable_same_uid_process_is_not_inactivity(monkeypatch, tmp_path):
+    from pathlib import Path
+    from types import SimpleNamespace
+    import os
+    proc = Path("/proc/123")
+    original_iterdir = Path.iterdir
+    original_stat = Path.stat
+
+    def iterdir(path):
+        if path == Path("/proc"):
+            return iter([proc])
+        if path == proc / "fd":
+            raise PermissionError("private process detail")
+        return original_iterdir(path)
+
+    def stat_path(path, *args, **kwargs):
+        if path == proc:
+            return SimpleNamespace(st_uid=os.getuid())
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    monkeypatch.setattr(Path, "stat", stat_path)
+    with pytest.raises(ValueError, match="^workspace_process_scan_unavailable$"):
+        p.check_processes(tmp_path)
