@@ -59,3 +59,21 @@ class AgentCliTests(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(main(["issues", "--json"]), 1)
         self.assertIn("runtime_configuration_invalid", output.getvalue())
+
+    def test_resume_cli_error_handlers_are_sanitized(self):
+        import json
+        import subprocess
+        ref = "arthexis/example#1"
+        at = "2026-10-13T01:00:00Z"
+        for command, target, exc in (
+            ("quota-resume-worker", "execute", ValueError("workspace_process_scan_unavailable")),
+            ("quota-resume-worker", "execute", subprocess.TimeoutExpired(["private"], 1)),
+            ("quota-resume-reconcile", "reconcile", ValueError("private detail")),
+        ):
+            with patch("gway_agent_ops.quota_resume."+target, side_effect=exc), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main([command, ref, "--at", at, "--generation", "1"]), 1)
+                row = json.loads(err.getvalue())
+                self.assertEqual(row["state"], "quota_resume_unconfirmed")
+                self.assertNotIn("private", err.getvalue())
+                if str(exc) == "workspace_process_scan_unavailable":
+                    self.assertEqual(row["stage"], "workspace_fence")

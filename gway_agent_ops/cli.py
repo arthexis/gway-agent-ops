@@ -263,13 +263,13 @@ def main(argv=None):
               if args.json else "App Server interruption: " + data["state"])
         return 0 if ok else 1
     if args.command == "quota-resume-worker":
-        from .quota_resume import execute as resume_quota
+        from .quota_resume import execute as resume_quota, failure_diagnostic
         try:
             data=resume_quota(args.ref,args.at,generation=args.generation)
             print(json_line(data))
             return 0 if data["state"]=="finished" else 1
-        except (OSError,ValueError,RuntimeError,TypeError,KeyError,sqlite3.Error):
-            print(json_line({"state":"quota_resume_unconfirmed"}),file=sys.stderr)
+        except (OSError,ValueError,RuntimeError,TypeError,KeyError,sqlite3.Error,subprocess.SubprocessError) as exc:
+            print(json_line(failure_diagnostic(exc)),file=sys.stderr)
             return 1
     if args.command in ("quota-resume-inspect","quota-resume-interrupt"):
         from .quota_resume import inspect_segment,interrupt_segment
@@ -623,7 +623,6 @@ def main(argv=None):
                 if args.sync and args.refresh_file is not None:
                     raise ValueError("choose --sync or --refresh-file")
                 if args.sync:
-                    import subprocess
                     try:
                         output = subprocess.run(
                             ["gway-remote", "deploy-targets", "--json"],
