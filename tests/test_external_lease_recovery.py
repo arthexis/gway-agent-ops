@@ -8,8 +8,6 @@ from gway_agent_ops.dispatch import _private_directory, admission, Busy, timesta
 from gway_agent_ops.workspace_access import writer
 from test_workspace_parking import managed
 
-REAL_CHECK_PROCESSES = p.check_processes
-
 REPO = "arthexis/example"
 REF = REPO + "#19"
 
@@ -120,23 +118,19 @@ def test_sweep_recovers_expired_binding(managed):
     assert not r.present(root,REF) and not path.exists()
 
 
-def test_live_unwrapped_process_with_checkout_cwd_blocks_recovery(managed, monkeypatch):
-    import subprocess
-    import sys
+def test_recovery_does_not_enumerate_operator_processes(managed, monkeypatch):
+    from pathlib import Path
     _, path, root, _ = managed
     acquire(managed)
-    # No reservation wrapper: the actual Linux process/cwd guard must detect
-    # a terminal process independently of the cooperative kernel lock.
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=path)
-    try:
-        monkeypatch.setattr(p, "check_processes", REAL_CHECK_PROCESSES)
-        with expired():
-            with pytest.raises((ValueError, OSError)):
-                r.manage("reconcile", REPO, root=root)
-        assert r.present(root, REF) and path.exists()
-    finally:
-        proc.terminate()
-        proc.wait(timeout=5)
+    original = Path.iterdir
+    def no_proc(directory):
+        if directory == Path("/proc"):
+            pytest.fail("global process enumeration")
+        return original(directory)
+    monkeypatch.setattr(Path, "iterdir", no_proc)
+    with expired():
+        assert r.manage("reconcile", REPO, root=root)["reconciled"]
+    assert not r.present(root, REF) and not path.exists()
 
 
 def test_sweep_cursor_advances_past_unresolved_lease(managed):

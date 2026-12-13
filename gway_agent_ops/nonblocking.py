@@ -295,14 +295,11 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
                     or scoped.continuation.policy_digest(fresh)!=scope["policy"]
                     or box.config["epoch"]!=scope["epoch"]):
                 raise ValueError("scoped_submission_identity_changed")
-            # A known inability to verify the future resume workspace must
-            # not admit an initial managed turn or create a shared claim.
-            # This is an early rejection, not a durable proof of quiescence;
-            # the resume worker still performs its own full fence.
-            from .workspace_parking import check_processes, no_background_writers
-            workspace_path = Path(scope["workspace"])
-            with no_background_writers(workspace_path):
-                check_processes(workspace_path)
+            # Reject overlapping registered work before claiming capacity.
+            # Resume independently revalidates identity and cooperative locks.
+            from .workspace_parking import no_background_writers
+            with no_background_writers(Path(scope["workspace"])):
+                pass
             request_record["scoped_continuation_digest"]=scoped.digest(scope)
         if trace_id:
             request_record["submission_trace_id"] = trace_id

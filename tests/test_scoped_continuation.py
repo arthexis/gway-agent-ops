@@ -141,12 +141,20 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,
     assert probe.tick(root,reader=reader)["state"]=="released"
     reader.assert_called_once()
     assert queue(root)["state"]=="queued"
+    from pathlib import Path
+    original_iterdir=Path.iterdir
+    def no_proc(directory):
+        if directory==Path("/proc"):
+            pytest.fail("global process enumeration")
+        return original_iterdir(directory)
+    monkeypatch.setattr(Path,"iterdir",no_proc)
     if preflight_error:
         from test_quota_resume import supervisor
-        scan=Mock(side_effect=ValueError("workspace_process_scan_unavailable"))
-        monkeypatch.setattr(parking,"check_processes",scan)
+        blocker=b._root()/("e"*32)
+        blocker.mkdir(mode=0o700)
+        b._atomic(blocker/"record.json",{"state":"queued","target":str(path/"out")})
         runner=Mock()
-        with pytest.raises(ValueError,match="scan_unavailable"):
+        with pytest.raises(ValueError,match="workspace_background_active"):
             q.execute(REF,AT,generation=1,root=root,resolver=lambda ref:issue,
                       runtime=lambda:ctx,runner=runner,supervise=supervisor)
         runner.assert_not_called()
@@ -166,10 +174,10 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,
         assert q.tick(root)["state"]=="disabled"
         with pytest.raises(ValueError,match="revoked"):
             queue(root)
-        with pytest.raises(ValueError,match="scan_unavailable"):
+        with pytest.raises(ValueError,match="workspace_background_active"):
             q.reconcile(REF,AT,generation=1,root=root,retire=True)
         assert box.submission(REF,AT,create=False)[0]=="reserved"
-        scan.side_effect=None
+        b._atomic(blocker/"record.json",{"state":"cancelled","target":str(path/"out")})
         assert q.reconcile(REF,AT,generation=1,root=root,retire=True)["state"]=="interrupted"
         assert e._load(root,WATCH)["state"]=="succeeded"
         compute.verify_receipt(b._read(task/"record.json"),TASK)
@@ -281,19 +289,19 @@ def test_initial_quota_exhaustion_retirement(scope_fixture,monkeypatch):
     assert q.reconcile(REF,AT,generation=0,root=root)["coordination_release_confirmed"]
 
 
-@pytest.mark.parametrize("reason",["workspace_process_scan_unavailable", "workspace_process_active", "workspace_process_scan_limit"])
-def test_scoped_submission_rejects_unverifiable_workspace_before_claim(scope_fixture,monkeypatch,reason):
+@pytest.mark.parametrize("field",["source","target"])
+def test_scoped_submission_rejects_overlapping_background_before_claim(scope_fixture,monkeypatch,field):
     from gway_agent_ops import nonblocking as n
     from gway_agent_ops.reporting import _key
     from unittest.mock import Mock
     root,path,box,issue,ctx,row=scope_fixture
     monkeypatch.setattr(n,"resolve",lambda ref:issue)
-    scan=Mock(side_effect=ValueError(reason))
-    monkeypatch.setattr(parking,"check_processes",scan)
+    task=b._root()/("e"*32)
+    task.mkdir(mode=0o700)
+    b._atomic(task/"record.json",{"state":"queued",field:str(path/"out")})
     runner=Mock()
-    with pytest.raises(ValueError,match="^"+reason+"$"):
+    with pytest.raises(ValueError,match="^workspace_background_active$"):
         n.submit(REF,AT,state_dir=root,runner=runner,source="remote-api",trigger="mcp-submit")
-    scan.assert_called_once_with(path)
     runner.assert_not_called()
     assert not (root/"requests"/(_key(REF,AT)+".json")).exists()
     assert not s.pin_path(root,REF,AT).exists()
