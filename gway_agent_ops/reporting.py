@@ -59,6 +59,10 @@ def _validate_report(record: dict, issue: str, at: str, *,
         raise ValueError("invalid report identity")
     if "exit_code" in record and record["exit_code"] is not None and type(record["exit_code"]) is not int:
         raise ValueError("invalid report exit code")
+    from .findings import REASONS
+    reason = record.get("findings_reason")
+    if reason is not None and (type(reason) is not str or reason not in REASONS or record.get("findings_state") != "missing_or_invalid"):
+        raise ValueError("invalid findings reason")
     return record
 
 
@@ -66,7 +70,7 @@ def enqueue(issue: str, at: str, *, state_dir: Path | None = None,
             status: str = "interrupted", exit_code: int | None = None,
             audit: bool = False, receipt_state: str | None = None, receipt: dict | None = None,
             findings: dict | None = None, findings_state: str | None = None,
-            execution_started_at: str | None = None, local_only: bool = False,
+            findings_reason: str | None = None, execution_started_at: str | None = None, local_only: bool = False,
             terminal_notify=None) -> dict:
     """Persist sanitized report prior to attempting network delivery."""
     root = Path(state_dir or DEFAULT_STATE)
@@ -121,6 +125,11 @@ def enqueue(issue: str, at: str, *, state_dir: Path | None = None,
         record["findings_state"] = findings_state
     elif findings is not None:
         raise ValueError("findings state required")
+    if findings_reason is not None:
+        from .findings import REASONS
+        if findings_state != "missing_or_invalid" or type(findings_reason) is not str or findings_reason not in REASONS:
+            raise ValueError("invalid findings reason")
+        record["findings_reason"] = findings_reason
     _write(path, record)
     try:
         from .activity_feed import publish
@@ -190,7 +199,8 @@ def deliver(record: dict, *, runner=subprocess.run, deadline=None,
     elif record.get("findings_state") == "missing_or_invalid":
         message = (f"Agent invocation {record['at']}: Codex exited successfully, "
                    "but the required structured findings report was missing or invalid. "
-                   "Work is not validated; manual review or a new authorized run is required."
+                   "Work is not validated; manual review is required. "
+                   + ("Reason: " + record["findings_reason"] + "." if record.get("findings_reason") else "")
                    + f"\n<!-- {record['marker']} -->")
     if record.get("audit") is True:
         state = record.get("receipt_state")
@@ -302,6 +312,7 @@ def flush(*, state_dir: Path | None = None, runner=subprocess.run,
                              "audit": record.get("audit", False), "receipt_state": record.get("receipt_state"),
                              "receipt": record.get("receipt"),
                              "findings_state": record.get("findings_state"),
+                             "findings_reason": record.get("findings_reason"),
                              "execution_started_at": record.get("execution_started_at"),
                              "terminal_recorded_at": record.get("terminal_recorded_at"),
                              "delivered_at": timestamp(),

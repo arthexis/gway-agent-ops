@@ -79,11 +79,13 @@ def report(ref: str, at: str, *, state_dir: Path | None = None,
     local = observe(ref, at, state_dir=state_dir)
     result = {"issue": ref, "at": at, "execution_state": local["state"],
               "findings_state": local.get("findings_state"),
+              "findings_reason": local.get("findings_reason"),
               "delivery_confirmed": local.get("delivery_confirmed", False)}
     if not local.get("delivery_confirmed"):
         return {**result, "report_state": "not_delivered"}
     if local.get("findings_state") != "validated":
-        return {**result, "report_state": "no_validated_findings"}
+        return {**result, "report_state": "no_validated_findings",
+                "original_response_state": "no_bound_retained_response"}
     repository, number = ref.rsplit("#", 1)
     endpoint = f"repos/{repository}/issues/{number}/comments"
     marker = "agent-dispatch:" + _key(ref, at)
@@ -146,3 +148,43 @@ def report(ref: str, at: str, *, state_dir: Path | None = None,
     return {**result, "report_state": "retrieved", "source": "github_comment",
             "report_url": f"https://github.com/{repository}/issues/{number}#issuecomment-{comment_id}",
             "findings": findings}
+
+
+def review_original(ref: str, at: str, *, source: Path | None = None,
+                    structured: bool = False, state_dir: Path | None = None) -> dict:
+    """Local owner review only. The owner must establish source provenance.
+
+    Never search unrelated sessions, dispatch, alter receipts or publish.
+    """
+    import os
+    import stat
+    from .findings import diagnose_findings
+    if type(ref) is not str or not ISSUE.fullmatch(ref):
+        raise ValueError("invalid_issue_ref")
+    at = timestamp(at)
+    local = observe(ref, at, state_dir=state_dir)
+    result = {"issue": ref, "at": at, "findings_state": local.get("findings_state"),
+              "findings_reason": local.get("findings_reason"),
+              "delivery_confirmed": local.get("delivery_confirmed", False)}
+    if not local.get("execution_terminal") or local.get("findings_state") != "missing_or_invalid":
+        return {**result, "review_state": "not_applicable"}
+    if source is None:
+        return {**result, "review_state": "no_bound_retained_response"}
+    try:
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077):
+                return {**result, "review_state": "unsafe_source"}
+            raw = stream.read(48001)
+        if len(raw) > 48000:
+            return {**result, "review_state": "rejected", "review_reason": "size_limit"}
+        output = raw.decode("utf-8")
+    except (OSError, UnicodeError):
+        return {**result, "review_state": "source_unavailable"}
+    findings, reason = diagnose_findings(output, structured=structured)
+    if reason:
+        return {**result, "review_state": "rejected", "review_reason": reason}
+    return {**result, "review_state": "validated_candidate",
+            "source_provenance": "operator_supplied_not_attested", "findings": findings}
