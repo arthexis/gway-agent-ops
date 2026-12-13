@@ -43,6 +43,24 @@ def repo_lock(root: Path, issue: str) -> Path:
     return shared
 
 
+def issue_mode() -> bool:
+    from .coordination import issue_reservations_enabled
+    return issue_reservations_enabled()
+
+
+def same_scope(left: str, right: str, *, issue_scoped: bool) -> bool:
+    if issue_scoped:
+        return left.casefold() == right.casefold()
+    return left.split("#", 1)[0].casefold() == right.split("#", 1)[0].casefold()
+
+
+def task_lock(root: Path, ref: str) -> Path:
+    if not issue_mode():
+        return repo_lock(root, ref)
+    from .coordination import issue_key
+    return root / ("execution-issue-" + issue_key(ref) + ".lock")
+
+
 def locked(path: Path) -> bool:
     """Only the same owner's regular lock files may be inspected."""
     import stat

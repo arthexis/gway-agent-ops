@@ -91,9 +91,11 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
         raise ValueError("timeout must be 1..3600 seconds")
     issue = resolver(ref, repo=repo)
     key = f'{issue["repository"]}#{issue["number"]}'
-    from .workspace import provision, WorkspaceError
+    from .capacity import issue_mode
+    from .workspace import provision, provision_issue, WorkspaceError
     try:
-        resolved = provision(workspace_root, issue["repository"])
+        resolved = (provision_issue(workspace_root, issue["repository"], key) if issue_mode()
+                    else provision(workspace_root, issue["repository"]))
     except WorkspaceError as exc:
         raise ExecutionError(str(exc)) from None
     from .workspace_parking import snapshot, bind

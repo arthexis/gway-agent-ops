@@ -74,7 +74,7 @@ def _git(args: list[str], *, cwd: Path | None = None, timeout: int = 120):
     return result.stdout.strip()
 
 
-def provision(root: Path, repository: str) -> Path:
+def provision(root: Path, repository: str, *, branch: str | None = None) -> Path:
     if not REPOSITORY.fullmatch(repository) or any(x in (".", "..") for x in repository.split("/")):
         raise WorkspaceError("workspace_identity_invalid")
     root = Path(root)
@@ -105,6 +105,8 @@ def provision(root: Path, repository: str) -> Path:
                 try:
                     _git(["clone", "--no-recurse-submodules", "--", f"https://github.com/{repository}.git", str(tmp)])
                     _validate(tmp, repository)
+                    if branch is not None:
+                        _git(["switch", "-c", branch], cwd=tmp)
                     from .workspace_parking import mark_created
                     mark_created(tmp, repository)
                     # Lock protects AgentOps writers; never replace another path.
@@ -130,6 +132,20 @@ def provision(root: Path, repository: str) -> Path:
         raise
     except (OSError, ValueError):
         raise WorkspaceError("workspace_unavailable") from None
+
+
+def provision_issue(root: Path, repository: str, ref: str) -> Path:
+    from .coordination import issue_key
+    from .dispatch import _private_directory
+    if ref.split("#", 1)[0].casefold() != repository.casefold():
+        raise WorkspaceError("workspace_identity_invalid")
+    key = issue_key(ref)
+    _directory(root)
+    isolated = root / ".issue-checkouts"
+    _private_directory(isolated)
+    path = isolated / key
+    _private_directory(path)
+    return provision(path, repository, branch="agentops/issue-" + ref.rsplit("#", 1)[1])
 
 
 def _validate(checkout: Path, repository: str) -> None:

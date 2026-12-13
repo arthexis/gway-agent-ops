@@ -29,6 +29,23 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(provision(self.root, 'arthexis/example'), checkout)
             self.assertEqual((checkout / 'dirty').read_text(), 'keep')
 
+    def test_issue_checkouts_have_distinct_branches_and_preserve_changes(self):
+        from gway_agent_ops.workspace import provision_issue
+        branches = []
+        def git(args, *, cwd=None, timeout=120):
+            if args[:2] == ["switch", "-c"]:
+                branches.append(args[2])
+                return ""
+            return self.fake_git(args, cwd=cwd, timeout=timeout)
+        with patch("gway_agent_ops.workspace._git", side_effect=git):
+            first = provision_issue(self.root, "Art/ex", "Art/ex#1")
+            second = provision_issue(self.root, "art/ex", "art/ex#2")
+            (first / "uncommitted").write_text("keep")
+            self.assertFalse((second / "uncommitted").exists())
+            self.assertEqual(provision_issue(self.root, "ART/EX", "ART/EX#1"), first)
+            self.assertEqual((first / "uncommitted").read_text(), "keep")
+            self.assertEqual(branches, ["agentops/issue-1", "agentops/issue-2"])
+
     def test_wrong_origin_and_collision_fail_closed(self):
         with patch('gway_agent_ops.workspace._git', side_effect=self.fake_git):
             checkout = provision(self.root, 'Arthexis/Example')

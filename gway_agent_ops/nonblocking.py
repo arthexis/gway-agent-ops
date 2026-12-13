@@ -85,17 +85,18 @@ _COORDINATION_FAILURE = (OSError, ValueError, RuntimeError, sqlite3.Error)
 
 
 def _local_admission(root, ref, at, source):
-    from .capacity import capacity, locked, unresolved, repo_lock
+    from .capacity import capacity, issue_mode, locked, unresolved, repo_lock, same_scope, task_lock
+    scoped = issue_mode()
     from .continuation import pending_repo, incoming
 
     if locked(root / "execution.lock"):
         return {"reason": "legacy_executor_active"}
     from .repository_leases import present as repository_lease_present
-    if locked(repo_lock(root, ref)) or repository_lease_present(root, ref):
+    if locked(task_lock(root, ref)) or locked(repo_lock(root, ref)) or repository_lease_present(root, ref):
         return {"reason": "repository_active"}
     continuation = incoming(ref, at, root)
     from .quota_suspension import pending_repo as quota_pending_repo
-    if quota_pending_repo(ref, root) or pending_repo(ref, at, root) or (continuation is not None and source != "continuation"):
+    if quota_pending_repo(ref, root, issue_scoped=scoped) or pending_repo(ref, at, root, issue_scoped=scoped) or (continuation is not None and source != "continuation"):
         return {"reason": "suspended_continuation"}
     if source == "continuation" and continuation is None:
         raise ValueError("invalid_continuation")
@@ -103,7 +104,7 @@ def _local_admission(root, ref, at, source):
     if len(active) >= capacity():
         return {"reason": "capacity_full", "active_count": len(active)}
     same_repo = next((row for row in active
-                      if row[0].split("#", 1)[0].casefold() == ref.split("#", 1)[0].casefold()), None)
+                      if same_scope(row[0], ref, issue_scoped=scoped)), None)
     if same_repo is not None:
         return {"reason": "repository_active", "active_issue": same_repo[0]}
     return None
@@ -590,11 +591,11 @@ def release(ref: str, at: str, *, state_dir: Path | None = None,
             return {"issue": ref, "at": at, "state": "already_terminal"}
         if pending_only and observed not in ("requested", "launch_unconfirmed", "provisioning"):
             raise ValueError("reservation_already_accepted")
-        from .capacity import locked, repo_lock
-        if locked(root / "execution.lock") or locked(repo_lock(root, ref)):
+        from .capacity import locked, task_lock
+        if locked(root / "execution.lock") or locked(task_lock(root, ref)):
             raise ValueError("execution_active")
         # Hold the repository lock while reconciling the same identity.
-        execution_lock = repo_lock(root, ref)
+        execution_lock = task_lock(root, ref)
         execution_fd = os.open(execution_lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             try:

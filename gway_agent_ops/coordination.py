@@ -49,6 +49,16 @@ def keys(ref,at):
     return hash_(ref.split("#",1)[0].casefold()),hash_(ref.casefold()+"\n"+timestamp(at))
 
 
+def issue_key(ref):
+    require(matches(ISSUE,ref))
+    return hashlib.sha256(("gway-issue-reservation-v1\n"+ref.casefold()).encode()).hexdigest()
+
+
+def issue_reservations_enabled():
+    config = load_config()
+    return bool(config and config.get("issue_reservations") is True)
+
+
 def load_config(path=CONFIG,*,node=None):
     try:
         fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
@@ -59,10 +69,11 @@ def load_config(path=CONFIG,*,node=None):
         require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022
                 and info.st_nlink==1 and info.st_size<=4096)
         data=json.loads(stream.read(4097))
-    require(type(data) is dict and {"schema","epoch","members","general_pickup_accepted"} <= set(data) <= {"schema","epoch","members","general_pickup_accepted","external_repository_leases","quota_probe_coordination","explicit_mcp_local_admission"}
+    require(type(data) is dict and {"schema","epoch","members","general_pickup_accepted"} <= set(data) <= {"schema","epoch","members","general_pickup_accepted","external_repository_leases","quota_probe_coordination","explicit_mcp_local_admission","issue_reservations"}
             and type(data.get("external_repository_leases", False)) is bool
             and type(data.get("quota_probe_coordination", False)) is bool
             and type(data.get("explicit_mcp_local_admission", False)) is bool
+            and type(data.get("issue_reservations", False)) is bool
             and data["schema"]==1 and matches(TOKEN,data["epoch"])
             and type(data["members"]) is list and 1<=len(data["members"])<=32
             and all(matches(NODE,n) for n in data["members"])
@@ -121,6 +132,8 @@ class Mailbox:
                         node TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN
                           ('pending','reserved','terminal','released','replayed')),
                         ref TEXT NOT NULL, at TEXT NOT NULL)""")
+            if "issue_key" not in {r[1] for r in db.execute("PRAGMA table_info(intents)")}:
+                db.execute("ALTER TABLE intents ADD COLUMN issue_key TEXT")
             meta=(self.config["epoch"],self.node,json.dumps(sorted(self.config["members"])))
             rows=[tuple(r) for r in db.execute("SELECT epoch,node,members FROM meta")]
             if not rows:
@@ -177,8 +190,10 @@ class Mailbox:
             require(db.execute("SELECT count(*) FROM intents").fetchone()[0] +
                     db.execute("SELECT count(*) FROM external_intents").fetchone()[0]<MAX_HISTORY)
             require(db.execute("SELECT 1 FROM external_intents WHERE identity=?", (identity,)).fetchone() is None)
-            db.execute("INSERT INTO intents VALUES (?,?,?,?,'pending',?,?)",
-                       (identity,repo,secrets.token_hex(16),self.node,ref,at))
+            scope = issue_key(ref) if self.config.get("issue_reservations") is True else None
+            db.execute("INSERT INTO intents(identity,repo,token,node,state,ref,at,issue_key) "
+                       "VALUES (?,?,?,?,'pending',?,?,?)",
+                       (identity,repo,secrets.token_hex(16),self.node,ref,at,scope))
         return "pending", None
 
     def verify(self,ref,at,claim):
@@ -334,15 +349,17 @@ class Mailbox:
         with self.tx() as db:
             # Terminal releases first, then pending requests. Reserved rows
             # need no refresh; there is no lease and no expiry.
-            rows=db.execute("""SELECT repo,identity,token,state,kind,outcome FROM (
-                SELECT repo,identity,token,state,'issue' AS kind,rowid AS seq,NULL AS outcome FROM intents
-                UNION ALL SELECT repo,identity,token,state,'external_repository' AS kind,rowid AS seq,NULL AS outcome FROM external_intents
-                UNION ALL SELECT repo,identity,token,state,'quota_probe' AS kind,rowid AS seq,outcome FROM quota_intents
+            rows=db.execute("""SELECT repo,identity,token,state,kind,outcome,issue_key FROM (
+                SELECT repo,identity,token,state,'issue' AS kind,rowid AS seq,NULL AS outcome,issue_key FROM intents
+                UNION ALL SELECT repo,identity,token,state,'external_repository' AS kind,rowid AS seq,NULL AS outcome,NULL AS issue_key FROM external_intents
+                UNION ALL SELECT repo,identity,token,state,'quota_probe' AS kind,rowid AS seq,outcome,NULL AS issue_key FROM quota_intents
                 ) WHERE state IN ('pending','terminal')
                 ORDER BY CASE state WHEN 'terminal' THEN 0 ELSE 1 END,seq,kind LIMIT ?""",(MAX_BATCH,)).fetchall()
             result=[]
             for row in rows:
                 item=dict(row)
+                if item["issue_key"] is None:
+                    del item["issue_key"]
                 if item["kind"]=="issue":
                     del item["kind"]
                 if item.get("kind")!="quota_probe" or item["state"]!="terminal":
@@ -353,6 +370,7 @@ class Mailbox:
     def apply(self,rows):
         require(type(rows) is list and len(rows)<=MAX_BATCH)
         require(all(type(r) is dict and (set(r)=={"repo","identity","token","state"}
+                    or (set(r)=={"repo","identity","token","state","issue_key"} and matches(HEX,r["issue_key"]))
                     or (set(r)=={"repo","identity","token","state","kind"} and r["kind"]=="external_repository")
                     or (r.get("kind")=="quota_probe" and set(r)=={"repo","identity","token","state","kind"} | ({"outcome"} if r.get("state")=="released" else set())
                         and (r.get("state")!="released" or r["outcome"] in ("eligible","denied","unknown"))))
@@ -365,6 +383,8 @@ class Mailbox:
                 table = {"external_repository":"external_intents","quota_probe":"quota_intents"}.get(decision.get("kind"),"intents")
                 row=db.execute(f"SELECT * FROM {table} WHERE identity=?",(decision["identity"],)).fetchone()
                 require(row is not None and row["repo"]==decision["repo"] and row["token"]==decision["token"])
+                if table=="intents":
+                    require(row["issue_key"]==decision.get("issue_key"))
                 state=decision["state"]
                 # Delayed grant or busy response cannot resurrect terminal work.
                 if state=="released":
@@ -488,7 +508,7 @@ def exchange(request,*,root=DEFAULT_STATE):
 def reconcile_terminal(ref,at,*,root=None,orphan_only=False,orphan_first_seen=None):
     """Owner-only reconciliation of a settled or never-launched exact claim."""
     import fcntl
-    from .capacity import repo_lock
+    from .capacity import task_lock
     from .observation import observe
     from .reporting import _key
     root=Path(root or DEFAULT_STATE)
@@ -500,7 +520,7 @@ def reconcile_terminal(ref,at,*,root=None,orphan_only=False,orphan_first_seen=No
     gate=os.open(requests/"submission.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     try:
         fcntl.flock(gate,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        fd=os.open(repo_lock(root,ref),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        fd=os.open(task_lock(root,ref),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         try:
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
             state=observe(ref,at,state_dir=root)

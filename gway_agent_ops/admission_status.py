@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from .dispatch import DEFAULT_STATE
-from .capacity import capacity, locked, repo_lock, unresolved
+from .capacity import capacity, locked, repo_lock, task_lock, unresolved
 from .observation import observe
 from .submission_states import DEFERRED
 
@@ -47,7 +47,7 @@ def status(*, state_dir: Path | None = None, display_snapshot: bool = False) -> 
     legacy_busy = locked(root / "execution.lock")
     # A lock held without a corresponding durable identity is ambiguous:
     # never declare that worker capacity safe to reuse.
-    repo_busy = [row for row in active if locked(repo_lock(root, row[0]))]
+    repo_busy = [row for row in active if locked(task_lock(root, row[0]))]
     orphan_locks = False
     for path in root.glob("execution-repo-*.lock"):
         if (locked(path) and not any(repo_lock(root, row[0]) == path for row in active)
