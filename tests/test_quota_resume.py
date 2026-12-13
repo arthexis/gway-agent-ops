@@ -37,6 +37,7 @@ def ready(managed,monkeypatch):
     monkeypatch.setattr(q,"enabled",lambda:True)
     monkeypatch.setattr(q,"context_id",lambda **kw:ACCOUNT)
     monkeypatch.setattr(q,"resolve_codex_binary",lambda **kw:"/verified/codex")
+    monkeypatch.setattr("gway_agent_ops.noninteractive.validate_effective",lambda *a:None)
     monkeypatch.setattr("gway_agent_ops.nonblocking._launch_prerequisites",lambda:"/verified/agent")
     monkeypatch.setattr(q,"systemd_user_environment",lambda:{})
     with admission(REF,AT,state_dir=root):
@@ -441,3 +442,27 @@ def test_preflight_diagnostic_and_automatic_reconciliation(ready,monkeypatch,his
     assert q.tick(root)["state"]=="idle"
     assert (root/"accepted.jsonl").read_bytes()==original
     assert Journal(REF,AT,root=root).read()==prior
+
+
+def test_resolved_interactive_resume_policy_rejected_before_journal(ready,monkeypatch):
+    root,path,box,issue,ctx=ready
+    original=(root/"accepted.jsonl").read_bytes()
+    queue(root)
+    probe=Mock(side_effect=ValueError("managed_noninteractive_policy_required"))
+    monkeypatch.setattr("gway_agent_ops.noninteractive.validate_effective",probe)
+    runner=Mock()
+    with pytest.raises(ValueError,match="managed_noninteractive_policy_required"):
+        q.execute(REF,AT,generation=1,root=root,resolver=lambda ref:issue,runtime=lambda:ctx,
+                  supervise=supervisor,runner=runner)
+    probe.assert_called_once_with("/verified/codex",path,ctx["environment"])
+    runner.assert_not_called()
+    assert not q._segment(root,REF,AT,1).path.exists()
+    row=q.record_for(REF,AT,root)
+    assert row["phase"]=="preflight"
+    assert row["diagnostic"]["reason"]=="managed_noninteractive_policy_required"
+    assert (root/"accepted.jsonl").read_bytes()==original
+    assert box.submission(REF,AT,create=False)[0]=="reserved"
+    monkeypatch.setattr("gway_agent_ops.direct_recovery._systemd_inactive",Mock())
+    assert REF in q.sweep(root)["reconciled"]
+    assert capacity.unresolved(root)==[]
+    assert box.submission(REF,AT,create=False)[0]=="reserved"
