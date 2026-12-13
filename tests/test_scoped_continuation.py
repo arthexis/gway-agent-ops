@@ -202,10 +202,15 @@ def test_scoped_protocol_version_is_exact(monkeypatch):
     run=Mock(return_value=subprocess.CompletedProcess([],0,"codex-cli 0.177.3\n",""))
     monkeypatch.setattr(m.subprocess,"run",run)
     m.check_scoped_version("/verified/codex",{})
-    for version in ("0.174.0","0.177.4","0.178.0"):
+    run.return_value=subprocess.CompletedProcess([],0,"codex-cli 0.177.4\n","")
+    m.check_scoped_version("/verified/codex",{})
+    for version in ("0.174.0","0.177.2","0.177.5","0.178.0","0.177.4-dev"):
         run.return_value=subprocess.CompletedProcess([],0,"codex-cli "+version+"\n","")
         with pytest.raises(m.Unconfirmed,match="version_unreviewed"):
             m.check_scoped_version("/verified/codex",{})
+    run.return_value=subprocess.CompletedProcess([],1,"codex-cli 0.177.4\n","")
+    with pytest.raises(m.Unconfirmed,match="version_unreviewed"):
+        m.check_scoped_version("/verified/codex",{})
 
 
 def test_scoped_runner_denies_native_questions_and_revocation(tmp_path):

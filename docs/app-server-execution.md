@@ -502,7 +502,7 @@ cooldowns, fresh quota and exact grant/release checks still apply.
 A revoked or uncertain grant must settle under existing rules, never replay.
 Explicit separate approval is required for central configuration and rollout.
 
-Scoped protocol selection requires exactly codex-cli 0.177.3; legacy
+Scoped protocol selection requires exactly codex-cli 0.177.3 or 0.177.4; legacy
 runner selection is unchanged. On the development canary, experimental
 JSON Schema generation and credential-free stdio initialize/reap using
 temporary HOME/CODEX_HOME passed. Inspected thread/start/resume,
@@ -510,7 +510,12 @@ turn/start/completed, thread/turns/list, account rate-limit and item
 completion shapes. Synthetic tests exercise the same lifecycle projections
 and reject unsupported questions, approval RPCs, ambiguous output and
 revoked scope. No live inference or actual same-thread resume has yet
-been exercised on 0.177.3. The scope is not an OS sandbox. Do not activate
+been fully accepted on 0.177.3. On gway-001 the 495 generated experimental
+JSON schemas for 0.177.3 and 0.177.4 were byte-identical; both binaries
+passed credential-free initialize, idle thread/start, noninteractive policy
+and process reap using the existing transport. No turn/start was sent in
+that comparison. Full materialized continuation remains a live acceptance
+gate. The scope is not an OS sandbox. Do not activate
 until coordinated review, exact CI and separate rollout authorization.
 
 #### Coordinated review gates
