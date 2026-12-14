@@ -13,7 +13,7 @@ from .dispatch import Busy, Duplicate, admission, timestamp
 from .github_issues import IssueRejected, resolve
 from .runtime import runtime_context, resolve_codex_binary
 from .reporting import enqueue, recover
-from .findings import parse_findings
+from .findings import CONSTRAINTS, diagnose_findings, run_final, schema_supported
 from .progress import ProgressRecorder
 from . import noninteractive
 
@@ -55,6 +55,7 @@ def build_issue_prompt(issue: dict) -> str:
         'evidence (nonempty array of strings), limitations (string). '
         'Report concrete requested checks and observed results, or explicitly state what '
         'could not be verified. Do not include credentials, secrets, or private data.\\n'
+        + CONSTRAINTS
     )
 
 
@@ -72,7 +73,7 @@ def build_self_select_prompt(item: dict) -> str:
             + policy + "\n" + noninteractive.INSTRUCTION + "Do not push, merge, close issues, deploy, or publish results; "
             "reporting is handled separately. End with AGENT_OPS_FINDINGS_JSON: followed by a single "
             "JSON object with exactly summary (string), findings (nonempty array of strings), "
-            "evidence (nonempty array of strings), limitations (string). Do not include secrets.\n")
+            "evidence (nonempty array of strings), limitations (string). Do not include secrets.\n" + CONSTRAINTS)
 
 
 def preview(ref: str, *, allowed_repositories: tuple[str, ...] | None = None, resolver=resolve) -> dict:
@@ -138,7 +139,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
             receipt = continuation.validate(prior, issue, resolved, context["codex_home"])
         except ValueError as exc:
             raise ExecutionError("continuation_authorization_changed") from exc
-        prompt = continuation.prompt(receipt)
+        prompt = continuation.prompt(receipt) + CONSTRAINTS
     managed = prior is not None or (not self_selected and continuation.enabled()
         and continuation.manual(key, at, state_dir) and continuation.eligible_issue(issue))
     from . import scoped_continuation as scoped
@@ -159,6 +160,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
     if scope is not None and (not managed or prior is not None or self_selected):
         raise ExecutionError("scoped_continuation_requires_manual_initial_turn")
     use_app_server = managed and (scope is not None or managed_app_server.enabled())
+    structured = not managed and schema_supported(codex_executable, environment)
     account = None
     if use_app_server:
         from .adaptive_budget import context_id
@@ -257,11 +259,11 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                         if result_thread != binding["thread_id"]:
                             raise managed_app_server.Unconfirmed("app_server_result_identity")
                 else:
-                    process = runner(
+                    process = run_final(runner,
                         # The adopted CODEX_HOME owns sandbox and approval policy.
                         # Do not override its existing configuration from AgentOps.
                         command,
-                        input=prompt, cwd=resolved, env=environment,
+                        prompt=prompt, structured=structured, cwd=resolved, env=environment,
                         text=True, capture_output=True, timeout=timeout_seconds, check=False,
                         start_new_session=True,
                     )
@@ -314,10 +316,10 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                                 "continuation_at": row["next_at"]}
                 except (ValueError, OSError, TypeError, KeyError) as exc:
                     raise ExecutionError("continuation_output_unconfirmed") from exc
-            findings = parse_findings(output) if process.returncode == 0 else None
+            findings, reason = diagnose_findings(output, structured=structured) if process.returncode == 0 else (None, None)
             enqueue(key, accepted["at"], state_dir=state_dir,
                     status="finished" if process.returncode == 0 else "codex_failed",
-                    exit_code=process.returncode, findings=findings,
+                    exit_code=process.returncode, findings=findings, findings_reason=reason,
                     local_only=self_selected,
                     execution_started_at=execution_started_at,
                     findings_state=("validated" if findings else "missing_or_invalid")
@@ -326,6 +328,8 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
         return {"issue": key, "at": accepted["at"], "url": issue["url"],
                 "issue_revision": "sha256:" + digest,
                 "comment_baseline": issue["comments"],
+                "findings_state": ("validated" if findings else "missing_or_invalid") if process.returncode == 0 else None,
+                "findings_reason": reason,
                 "exit_code": process.returncode,
                 "admin_work_state": "not_attested",
                 "status": "finished" if process.returncode == 0 else "codex_failed"}

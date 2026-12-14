@@ -60,6 +60,33 @@ class ResultRecoveryTests(unittest.TestCase):
         rows = self.pages[page - 1] if page <= len(self.pages) else []
         return SimpleNamespace(returncode=0, stdout=json.dumps(rows))
 
+    def test_manual_review_preserves_receipt_and_rejects_unsafe_source(self):
+        from gway_agent_ops.result_recovery import review_original
+        receipt = self.root / "delivered" / (_key(REF, AT) + ".json")
+        record = json.loads(receipt.read_text())
+        record["findings_state"] = "missing_or_invalid"
+        record["findings_reason"] = "malformed_json"
+        receipt.write_text(json.dumps(record))
+        before = receipt.read_bytes()
+        self.assertEqual(review_original(REF, AT, state_dir=self.root)["review_state"],
+                         "no_bound_retained_response")
+        source = self.root / "original.json"
+        source.write_text(json.dumps(FINDINGS))
+        source.chmod(0o644)
+        self.assertEqual(review_original(REF, AT, source=source, structured=True,
+                                         state_dir=self.root)["review_state"], "unsafe_source")
+        source.chmod(0o600)
+        result = review_original(REF, AT, source=source, structured=True, state_dir=self.root)
+        self.assertEqual(result["review_state"], "validated_candidate")
+        self.assertEqual(result["findings"], FINDINGS)
+        self.assertEqual(result["source_provenance"], "operator_supplied_not_attested")
+        self.assertEqual(receipt.read_bytes(), before)
+        source.write_text(json.dumps({**FINDINGS, "evidence": ["Bearer example-token"]}))
+        result = review_original(REF, AT, source=source, structured=True, state_dir=self.root)
+        self.assertEqual(result["review_reason"], "sensitive_content")
+        self.assertNotIn("example-token", str(result))
+        self.assertEqual(receipt.read_bytes(), before)
+
     def test_real_case_366_recovered_without_local_findings(self):
         value = report(REF, AT, state_dir=self.root, runner=self.runner)
         self.assertEqual(value["report_state"], "retrieved")

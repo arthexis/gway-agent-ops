@@ -77,7 +77,7 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None,
                             "delivery_confirmed": folder == "delivered",
                             "execution_terminal": True,
                             "admin_work_state": report.get("admin_work_state", "not_attested"),
-                            "findings_state": report.get("findings_state")}
+                            "findings_reason": report.get("findings_reason"), "findings_state": report.get("findings_state")}
                 break
         return {"issue": ref, "at": at, "state": "released",
                 "request_terminal": True, **delivery, **_provenance(root, ref, at)}
@@ -123,7 +123,7 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None,
                         "admin_work_state": report.get("admin_work_state", "not_attested"),
                         "receipt_state": report.get("receipt_state", "not_requested"),
                         "receipt_retained": report.get("receipt_state") == "receipt_valid",
-                        "findings_state": report.get("findings_state"),
+                        "findings_reason": report.get("findings_reason"), "findings_state": report.get("findings_state"),
                         "delivery_attempted": True, "delivery_confirmed": True,
                         "exit_code": report.get("exit_code"),
                         **_provenance(root, ref, at)}
@@ -136,7 +136,7 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None,
                     "admin_work_state": report.get("admin_work_state", "not_attested"),
                     "receipt_state": report.get("receipt_state", "not_requested"),
                     "receipt_retained": report.get("receipt_state") == "receipt_valid",
-                    "findings_state": report.get("findings_state"),
+                    "findings_reason": report.get("findings_reason"), "findings_state": report.get("findings_state"),
                     "delivery_attempted": report.get("delivery_attempted", False), "delivery_confirmed": False,
                     "exit_code": report.get("exit_code"), **_provenance(root, ref, at)}
     from .native_wait import for_dispatch as native_wait_projection
