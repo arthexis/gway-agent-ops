@@ -117,7 +117,7 @@ def enqueue(issue: str, at: str, *, state_dir: Path | None = None,
     path = outbox / (identity + ".json")
     if path.is_symlink():
         raise ValueError("unsafe report path")
-    retirement = root / "retired-reports" / path.name
+    retirement = root / "retired-report-archives" / path.name
     if not local_only and (retirement.exists() or retirement.is_symlink()):
         return read_retirement(retirement, issue, at)[0]
     if path.exists():
@@ -325,7 +325,7 @@ def flush(*, state_dir: Path | None = None, runner=subprocess.run,
         pending = 0
         delivered = root / "delivered"
         _private_directory(delivered)
-        retired = root / "retired-reports"
+        retired = root / "retired-report-archives"
         _private_directory(retired)
         # A failed or malformed report must not monopolize the first batch
         # forever. Persist the last *attempted* filename under report.lock;
@@ -381,7 +381,15 @@ def flush(*, state_dir: Path | None = None, runner=subprocess.run,
                         raise
                     if (delivered / path.name).exists() or (delivered / path.name).is_symlink():
                         raise ValueError("conflicting delivered receipt")
+                    # The pre-release minimal receipts are historical evidence,
+                    # not authority to discard a potentially different report.
+                    # Keep them untouched; bind any present record by digest.
+                    legacy = root / "retired-reports" / path.name
+                    if legacy.parent.is_symlink() or legacy.is_symlink():
+                        raise ValueError("unsafe legacy retirement path")
+                    legacy_digest = hashlib.sha256(legacy.read_bytes()).hexdigest() if legacy.exists() else None
                     _write(retirement, {
+                        "legacy_retirement_sha256": legacy_digest,
                         "schema": 1,
                         "repository": record["issue"].rsplit("#", 1)[0].lower(),
                         "issue_http_status": 404, "repository_http_status": 404,

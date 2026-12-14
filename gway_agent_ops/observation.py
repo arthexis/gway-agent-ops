@@ -64,19 +64,19 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None,
         delivery = {"delivery_attempted": False, "delivery_confirmed": False,
                     "execution_terminal": False, "findings_state": None}
         key = _key(ref, at) + ".json"
-        for folder in ("delivered", "retired-reports", "outbox"):
+        for folder in ("delivered", "retired-report-archives", "outbox"):
             path = root / folder / key
             if path.is_symlink():
                 raise ValueError("unsafe report path")
             if path.exists():
-                report = (read_retirement(path, ref, at)[0] if folder == "retired-reports" else
+                report = (read_retirement(path, ref, at)[0] if folder == "retired-report-archives" else
                     _validate_report(json.loads(path.read_text(encoding="utf-8")), ref, at,
                     delivered=(folder == "delivered")))
                 delivery = {"delivery_attempted": (folder == "delivered"
                             or report.get("delivery_attempted", False)),
                             "delivery_confirmed": folder == "delivered",
                             "execution_terminal": True,
-                            **({"delivery_retired": True} if folder == "retired-reports" else {}),
+                            **({"delivery_retired": True} if folder == "retired-report-archives" else {}),
                             "admin_work_state": report.get("admin_work_state", "not_attested"),
                             "findings_reason": report.get("findings_reason"), "findings_state": report.get("findings_state")}
                 break
@@ -107,7 +107,7 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None,
     key = _key(ref, at) + ".json"
     # A crash may leave both records after writing the delivered receipt but
     # before unlinking the outbox entry. Durable delivery evidence wins.
-    for folder in ("delivered", "retired-reports", "outbox", "local-reports"):
+    for folder in ("delivered", "retired-report-archives", "outbox", "local-reports"):
         path = root / folder / key
         if path.is_symlink():
             raise ValueError("unsafe report path")
@@ -128,11 +128,11 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None,
                         "delivery_attempted": True, "delivery_confirmed": True,
                         "exit_code": report.get("exit_code"),
                         **_provenance(root, ref, at)}
-            report = (read_retirement(path, ref, at)[0] if folder == "retired-reports" else
+            report = (read_retirement(path, ref, at)[0] if folder == "retired-report-archives" else
                 _validate_report(json.loads(path.read_text(encoding="utf-8")), ref, at))
             return {"issue": ref, "at": at, "state": report["status"],
                     "execution_terminal": True, **admission, **_report_times(report),
-                    **({"delivery_retired": True} if folder == "retired-reports" else {}),
+                    **({"delivery_retired": True} if folder == "retired-report-archives" else {}),
                     **({"report_scope": "local", "findings": report.get("findings")}
                        if folder == "local-reports" else {}),
                     "admin_work_state": report.get("admin_work_state", "not_attested"),
