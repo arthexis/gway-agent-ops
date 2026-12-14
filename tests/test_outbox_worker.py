@@ -1,5 +1,6 @@
 """Bounded idempotent report retries; no network or Codex subprocess."""
 import fcntl
+import hashlib
 import json
 import os
 import subprocess
@@ -103,6 +104,13 @@ class OutboxWorkerTests(unittest.TestCase):
     def test_deleted_repository_404_retires_and_does_not_post(self):
         record = enqueue("arthexis/gway-wire#48", "2026-10-13T15:00:00.000000Z",
                          state_dir=self.root)
+        record["delivery_attempted"] = True
+        from gway_agent_ops.reporting import _key
+        from gway_agent_ops.observation import observe
+        path = self.root / "outbox" / (_key(record["issue"], record["at"]) + ".json")
+        original = json.dumps(record, indent=2) + "\n"
+        path.write_text(original)
+        (self.root / "accepted.jsonl").write_text(json.dumps({"issue": record["issue"], "at": record["at"]})+"\n")
         self.enqueue(1)
         def runner(argv, **kwargs):
             if argv[2].startswith("repos/arthexis/gway-wire"):
@@ -116,14 +124,28 @@ class OutboxWorkerTests(unittest.TestCase):
         receipt = json.loads(receipts[0].read_text())
         self.assertEqual(receipt["marker"], record["marker"])
         self.assertEqual(receipt["reason"], "confirmed_repository_deleted")
+        self.assertEqual(receipt["original_report_json"], original)
+        self.assertEqual(receipt["original_sha256"], hashlib.sha256(original.encode()).hexdigest())
+        observed = observe(record["issue"], record["at"], state_dir=self.root)
+        self.assertTrue(observed["delivery_retired"])
+        self.assertTrue(observed["execution_terminal"])
+        self.assertFalse(observed["delivery_confirmed"])
+        self.assertFalse((self.root / "delivered" / path.name).exists())
+        self.assertEqual(enqueue(record["issue"], record["at"], state_dir=self.root), record)
+        self.assertFalse(path.exists())
         retired_calls = [a[2:] for a, _ in self.calls if "gway-wire" in a[2]]
         self.assertEqual(retired_calls, [
             ["repos/arthexis/gway-wire/issues/48/comments?per_page=100&page=1"],
             ["repos/arthexis/gway-wire"],
         ])
         # Simulate a crash between the receipt write and outbox unlink.
-        (self.root / "outbox" / receipts[0].name).write_text(json.dumps(record))
+        path.write_text(original)
         self.assertEqual(flush(state_dir=self.root, runner=self.success), {"sent": 0, "pending": 0})
+        self.assertEqual(len(self.calls), 4)
+        # A conflicting duplicate must never be silently deleted.
+        path.write_text(original + " ")
+        self.assertEqual(flush(state_dir=self.root, runner=self.success), {"sent": 0, "pending": 1})
+        self.assertTrue(path.exists())
         self.assertEqual(len(self.calls), 4)
 
     def test_uncorroborated_404_keeps_reports_pending(self):

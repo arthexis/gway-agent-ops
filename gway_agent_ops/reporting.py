@@ -18,6 +18,7 @@ ISSUE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$")
 
 # Operator-confirmed deletions only. A GitHub 404 also conceals private
 # repositories; it is never enough on its own to retire a report.
+# gway-wire deletion (repository ID 1359376713) is attested by gway-remote#1011.
 CONFIRMED_RETIRED_REPOSITORIES = frozenset({"arthexis/gway-wire"})
 
 
@@ -75,6 +76,30 @@ def _validate_report(record: dict, issue: str, at: str, *,
     return record
 
 
+def read_retirement(path: Path, issue: str, at: str) -> tuple[dict, str]:
+    """Verify full original report and retirement evidence before using it."""
+    if path.parent.is_symlink() or path.is_symlink():
+        raise ValueError("unsafe report retirement receipt")
+    receipt = json.loads(path.read_text(encoding="utf-8"))
+    if (type(receipt) is not dict or receipt.get("schema") != 1
+            or receipt.get("reason") != "confirmed_repository_deleted"
+            or receipt.get("repository") != issue.rsplit("#", 1)[0].lower()
+            or receipt["repository"] not in CONFIRMED_RETIRED_REPOSITORIES
+            or receipt.get("issue_http_status") != 404
+            or receipt.get("repository_http_status") != 404
+            or receipt.get("issue") != issue or receipt.get("at") != at
+            or type(receipt.get("original_report_json")) is not str):
+        raise ValueError("invalid report retirement receipt")
+    timestamp(receipt.get("retired_at", ""))
+    original = receipt["original_report_json"]
+    if hashlib.sha256(original.encode("utf-8")).hexdigest() != receipt.get("original_sha256"):
+        raise ValueError("invalid retired report digest")
+    report = _validate_report(json.loads(original), issue, at)
+    if receipt.get("marker") != report["marker"] or receipt.get("status") != report["status"]:
+        raise ValueError("invalid retirement binding")
+    return report, original
+
+
 def enqueue(issue: str, at: str, *, state_dir: Path | None = None,
             status: str = "interrupted", exit_code: int | None = None,
             audit: bool = False, receipt_state: str | None = None, receipt: dict | None = None,
@@ -92,6 +117,9 @@ def enqueue(issue: str, at: str, *, state_dir: Path | None = None,
     path = outbox / (identity + ".json")
     if path.is_symlink():
         raise ValueError("unsafe report path")
+    retirement = root / "retired-reports" / path.name
+    if not local_only and (retirement.exists() or retirement.is_symlink()):
+        return read_retirement(retirement, issue, at)[0]
     if path.exists():
         # A partial or stale record must not substitute for this invocation's
         # durable process result; observe and admission use the same contract.
@@ -325,7 +353,8 @@ def flush(*, state_dir: Path | None = None, runner=subprocess.run,
                 pending += 1
                 continue
             try:
-                record = json.loads(path.read_text(encoding="utf-8"))
+                original = path.read_bytes().decode("utf-8")
+                record = json.loads(original)
                 if type(record) is not dict or type(record.get("issue")) is not str or type(record.get("at")) is not str:
                     raise ValueError("invalid report journal")
                 _validate_report(record, record["issue"], record["at"])
@@ -335,24 +364,30 @@ def flush(*, state_dir: Path | None = None, runner=subprocess.run,
                 if retirement.is_symlink():
                     raise ValueError("unsafe report retirement receipt")
                 if retirement.exists():
-                    receipt = json.loads(retirement.read_text(encoding="utf-8"))
-                    _validate_report(receipt, record["issue"], record["at"])
-                    if receipt.get("reason") != "confirmed_repository_deleted":
-                        raise ValueError("invalid report retirement receipt")
-                    # A crash after the receipt write can leave the outbox
-                    # copy behind. Finish retirement without touching GitHub.
+                    _, archived = read_retirement(retirement, record["issue"], record["at"])
+                    if original != archived or (delivered / path.name).exists() or (delivered / path.name).is_symlink():
+                        raise ValueError("conflicting report retirement")
                     path.unlink()
                     continue
                 if not record.get("delivery_attempted"):
                     record["delivery_attempted"] = True
                     _write(path, record)
+                    original = path.read_bytes().decode("utf-8")
                 try:
                     deliver(record, runner=runner, deadline=deadline, clock=clock)
                 except _GitHubNotFound:
                     if not _confirm_retired_repository(
                             record["issue"], runner=runner, deadline=deadline, clock=clock):
                         raise
+                    if (delivered / path.name).exists() or (delivered / path.name).is_symlink():
+                        raise ValueError("conflicting delivered receipt")
                     _write(retirement, {
+                        "schema": 1,
+                        "repository": record["issue"].rsplit("#", 1)[0].lower(),
+                        "issue_http_status": 404, "repository_http_status": 404,
+                        "retirement_evidence": "https://github.com/arthexis/gway-remote/issues/1011#issuecomment-7595867654",
+                        "original_report_json": original,
+                        "original_sha256": hashlib.sha256(original.encode("utf-8")).hexdigest(),
                         "issue": record["issue"], "at": record["at"],
                         "marker": record["marker"], "status": record["status"],
                         "reason": "confirmed_repository_deleted",
