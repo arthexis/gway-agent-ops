@@ -58,6 +58,12 @@ def build_parser():
     submission.add_argument("--json", action="store_true")
     report = sub.add_parser("report", help="Deliver retained GitHub reports without invoking Codex")
     report.add_argument("--json", action="store_true")
+    review = sub.add_parser("review-findings", help="Read-only local review of an exact run's original final response")
+    review.add_argument("ref")
+    review.add_argument("--at", required=True)
+    review.add_argument("--original-final", type=Path, help="Private original final-message file; operator must establish exact run provenance")
+    review.add_argument("--structured", action="store_true", help="Original response used a schema-constrained bare JSON object")
+    review.add_argument("--json", action="store_true")
     release_parser = sub.add_parser("release", help="Retire an unresolved submission after stopping its unit")
     release_parser.add_argument("ref")
     release_parser.add_argument("--at", required=True)
@@ -691,6 +697,16 @@ def main(argv=None):
         else:
             print(result["data"]["state"] if code == 0 else "Submission unavailable")
         return code
+    if args.command == "review-findings":
+        from .result_recovery import review_original
+        try:
+            data = review_original(args.ref, args.at, source=args.original_final,
+                                   structured=args.structured)
+            print(json_line(envelope(args.command, "ok", data=data)))
+            return 0
+        except (OSError, ValueError, TypeError):
+            print(json_line(envelope(args.command, "error", error={"code": "findings_review_unavailable"})))
+            return 1
     if args.command == "report":
         from .reporting import flush
         try:

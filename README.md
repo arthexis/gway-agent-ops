@@ -959,3 +959,24 @@ with state and available execution/delivery booleans, not the report,
 findings, provenance or progress. A missing flag means the state did not
 provide that information; it is not a negative confirmation.
 Full observations are unchanged when the option is omitted or false.
+
+### Findings validation and manual review
+
+A completed Codex process, validated findings, and confirmed GitHub delivery
+are separate facts. Inspect an exact run with `agent observe OWNER/REPO#NUMBER
+--at TIMESTAMP --json`. A legacy receipt may have no rejection reason;
+new invalid findings carry a stable code without rejected text. Compatible
+one-shot Codex CLI runners receive a JSON schema and a private temporary
+final-message file; managed continuation turns retain their control-marker
+protocol. All paths use the same strict local validation.
+
+For an invalid terminal run, `agent review-findings OWNER/REPO#NUMBER --at
+TIMESTAMP` reports whether an original response is available for review.
+If you independently establish the provenance of a retained original final
+message, add `--original-final /path/to/private-file` (and `--structured`
+for a bare schema JSON response). The file must be a private regular file
+owned by the local operator. This is an explicit local read-only review,
+not proof of source provenance. It returns only a validated candidate or
+a safe reason, never raw rejected text, and does not rewrite receipts,
+publish comments, release reservations or run Codex. If no original can
+be safely tied to the run, the result remains unavailable.
