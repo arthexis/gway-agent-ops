@@ -7,6 +7,8 @@
   vars:
     agentops_release_root: /home/arthe/.local/share/gway-agent-ops/releases
     agentops_active_root: /home/arthe/.local/share/gway-agent-ops/current
+    agentops_checkout_root: /home/arthe/.local/share/gway-agent-ops/checkouts
+    agentops_checkout_owner: arthe
     agentops_manifest_dir: /etc/gway-mcp-providers
     agentops_manifest_path: /etc/gway-mcp-providers/agentops.json
   tasks:
@@ -25,7 +27,7 @@
             that:
               - agentops_deployment_revision is defined
               - agentops_deployment_revision is match('^[a-f0-9]{40}$')
-              - agentops_deployment_checkout == '/home/arthe/.local/share/gway-agent-ops/checkouts/' ~ agentops_deployment_revision
+              - agentops_deployment_checkout == agentops_checkout_root ~ '/' ~ agentops_deployment_revision
         - ansible.builtin.stat:
             path: "{{ agentops_deployment_checkout }}"
             follow: false
@@ -34,7 +36,7 @@
             that:
               - broker_checkout.stat.isdir | default(false)
               - not (broker_checkout.stat.islnk | default(false))
-              - broker_checkout.stat.pw_name == 'arthe'
+              - broker_checkout.stat.pw_name == agentops_checkout_owner
               - not (broker_checkout.stat.wgrp | default(true))
               - not (broker_checkout.stat.woth | default(true))
         - ansible.builtin.stat:
@@ -46,7 +48,7 @@
               - broker_runner.stat.isreg | default(false)
               - not (broker_runner.stat.islnk | default(false))
               - broker_runner.stat.executable | default(false)
-              - broker_runner.stat.pw_name == 'arthe'
+              - broker_runner.stat.pw_name == agentops_checkout_owner
               - not (broker_runner.stat.wgrp | default(true))
               - not (broker_runner.stat.woth | default(true))
     - name: Verify installed MCP binary
@@ -108,6 +110,19 @@
         src: "{{ agentops_manifest_path }}"
       register: previous_manifest
       when: existing_manifest.stat.exists | default(false)
+    - name: Require exact current manifest for declaration-only refresh
+      ansible.builtin.assert:
+        that:
+          - agentops_expected_manifest_sha256 is match('^[a-f0-9]{64}$')
+          - existing_manifest.stat.exists | default(false)
+          - agentops_deployment_checkout is defined
+          - agentops_verify_live_mcp | default(false) | bool
+          - (previous_manifest.content | b64decode | hash('sha256')) == agentops_expected_manifest_sha256
+          - (previous_manifest.content | b64decode | from_json).revision == agentops_revision
+          - (previous_manifest.content | b64decode | from_json).source_id == 'agentops'
+          - (previous_manifest.content | b64decode | from_json).executable == agentops_active_root ~ '/bin/agent-mcp'
+          - (previous_manifest.content | b64decode | from_json).argv == [agentops_active_root ~ '/bin/agent-mcp']
+      when: agentops_expected_manifest_sha256 is defined
     - name: Preserve existing broker pin unless explicitly refreshed
       ansible.builtin.set_fact:
         broker_declaration: "{{ (previous_manifest.content | b64decode | from_json).get('deployment', {}) if existing_manifest.stat.exists | default(false) else {} }}"
@@ -133,6 +148,20 @@
         mode: '0600'
       when: existing_manifest.stat.exists | default(false)
       changed_when: false
+    - name: Recheck exact manifest before guarded declaration publication
+      ansible.builtin.stat:
+        path: "{{ agentops_manifest_path }}"
+        follow: false
+        checksum_algorithm: sha256
+      register: declaration_cas
+      when: agentops_expected_manifest_sha256 is defined
+    - name: Reject changed manifest before publication
+      ansible.builtin.assert:
+        that:
+          - declaration_cas.stat.isreg | default(false)
+          - declaration_cas.stat.uid == 0
+          - declaration_cas.stat.checksum == agentops_expected_manifest_sha256
+      when: agentops_expected_manifest_sha256 is defined
     - name: Publish and verify active-release manifest, restoring prior state on failure
       block:
         - name: Publish active-release manifest atomically and idempotently
@@ -141,7 +170,7 @@
             owner: root
             group: root
             mode: '0644'
-            content: "{{ {'source_id': 'agentops', 'revision': agentops_revision, 'executable': agentops_active_root ~ '/bin/agent-mcp', 'argv': [agentops_active_root ~ '/bin/agent-mcp']} | combine({'deployment': broker_declaration} if broker_declaration else {}) | to_json }}\n"
+            content: "{{ ((previous_manifest.content | b64decode | from_json) if agentops_expected_manifest_sha256 is defined else {'source_id': 'agentops', 'revision': agentops_revision, 'executable': agentops_active_root ~ '/bin/agent-mcp', 'argv': [agentops_active_root ~ '/bin/agent-mcp']}) | combine({'deployment': broker_declaration} if broker_declaration else {}) | to_json }}\n"
 
         - name: Read back published manifest
           ansible.builtin.slurp:
@@ -159,6 +188,11 @@
               - (published_manifest.content | b64decode | from_json).executable == agentops_active_root ~ '/bin/agent-mcp'
               - (published_manifest.content | b64decode | from_json).source_id == 'agentops'
               - (published_manifest.content | b64decode | from_json).get('deployment', {}) == broker_declaration
+        - name: Verify declaration refresh preserved all other manifest fields
+          ansible.builtin.assert:
+            that:
+              - (published_manifest.content | b64decode | from_json) == ((previous_manifest.content | b64decode | from_json) | combine({'deployment': broker_declaration}))
+          when: agentops_expected_manifest_sha256 is defined
         - name: Verify live MCP through the published launcher before accepting publication
           when: agentops_verify_live_mcp | default(false) | bool
           block:
