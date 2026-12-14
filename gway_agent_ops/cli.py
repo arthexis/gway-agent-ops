@@ -856,6 +856,7 @@ def main(argv=None):
         else:
             for item in entries:
                 delivery = ("delivered" if item["delivery_confirmed"] else
+                            "retired" if item.get("delivery_retired") else
                             "pending" if item["delivery_attempted"] else "not confirmed")
                 exit_code = item["exit_code"] if item["exit_code"] is not None else "-"
                 print(f'{item["at"]}  {item["issue"]}  {item["state"]}  exit={exit_code}  report={delivery}')

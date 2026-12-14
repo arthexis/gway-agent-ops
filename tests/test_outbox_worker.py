@@ -1,5 +1,6 @@
 """Bounded idempotent report retries; no network or Codex subprocess."""
 import fcntl
+import hashlib
 import json
 import os
 import subprocess
@@ -99,6 +100,78 @@ class OutboxWorkerTests(unittest.TestCase):
         self.assertTrue((self.root / "delivered" / filenames[-1].name).exists())
         self.assertEqual(len(list((self.root / "outbox").glob("*.json"))), 4)
         self.assertTrue((self.root / "report-cursor.json").exists())
+
+    def test_deleted_repository_404_retires_and_does_not_post(self):
+        record = enqueue("arthexis/gway-wire#48", "2026-10-13T15:00:00.000000Z",
+                         state_dir=self.root)
+        record["delivery_attempted"] = True
+        from gway_agent_ops.reporting import _key
+        from gway_agent_ops.observation import observe
+        path = self.root / "outbox" / (_key(record["issue"], record["at"]) + ".json")
+        original = json.dumps(record, indent=2) + "\n"
+        path.write_text(original)
+        (self.root / "accepted.jsonl").write_text(json.dumps({"issue": record["issue"], "at": record["at"]})+"\n")
+        self.enqueue(1)
+        def runner(argv, **kwargs):
+            if argv[2].startswith("repos/arthexis/gway-wire"):
+                self.calls.append((argv, kwargs))
+                return subprocess.CompletedProcess(argv, 1, "", "gh: Not Found (HTTP 404)")
+            return self.success(argv, **kwargs)
+        self.assertEqual(flush(state_dir=self.root, runner=runner), {"sent": 1, "pending": 0})
+        self.assertEqual(list((self.root / "outbox").glob("*.json")), [])
+        receipts = list((self.root / "retired-reports").glob("*.json"))
+        self.assertEqual(len(receipts), 1)
+        receipt = json.loads(receipts[0].read_text())
+        self.assertEqual(receipt["marker"], record["marker"])
+        self.assertEqual(receipt["reason"], "confirmed_repository_deleted")
+        self.assertEqual(receipt["original_report_json"], original)
+        self.assertEqual(receipt["original_sha256"], hashlib.sha256(original.encode()).hexdigest())
+        observed = observe(record["issue"], record["at"], state_dir=self.root)
+        self.assertTrue(observed["delivery_retired"])
+        self.assertTrue(observed["execution_terminal"])
+        self.assertFalse(observed["delivery_confirmed"])
+        self.assertFalse((self.root / "delivered" / path.name).exists())
+        self.assertEqual(enqueue(record["issue"], record["at"], state_dir=self.root), record)
+        self.assertFalse(path.exists())
+        retired_calls = [a[2:] for a, _ in self.calls if "gway-wire" in a[2]]
+        self.assertEqual(retired_calls, [
+            ["repos/arthexis/gway-wire/issues/48/comments?per_page=100&page=1"],
+            ["repos/arthexis/gway-wire"],
+        ])
+        # Simulate a crash between the receipt write and outbox unlink.
+        path.write_text(original)
+        self.assertEqual(flush(state_dir=self.root, runner=self.success), {"sent": 0, "pending": 0})
+        self.assertEqual(len(self.calls), 4)
+        # A conflicting duplicate must never be silently deleted.
+        path.write_text(original + " ")
+        self.assertEqual(flush(state_dir=self.root, runner=self.success), {"sent": 0, "pending": 1})
+        self.assertTrue(path.exists())
+        self.assertEqual(len(self.calls), 4)
+
+    def test_uncorroborated_404_keeps_reports_pending(self):
+        self.enqueue(1)
+        enqueue("arthexis/gway-wire#48", "2026-10-13T15:00:00.000000Z",
+                state_dir=self.root)
+        def runner(argv, **kwargs):
+            self.calls.append((argv, kwargs))
+            if argv[2] == "repos/arthexis/gway-wire":
+                return subprocess.CompletedProcess(argv, 0, "{}", "")
+            return subprocess.CompletedProcess(argv, 1, "", "gh: Not Found (HTTP 404)")
+        self.assertEqual(flush(state_dir=self.root, runner=runner), {"sent": 0, "pending": 2})
+        self.assertEqual(list((self.root / "retired-reports").glob("*.json")), [])
+        self.assertEqual(len(self.calls), 3)
+        self.assertFalse(any(a[2] == "repos/arthexis/example" for a, _ in self.calls))
+
+    def test_uncertain_repository_probe_keeps_retired_candidate_pending(self):
+        enqueue("arthexis/gway-wire#48", "2026-10-13T15:00:00.000000Z",
+                state_dir=self.root)
+        for status in ("gh: HTTP 403", "gh: HTTP 429", "gh: HTTP 503"):
+            with self.subTest(status=status):
+                def runner(argv, **kwargs):
+                    error = status if argv[2] == "repos/arthexis/gway-wire" else "gh: HTTP 404"
+                    return subprocess.CompletedProcess(argv, 1, "", error)
+                self.assertEqual(flush(state_dir=self.root, runner=runner), {"sent": 0, "pending": 1})
+        self.assertEqual(list((self.root / "retired-reports").glob("*.json")), [])
 
     def test_cursor_rejects_symlink_or_invalid_state(self):
         self.enqueue(1)
