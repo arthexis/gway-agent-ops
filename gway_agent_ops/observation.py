@@ -6,7 +6,7 @@ import hashlib
 from pathlib import Path
 
 from .dispatch import DEFAULT_STATE, ISSUE, timestamp
-from .reporting import _key, _validate_report
+from .reporting import _key, _validate_report, read_retirement
 from .progress import read_progress
 from .submission_states import DEFERRED, REASONS
 
@@ -64,20 +64,21 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None,
         delivery = {"delivery_attempted": False, "delivery_confirmed": False,
                     "execution_terminal": False, "findings_state": None}
         key = _key(ref, at) + ".json"
-        for folder in ("delivered", "outbox"):
+        for folder in ("delivered", "retired-report-archives", "outbox"):
             path = root / folder / key
             if path.is_symlink():
                 raise ValueError("unsafe report path")
             if path.exists():
-                report = _validate_report(
-                    json.loads(path.read_text(encoding="utf-8")), ref, at,
-                    delivered=(folder == "delivered"))
+                report = (read_retirement(path, ref, at)[0] if folder == "retired-report-archives" else
+                    _validate_report(json.loads(path.read_text(encoding="utf-8")), ref, at,
+                    delivered=(folder == "delivered")))
                 delivery = {"delivery_attempted": (folder == "delivered"
                             or report.get("delivery_attempted", False)),
                             "delivery_confirmed": folder == "delivered",
                             "execution_terminal": True,
+                            **({"delivery_retired": True} if folder == "retired-report-archives" else {}),
                             "admin_work_state": report.get("admin_work_state", "not_attested"),
-                            "findings_state": report.get("findings_state")}
+                            "findings_reason": report.get("findings_reason"), "findings_state": report.get("findings_state")}
                 break
         return {"issue": ref, "at": at, "state": "released",
                 "request_terminal": True, **delivery, **_provenance(root, ref, at)}
@@ -106,7 +107,7 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None,
     key = _key(ref, at) + ".json"
     # A crash may leave both records after writing the delivered receipt but
     # before unlinking the outbox entry. Durable delivery evidence wins.
-    for folder in ("delivered", "outbox", "local-reports"):
+    for folder in ("delivered", "retired-report-archives", "outbox", "local-reports"):
         path = root / folder / key
         if path.is_symlink():
             raise ValueError("unsafe report path")
@@ -123,20 +124,21 @@ def observe(ref: str, at: str, *, state_dir: Path | None = None,
                         "admin_work_state": report.get("admin_work_state", "not_attested"),
                         "receipt_state": report.get("receipt_state", "not_requested"),
                         "receipt_retained": report.get("receipt_state") == "receipt_valid",
-                        "findings_state": report.get("findings_state"),
+                        "findings_reason": report.get("findings_reason"), "findings_state": report.get("findings_state"),
                         "delivery_attempted": True, "delivery_confirmed": True,
                         "exit_code": report.get("exit_code"),
                         **_provenance(root, ref, at)}
-            report = _validate_report(
-                json.loads(path.read_text(encoding="utf-8")), ref, at)
+            report = (read_retirement(path, ref, at)[0] if folder == "retired-report-archives" else
+                _validate_report(json.loads(path.read_text(encoding="utf-8")), ref, at))
             return {"issue": ref, "at": at, "state": report["status"],
                     "execution_terminal": True, **admission, **_report_times(report),
+                    **({"delivery_retired": True} if folder == "retired-report-archives" else {}),
                     **({"report_scope": "local", "findings": report.get("findings")}
                        if folder == "local-reports" else {}),
                     "admin_work_state": report.get("admin_work_state", "not_attested"),
                     "receipt_state": report.get("receipt_state", "not_requested"),
                     "receipt_retained": report.get("receipt_state") == "receipt_valid",
-                    "findings_state": report.get("findings_state"),
+                    "findings_reason": report.get("findings_reason"), "findings_state": report.get("findings_state"),
                     "delivery_attempted": report.get("delivery_attempted", False), "delivery_confirmed": False,
                     "exit_code": report.get("exit_code"), **_provenance(root, ref, at)}
     from .native_wait import for_dispatch as native_wait_projection
@@ -192,7 +194,7 @@ def observe_summary(ref: str, at: str, *, state_dir: Path | None = None) -> dict
         **{key: full[key] for key in ("resume_phase","execution_state","capacity_state","reservation_state","resume_diagnostic") if key in full},
         **{key: full[key] for key in (
             "delivery_attempted", "delivery_confirmed", "execution_terminal",
-            "request_terminal", "segment_terminal", "reported",
+            "request_terminal", "segment_terminal", "reported", "delivery_retired",
         ) if type(full.get(key)) is bool},
     }
 

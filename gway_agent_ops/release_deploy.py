@@ -478,13 +478,36 @@ def main(argv=None):
     parser.add_argument("--publish-mcp", action="store_true")
     parser.add_argument("--verify-live-mcp", action="store_true")
     parser.add_argument("--prune", action="store_true")
+    parser.add_argument("--reconcile", action="store_true")
+    parser.add_argument("--refresh-declaration", action="store_true")
+    parser.add_argument("--approved-deployment-sha")
+    parser.add_argument("--expected-manifest-sha256")
+    parser.add_argument("--expected-previous-sha")
+    parser.add_argument("--commit-evidence")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--apply", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
-        if args.prune:
+        if args.refresh_declaration:
+            if args.reconcile or args.prune or args.apply or args.dry_run or args.json or args.commit_evidence:
+                parser.error("declaration refresh is separate from installation and reconciliation")
+            from .release_reconcile import refresh_declaration
+            print(json.dumps(refresh_declaration(args.source, args.expected_sha,
+                args.expected_previous_sha, args.approved_deployment_sha,
+                args.expected_manifest_sha256), sort_keys=True))
+        elif args.approved_deployment_sha or args.expected_manifest_sha256:
+            parser.error("declaration options require --refresh-declaration")
+        elif args.reconcile:
+            if args.prune or args.apply or args.dry_run or args.json:
+                parser.error("reconciliation is separate from installation and pruning")
+            from .release_reconcile import reconcile
+            print(json.dumps(reconcile(args.expected_sha, args.expected_previous_sha,
+                                       commit_digest=args.commit_evidence), sort_keys=True))
+        elif args.expected_previous_sha or args.commit_evidence:
+            parser.error("reconciliation options require --reconcile")
+        elif args.prune:
             if args.verify_live_mcp:
                 parser.error("live MCP verification is install-only")
             result = prune(apply=args.apply)

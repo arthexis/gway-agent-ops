@@ -30,5 +30,6 @@ def history(*, limit=20, state_dir=None):
     for at, issue in rows[:limit]:
         result = observe(issue, at, state_dir=root)
         output.append({key: result.get(key) for key in (
-            "issue", "at", "state", "exit_code", "delivery_attempted", "delivery_confirmed")})
+            "issue", "at", "state", "exit_code", "delivery_attempted", "delivery_confirmed")} |
+            ({"delivery_retired": True} if result.get("delivery_retired") else {}))
     return output

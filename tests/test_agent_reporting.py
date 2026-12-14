@@ -49,6 +49,24 @@ class ReportingTests(unittest.TestCase):
         self.assertEqual(record["findings_state"], "missing_or_invalid")
         self.assertNotIn("findings", record)
 
+    def test_invalid_reason_survives_delivery_without_replay(self):
+        record = enqueue(self.issue, self.at, state_dir=self.root, status="finished", exit_code=0,
+                         findings_state="missing_or_invalid", findings_reason="sensitive_content")
+        self.assertEqual(record["findings_reason"], "sensitive_content")
+        self.assertNotIn("findings", record)
+        def failed(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        self.assertEqual(flush(state_dir=self.root, runner=failed), {"sent": 0, "pending": 1})
+        calls = []
+        def runner(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "[]" if "per_page=100" in str(argv) else "{}", "")
+        self.assertEqual(flush(state_dir=self.root, runner=runner), {"sent": 1, "pending": 0})
+        receipt = json.loads(next((self.root / "delivered").glob("*.json")).read_text())
+        self.assertEqual(receipt["findings_reason"], "sensitive_content")
+        self.assertTrue(any("Reason: sensitive_content" in str(argv) for argv in calls))
+        self.assertEqual(flush(state_dir=self.root, runner=runner), {"sent": 0, "pending": 0})
+
     def test_report_delivery_is_durable_and_sanitized(self):
         record = enqueue(self.issue, self.at, state_dir=self.root, status="codex_failed", exit_code=1)
         self.assertNotIn("secret", json.dumps(record))

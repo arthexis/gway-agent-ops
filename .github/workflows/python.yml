@@ -167,3 +167,36 @@ jobs:
           probe = subprocess.check_output([executable], input=request, text=True, timeout=10)
           assert json.loads(probe)["result"]["serverInfo"]["releaseSha"] == stale
           PY
+      - name: Guard declaration-only refresh with exact manifest checksum
+        run: |
+          set -eu
+          fixture=$(mktemp -d)
+          sha=$(git rev-parse HEAD)
+          target=$(printf '%040d' 1)
+          root="$fixture/home/.local/share/gway-agent-ops"
+          checkout="$fixture/checkouts/$target"
+          mkdir -p "$root/releases/$sha/bin" "$checkout" "$fixture/registry"
+          printf '#!/bin/sh\nexit 99\n' > "$checkout/broker-deploy.sh"
+          chmod 755 "$checkout/broker-deploy.sh"
+          python -m venv "$root/releases/$sha"
+          "$root/releases/$sha/bin/python" -m pip install --no-deps .
+          ln -s "$root/releases/$sha" "$root/current"
+          vars="agentops_revision=$sha agentops_release_root=$root/releases agentops_active_root=$root/current agentops_manifest_dir=$fixture/registry agentops_manifest_path=$fixture/registry/agentops.json agentops_verify_live_mcp=true agentops_checkout_root=$fixture/checkouts agentops_checkout_owner=$(id -un)"
+          ansible_bin=$(command -v ansible-playbook)
+          sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars"
+          cp "$fixture/registry/agentops.json" "$fixture/previous.json"
+          digest=$(sha256sum "$fixture/previous.json" | cut -d ' ' -f 1)
+          pin="agentops_deployment_checkout=$checkout agentops_deployment_revision=$target"
+          if sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars $pin agentops_expected_manifest_sha256=$(printf '%064d' 0)" > "$fixture/stale.log" 2>&1; then
+            exit 1
+          fi
+          grep -q 'Require exact current manifest for declaration-only refresh' "$fixture/stale.log"
+          cmp "$fixture/previous.json" "$fixture/registry/agentops.json"
+          sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars $pin agentops_expected_manifest_sha256=$digest"
+          python - "$fixture/previous.json" "$fixture/registry/agentops.json" "$checkout" "$target" <<'PY'
+          import json, sys
+          before, after = (json.load(open(path)) for path in sys.argv[1:3])
+          assert after.pop("deployment") == {"schema": 1, "checkout": sys.argv[3],
+              "runner": sys.argv[3] + "/broker-deploy.sh", "revision": sys.argv[4]}
+          assert before == after
+          PY

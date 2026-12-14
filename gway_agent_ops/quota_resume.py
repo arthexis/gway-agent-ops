@@ -416,7 +416,7 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
             runner=managed_app_server.run,supervise=None):
     """Exact queued worker, one new turn only. No fallback or automatic replay."""
     from .observation import observe
-    from .findings import parse_findings
+    from .findings import diagnose_findings, CONSTRAINTS
     root=Path(root or DEFAULT_STATE)
     at=timestamp(at)
     with _locks(root,ref) as release_gate:
@@ -544,6 +544,7 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
             stage="execution"
             row={**row,"phase":"running"}
             _save(root,row)
+            prompt += CONSTRAINTS
             process=runner(executable,prompt=prompt,cwd=Path(prior["workspace"]),
                 environment=environment,timeout=1800,prior=prior["thread_id"],guard=guard,
                 before_turn=lambda wire,thread:verify_before_turn(wire,thread,prior=prior,context=context,guard=guard),
@@ -559,6 +560,7 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
             if segment.classify()["quota_recovery_candidate"]:
                 return _suspend(root,row,segment)
             findings=None
+            reason=None
             if process.returncode==0:
                 thread,output=continuation.parse_events(process.stdout)
                 from .external_receipts import MARKER
@@ -569,8 +571,8 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
                         raise Unconfirmed("external_await_disabled")
                     final_evidence(process)
                     return _suspend_external(root,record_for(ref,at,root),segment)
-                findings=parse_findings(output)
-            row=_terminal_receipt(root,row,segment,process.returncode,findings)
+                findings,reason=diagnose_findings(output)
+            row=_terminal_receipt(root,row,segment,process.returncode,findings,reason)
             return _settle(root,row)
         except (OSError,ValueError,RuntimeError,TypeError,KeyError,sqlite3.Error,subprocess.SubprocessError) as exc:
             _persist_failure(root,row,stage,exc)
@@ -596,12 +598,12 @@ def _suspend(root,row,segment):
     return {"state":"quota_suspended","generation":row["generation"]}
 
 
-def _terminal_receipt(root,row,segment,code,findings):
+def _terminal_receipt(root,row,segment,code,findings,reason=None):
     result=segment.confirm(code)
     if segment.classify()["quota_recovery_candidate"] or result["turn_id"]==row["prior_turn"]:
         raise ValueError("quota_resume_terminal_unverified")
     row={**row,"phase":"terminal","terminal":{"turn_id":result["turn_id"],
-         "exit_code":code,"findings":findings}}
+         "exit_code":code,"findings":findings,"findings_reason":reason}}
     _save(root,row)
     return row
 
@@ -627,7 +629,7 @@ def _settle(root,row):
         from .reporting import _validate_report
         report=_validate_report(background._read(delivered),ref,at,delivered=True)
     else:
-        report=enqueue(ref,at,state_dir=root,status=status,exit_code=code,findings=findings,
+        report=enqueue(ref,at,state_dir=root,status=status,exit_code=code,findings=findings,findings_reason=terminal.get("findings_reason"),
                        findings_state=("validated" if findings else "missing_or_invalid") if code==0 else None)
     if report["status"]!=status or report["exit_code"]!=code:
         raise ValueError("quota_resume_report_conflict")
