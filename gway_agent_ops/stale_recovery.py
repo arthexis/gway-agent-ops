@@ -132,7 +132,7 @@ MAX_ORPHAN_BATCH = 8
 def reconcile_orphan_grants(*, state_dir=None, now=None, exclude=None):
     from .coordination import configured, reconcile_terminal
     from .observation import observe
-    from .capacity import locked, repo_lock
+    from .capacity import locked, task_lock
     from .continuation import incoming
     from .dispatch import timestamp
     import sqlite3
@@ -178,7 +178,7 @@ def reconcile_orphan_grants(*, state_dir=None, now=None, exclude=None):
                 with box.tx() as db:
                     db.execute("DELETE FROM orphan_observations WHERE identity=?", (item["identity"],))
                 continue
-            if locked(root / "execution.lock") or locked(repo_lock(root, ref)):
+            if locked(root / "execution.lock") or locked(task_lock(root, ref)):
                 with box.tx() as db:
                     db.execute("DELETE FROM orphan_observations WHERE identity=?", (item["identity"],))
                 result["unresolved"].append(ref)

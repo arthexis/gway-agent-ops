@@ -182,8 +182,8 @@ def recover_direct(ref: str, at: str, *, state_dir: Path | None = None,
                 fcntl.flock(execution, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise ValueError("execution_active") from exc
-            from .capacity import repo_lock
-            repo_fd = _trusted_descriptor(repo_lock(root, ref))
+            from .capacity import task_lock
+            repo_fd = _trusted_descriptor(task_lock(root, ref))
             try:
                 fcntl.flock(repo_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:

@@ -67,8 +67,9 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
     gate_path = requests / "submission.lock"
     if gate_path.is_symlink():
         raise ValueError("unsafe submission lock")
-    from .capacity import capacity, locked, repo_lock, unresolved
-    lock_path = repo_lock(directory, issue)
+    from .capacity import capacity, issue_mode, locked, repo_lock, same_scope, task_lock, unresolved
+    scoped = issue_mode()
+    lock_path = task_lock(directory, issue)
     if lock_path.is_symlink():
         raise ValueError("unsafe lock path")
     gate_fd = os.open(gate_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -88,6 +89,8 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise Busy("another invocation is using this repository") from exc
+        if scoped and locked(repo_lock(directory, issue)):
+            raise Busy("repository-wide writer is active")
         from .repository_leases import present as repository_lease_present
         if repository_lease_present(directory, issue):
             raise Busy("repository has an external durable lease")
@@ -97,13 +100,13 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
             raise Duplicate("request already terminal")
         from .continuation import pending_repo
         from .quota_suspension import pending_repo as quota_pending_repo
-        if pending_repo(issue, at, directory) or quota_pending_repo(issue, directory):
+        if pending_repo(issue, at, directory, issue_scoped=scoped) or quota_pending_repo(issue, directory, issue_scoped=scoped):
             raise Busy("repository has a suspended continuation")
         active = [row for row in unresolved(directory)
                   if (row[0].casefold(), row[1]) != (issue.casefold(), at)]
         if len(active) >= capacity():
             raise Busy("node execution capacity is full")
-        if any(row[0].split("#", 1)[0].casefold() == issue.split("#", 1)[0].casefold()
+        if any(same_scope(row[0], issue, issue_scoped=scoped)
                for row in active):
             raise Busy("another invocation is using this repository")
         log = directory / "accepted.jsonl"
@@ -123,12 +126,14 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
                         raise Duplicate("this issue and timestamp were already accepted")
                     if (observe(row["issue"], row["at"], state_dir=directory)["state"]
                             not in terminal
-                            and row["issue"].split("#", 1)[0].casefold() == issue.split("#", 1)[0].casefold()):
+                            and same_scope(row["issue"], issue, issue_scoped=scoped)):
                         raise Busy("a previously accepted invocation is unresolved in this repository")
                 from .coordination import reserve_admission
                 from .reporting import _key
                 marker = requests / (_key(issue, at) + ".json")
                 claim = reserve_admission(issue, at, marker=marker, allow_local=allow_local)
+                if scoped and claim is None:
+                    raise Busy("issue reservation requires Watchtower coordination")
                 record = {"issue": issue, "at": at, "accepted_at": timestamp()}
                 if claim is not None:
                     record["coordination_claim"] = claim

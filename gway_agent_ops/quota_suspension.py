@@ -138,11 +138,11 @@ def active(root=None):
     return result
 
 
-def pending_repo(ref, root=None):
-    repo = ref.split("#", 1)[0].casefold()
+def pending_repo(ref, root=None, *, issue_scoped=False):
+    from .capacity import same_scope
     from .quota_resume import pending_release_repo
-    return (pending_release_repo(Path(root or DEFAULT_STATE),ref)
-            or any(row["issue"].split("#", 1)[0].casefold() == repo for row in active(root)))
+    return (pending_release_repo(Path(root or DEFAULT_STATE),ref,issue_scoped=issue_scoped)
+            or any(same_scope(row["issue"], ref, issue_scoped=issue_scoped) for row in active(root)))
 
 
 def public_status(root=None):

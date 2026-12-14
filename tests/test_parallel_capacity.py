@@ -62,6 +62,19 @@ class CapacityTests(unittest.TestCase):
                            state_dir=self.root):
                 pass
 
+    def test_issue_scope_admits_separate_issues_and_blocks_repeat(self):
+        from gway_agent_ops.capacity import task_lock
+        with patch("gway_agent_ops.capacity.issue_mode", return_value=True), \
+             patch("gway_agent_ops.coordination.reserve_admission", return_value={"marker": "synthetic"}):
+            with admission("owner/repo#1", AT, state_dir=self.root):
+                with admission("owner/repo#2", AT, state_dir=self.root):
+                    self.assertEqual(len(unresolved(self.root)), 2)
+                    self.assertNotEqual(task_lock(self.root,"owner/repo#1"),
+                                        task_lock(self.root,"owner/repo#2"))
+                    with self.assertRaises(Busy):
+                        with admission("OWNER/Repo#1", "2026-10-13T15:03:00Z", state_dir=self.root):
+                            pass
+
     def test_repository_alias_casing_cannot_bypass_checkout_lock(self):
         self.assertEqual(self.submit("Owner/Repo#1")["state"], "requested")
         attempt = self.submit("owner/repo#2")

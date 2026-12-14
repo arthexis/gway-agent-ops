@@ -171,3 +171,30 @@ def test_coordination_configuration_is_outside_provider_manifest_directory():
     assert c.CONFIG.parent == c.CANARY_CONFIG.parent == Path("/etc/gway-agent-ops")
     assert c.CONFIG.name == "coordination.json"
     assert c.CANARY_CONFIG.name == "coordination-canary.json"
+
+def test_issue_claims_are_stable_across_nodes_and_request_times(tmp_path):
+    config = {**CONFIG, "issue_reservations": True}
+    first = c.Mailbox(tmp_path / "a", config, node="gway-001")
+    second = c.Mailbox(tmp_path / "b", config, node="gway-004")
+    first.submission(REF, AT)
+    second.submission(REF.upper(), "2026-10-13T15:02:00Z")
+    second.submission("arthexis/example#2", AT)
+    a, = first.snapshot()
+    same, other = second.snapshot()
+    assert a["repo"] == same["repo"] == other["repo"]
+    assert a["issue_key"] == same["issue_key"] != other["issue_key"]
+    assert a["identity"] != same["identity"]
+    with pytest.raises(c.CoordinationError):
+        first.apply([{**a, "issue_key": other["issue_key"], "state":"reserved"}])
+    first.apply([{**a, "state":"reserved"}])
+    first.terminal(REF, AT, first.reserve(REF, AT))
+    assert first.snapshot() == [{**a, "state":"terminal"}]
+    first.apply([{**a, "state":"released"}])
+    assert first.snapshot() == []
+
+def test_existing_unscoped_intent_is_not_rewritten(tmp_path):
+    old = c.Mailbox(tmp_path, CONFIG, node="gway-001")
+    old.submission(REF, AT)
+    a, = old.snapshot()
+    new = c.Mailbox(tmp_path, {**CONFIG, "issue_reservations":True}, node="gway-001")
+    assert new.snapshot() == [a]

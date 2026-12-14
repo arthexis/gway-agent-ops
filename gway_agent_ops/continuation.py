@@ -69,14 +69,14 @@ def incoming(ref, at, root=None):
     return matches[0] if matches else None
 
 
-def pending_repo(ref, at, root=None):
+def pending_repo(ref, at, root=None, *, issue_scoped=False):
     """Keep the suspended workspace exclusively reserved locally."""
     from .observation import observe
-    repo = ref.split("#", 1)[0].casefold()
+    from .capacity import same_scope
     for row in rows(root):
         if row.get("stopped"):
             continue
-        if row["issue"].split("#", 1)[0].casefold() != repo:
+        if not same_scope(row["issue"], ref, issue_scoped=issue_scoped):
             continue
         if (row["issue"], row["next_at"]) == (ref, at):
             continue
@@ -234,7 +234,7 @@ def tick(root=None, *, submitter=None, resolver=None, budget_reader=None, mainte
     from .pickup_runtime import _maintenance
     from .pickup_budget import read_live_budgets
     from .pickup_policy import budget_decision
-    from .capacity import locked, repo_lock
+    from .capacity import locked, task_lock
     from .coordination import configured, reconcile_terminal
     base = Path(root or DEFAULT_STATE)
     folder = _dir(root)
@@ -248,7 +248,7 @@ def tick(root=None, *, submitter=None, resolver=None, budget_reader=None, mainte
                 continue
             if row.get("stopped"):
                 continue
-            if locked(repo_lock(base, ref)):
+            if locked(task_lock(base, ref)):
                 continue
             if row.get("kind") == "operator":
                 from . import operator_requests

@@ -215,19 +215,19 @@ def latest_suspension(root,original):
             **({"watch_id":external["watch_id"],"spec_digest":external["spec_digest"]} if external else {})}
 
 
-def pending_release_repo(root,ref):
+def pending_release_repo(root,ref,*,issue_scoped=False):
     """Keep local writers fenced until the original exact central claim is acknowledged."""
     folder=Path(root)/"quota-resumes"
     if not folder.exists() and not folder.is_symlink():
         return False
     _private_directory(folder)
-    repo=ref.split("#",1)[0].casefold()
+    from .capacity import same_scope
     for path in folder.glob("*.json"):
         row=background._read(path)
         checked=record_for(row["issue"],row["at"],root)
         if path!=_path(root,row["issue"],row["at"]):
             raise ValueError("quota_resume_record_invalid")
-        if checked["issue"].split("#",1)[0].casefold()==repo and checked["phase"] in ("retryable","terminal","settled","retiring","retired"):
+        if same_scope(checked["issue"],ref,issue_scoped=issue_scoped) and checked["phase"] in ("retryable","terminal","settled","retiring","retired"):
             return True
     return False
 

@@ -145,3 +145,16 @@ inspect pending outbox/journals in read-only mode, coordinate provider timeout
 and runtime paths with GWay Remote, and independently authorize any live
 validation. The known \`gway-001\` CLI and MCP runtime point at different
 release SHAs. Keep this PR Draft pending final acceptance.
+
+### Staged issue-scoped reservations
+
+The optional root-managed coordination field `issue_reservations: true`
+selects an issue-level lock and an isolated clone and initial branch for
+each normalized issue identity. Default is false. Enabling it requires an
+issue-key-aware Watchtower and reviewed upgrades on the enrolled nodes. Do
+not change the flag with active or retained production work: first quiesce
+admission and reconcile existing claims, then validate using a disposable
+coordinator and node mailboxes. No existing mailbox rows are re-keyed.
+Manual writers, deployments and separately authorized repository-wide work
+retain their repository fences. Same-issue resume retains the original
+central claim and workspace. No change to release or quota policy.
