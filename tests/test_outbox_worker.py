@@ -110,6 +110,11 @@ class OutboxWorkerTests(unittest.TestCase):
         path = self.root / "outbox" / (_key(record["issue"], record["at"]) + ".json")
         original = json.dumps(record, indent=2) + "\n"
         path.write_text(original)
+        legacy_dir = self.root / "retired-reports"
+        legacy_dir.mkdir()
+        legacy = legacy_dir / path.name
+        legacy_original = json.dumps({"issue": record["issue"], "at": record["at"], "marker": record["marker"], "status": "finished", "reason": "confirmed_repository_deleted", "retired_at": "2026-10-13T15:01:00.000000Z"})
+        legacy.write_text(legacy_original)
         (self.root / "accepted.jsonl").write_text(json.dumps({"issue": record["issue"], "at": record["at"]})+"\n")
         self.enqueue(1)
         def runner(argv, **kwargs):
@@ -119,11 +124,13 @@ class OutboxWorkerTests(unittest.TestCase):
             return self.success(argv, **kwargs)
         self.assertEqual(flush(state_dir=self.root, runner=runner), {"sent": 1, "pending": 0})
         self.assertEqual(list((self.root / "outbox").glob("*.json")), [])
-        receipts = list((self.root / "retired-reports").glob("*.json"))
+        receipts = list((self.root / "retired-report-archives").glob("*.json"))
         self.assertEqual(len(receipts), 1)
         receipt = json.loads(receipts[0].read_text())
         self.assertEqual(receipt["marker"], record["marker"])
         self.assertEqual(receipt["reason"], "confirmed_repository_deleted")
+        self.assertEqual(legacy.read_text(), legacy_original)
+        self.assertEqual(receipt["legacy_retirement_sha256"], hashlib.sha256(legacy_original.encode()).hexdigest())
         self.assertEqual(receipt["original_report_json"], original)
         self.assertEqual(receipt["original_sha256"], hashlib.sha256(original.encode()).hexdigest())
         observed = observe(record["issue"], record["at"], state_dir=self.root)
@@ -158,7 +165,7 @@ class OutboxWorkerTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, "{}", "")
             return subprocess.CompletedProcess(argv, 1, "", "gh: Not Found (HTTP 404)")
         self.assertEqual(flush(state_dir=self.root, runner=runner), {"sent": 0, "pending": 2})
-        self.assertEqual(list((self.root / "retired-reports").glob("*.json")), [])
+        self.assertEqual(list((self.root / "retired-report-archives").glob("*.json")), [])
         self.assertEqual(len(self.calls), 3)
         self.assertFalse(any(a[2] == "repos/arthexis/example" for a, _ in self.calls))
 
@@ -171,7 +178,7 @@ class OutboxWorkerTests(unittest.TestCase):
                     error = status if argv[2] == "repos/arthexis/gway-wire" else "gh: HTTP 404"
                     return subprocess.CompletedProcess(argv, 1, "", error)
                 self.assertEqual(flush(state_dir=self.root, runner=runner), {"sent": 0, "pending": 1})
-        self.assertEqual(list((self.root / "retired-reports").glob("*.json")), [])
+        self.assertEqual(list((self.root / "retired-report-archives").glob("*.json")), [])
 
     def test_cursor_rejects_symlink_or_invalid_state(self):
         self.enqueue(1)
