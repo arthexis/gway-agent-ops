@@ -128,3 +128,12 @@ fixture intents are independent of the live provider. Legacy external callers
 must be updated; older callers fail closed, not silently default. Initial
 source acceptance uses only isolated tests and exact-head CI; it does not
 authorize a live deployment or a managed invocation.
+
+Context review v2 retains heading/section boundaries for historical examples,
+quote/code exclusions, clause-local negation and contrast, exact line/column,
+phase/prerequisite and amendment candidates, and original restrictions even
+when a subsequent owner comment describes a different plan. It never treats
+a textual amendment as an authorization change. Incomplete comment coverage
+is distinguished from no explicit candidate. Native pickup binds automatic
+explicitly; scheduled and recurring dispatch pass the validated persisted mode.
+No general semantic interpretation or automated rewrite of issues is claimed.

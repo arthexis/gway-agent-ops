@@ -19,23 +19,58 @@ _CONTEXT = re.compile(r"^\s*(?:>+|#{1,6}\s+)?\s*(?:historical|history|hist[oó]r
 _DESIGN = re.compile(r"\b(?:design|document|describe|test|simulate|diseñar|documentar|describir|probar|simular)\b.{0,48}\b(?:feature|workflow|policy|fixture|flujo|funci[oó]n|pol[ií]tica|escenario)\b", re.I)
 
 
+_HEADING = re.compile(r"^\s*(#{1,6})\s+(.+)$")
+_HISTORY = re.compile(r"^(?:historical|history|hist[oó]ric[oa]|superseded|obsoleto|previous|anterior|examples?|ejemplos?|negative controls?)\b", re.I)
+_PHASE = re.compile(r"\b(?:before admission|before deployment|after CI|physical|hardware|credential|password|security|scope|revocation|hold|antes de|despu[eé]s de|f[ií]sic[oa]|credencial|contrase[nñ]a|seguridad|permiso)\b", re.I)
+_AMENDMENT = re.compile(r"\b(?:supersedes?|replaces?|amends?|sustituye|reemplaza|corrige|rectifica)\b", re.I)
+_QUOTED = re.compile(r'`[^`]*`|"[^"]*"|“[^”]*”|«[^»]*»')
+_BOUNDARY = re.compile(r"[;.!?]|\b(?:but|however|pero|sin embargo)\b", re.I)
+_PREREQUISITE = re.compile(r"\b(?:physical access|physical presence|hardware|credential|password|security denial|owner authorization|acceso f[ií]sico|presencia f[ií]sica|credencial|contrase[nñ]a|autorizaci[oó]n del propietario)\b", re.I)
+_REASON = {
+    "execution_actor": "Explicit actor/method conflicts with automatic managed execution; retain genuine prerequisites.",
+    "human_wait": "Interactive wait conflicts with the managed turn; preserve actual admission and scope boundaries.",
+    "publication": "External publication belongs to the authorized coordinator, not the no-push worker.",
+    "scope": "Scope restriction remains binding; never expand it from the execution mode.",
+}
+
+
 def clauses(source, text):
-    """Find explicit clause candidates, not generic vocabulary or permissions."""
+    """Review clauses in context, without deciding authorization or amendments."""
     fenced = False
+    sections = []
     for line_no, line in enumerate(text[:MAX_SOURCE].splitlines(), 1):
         if line.lstrip().startswith(("```", "~~~")):
             fenced = not fenced
             continue
-        if fenced or line.lstrip().startswith(">") or _CONTEXT.search(line):
+        if fenced or line.lstrip().startswith(">"):
             continue
-        for code, disposition, pattern in _RULES:
-            for m in re.finditer(pattern, line, re.I):
-                if disposition == "review" and (_NEGATED.search(line[:m.start()]) or _DESIGN.search(line)):
-                    continue
-                yield {**source, "line": line_no, "clause": m.group(),
-                       "category": code, "disposition": disposition,
-                       "scope": "local managed assignment",
-                       "reason": "automatic mode remains authoritative; preserve task restrictions"}
+        heading = _HEADING.match(line)
+        if heading:
+            level = len(heading[1])
+            sections = [(n, historic) for n, historic in sections if n < level]
+            sections.append((level, bool(_HISTORY.match(heading[2]))))
+        if any(historic for _, historic in sections) or _CONTEXT.search(line):
+            continue
+        quoted = list(_QUOTED.finditer(line))
+        bounds = [(m.start(), m.end()) for m in _BOUNDARY.finditer(line)]
+        for offset, end in zip([0] + [b for _, b in bounds], [a for a, _ in bounds] + [len(line)]):
+            part = line[offset:end]
+            for code, disposition, pattern in _RULES:
+                for m in re.finditer(pattern, part, re.I):
+                    if any(q.start() <= offset + m.start() < q.end() for q in quoted):
+                        continue
+                    if disposition == "review" and (_NEGATED.search(part[:m.start()]) or _DESIGN.search(part)):
+                        continue
+                    prerequisite = bool(_PREREQUISITE.search(part))
+                    context = ("possible_prerequisite" if prerequisite else
+                               "phase_specific" if _PHASE.search(part) else
+                               "amendment_candidate" if _AMENDMENT.search(part) else "operative_candidate")
+                    yield {**source, "line": line_no, "column": offset + m.start() + 1,
+                           "clause": m.group(), "category": code,
+                           "disposition": disposition,
+                           "context": context,
+                           "scope": "phase/prerequisite" if context in ("possible_prerequisite", "phase_specific") else "local managed assignment",
+                           "reason": _REASON[code]}
 
 
 def owner_comments(issue, *, runner=subprocess.run):
@@ -90,9 +125,9 @@ def review(issue, *, comment_reader=None):
                 truncated = True
                 break
             results.append(finding)
-    return {"mode": "automatic", "advisory": True, "comments": coverage,
+    return {"mode": "automatic", "schema": 2, "advisory": True, "comments": coverage,
             "truncated": truncated, "findings": results,
             "decision": "review_candidates" if any(x["disposition"] == "review" for x in results)
-                        else "no_explicit_candidate",
-            "limitations": "Bounded lexical clause review; context and scope require interpretation. "
+                        else "no_explicit_candidate" if coverage == "complete" and not truncated else "coverage_incomplete",
+            "limitations": "Bounded contextual clause review; amendments are candidates, not changes to authority. "
                            "Absence of candidates is not admission or proof of compatibility."}

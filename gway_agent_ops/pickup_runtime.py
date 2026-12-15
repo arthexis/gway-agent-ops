@@ -232,7 +232,7 @@ def tick(*, path=None, config_reader=load, candidate_reader=candidates,
 
     outcome = "launch_unconfirmed"
     try:
-        result = submitter(ref,at,source=SOURCE,trigger=TRIGGER,pickup_preflight=preflight)
+        result = submitter(ref,at,source=SOURCE,trigger=TRIGGER,pickup_preflight=preflight,execution_mode="automatic")
         outcome = result.get("state","launch_unconfirmed")
         if outcome == "already_requested":
             evidence = observer(ref,at)

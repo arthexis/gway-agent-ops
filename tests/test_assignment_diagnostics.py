@@ -62,3 +62,44 @@ def test_incomplete_comments_never_assert_clear():
     data = review(ISSUE, comment_reader=lambda i: owner_comments(i, runner=runner))
     assert data["comments"] == "incomplete" and data["advisory"]
     assert owner_comments({**ISSUE, "comments": 101}) == ([], "budget_exceeded")
+
+
+def test_contextual_sections_contrast_and_exact_provenance():
+    issue = {**ISSUE, "body": "\n".join((
+        "## Historical incident",
+        "Wait for operator.",
+        "### Old detail",
+        "Exclusivamente manual.",
+        "## Current task",
+        "Never wait for operator; but wait for user.",
+        'The phrase "manual-only" was reported.',
+        "Wait for operator before deployment to verify physical access.",
+        "Do not deploy.",
+        "Manual tests remain required.",
+        "Esperar confirmación antes de continuar.",
+    ))}
+    data = review(issue, comment_reader=lambda _: ([], "complete"))
+    findings = data["findings"]
+    assert [(f["line"], f["category"]) for f in findings] == [
+        (6, "human_wait"), (8, "human_wait"), (9, "scope"), (11, "human_wait")]
+    assert findings[0]["column"] == issue["body"].splitlines()[5].index("wait for user") + 1
+    assert findings[1]["context"] == "possible_prerequisite"
+    assert findings[1]["disposition"] == "review"
+    assert findings[2]["disposition"] == "preserve"
+
+
+def test_amendment_does_not_erase_original_restrictions():
+    issue = {**ISSUE, "body": "Do not deploy."}
+    data = review(issue, comment_reader=lambda _: ([
+        ({"source": "owner_comment", "comment_id": 42, "url": ISSUE["url"]+"#issuecomment-42"},
+         "This replaces the earlier plan: publish a pull request."),
+    ], "complete"))
+    assert len(data["findings"]) == 2
+    assert data["findings"][0]["disposition"] == "preserve"
+    assert data["findings"][1]["comment_id"] == 42
+    assert data["decision"] == "review_candidates"
+
+
+def test_no_clear_result_without_comment_coverage():
+    assert review(ISSUE)["decision"] == "coverage_incomplete"
+    assert review(ISSUE, comment_reader=lambda _: ([], "complete"))["decision"] == "no_explicit_candidate"

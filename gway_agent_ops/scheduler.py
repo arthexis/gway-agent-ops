@@ -364,6 +364,7 @@ def tick(*, ledger_path=None, now=None, resolver=None, submitter=None, budget_re
                         result = (submitter or submit)(
                             record["issue"], record["dispatch_at"],
                             source="scheduled", trigger="scheduler-due",
+                            execution_mode=record["execution_mode"],
                             **({"schedule_trace_id": record["schedule_trace_id"]}
                                if record.get("schedule_trace_id") else {}))
                     authority.db.execute("COMMIT")

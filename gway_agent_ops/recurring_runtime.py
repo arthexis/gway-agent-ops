@@ -245,7 +245,8 @@ def _dispatch(definition, issue, *, now, resolver, submitter, observer, path, bu
                 try:
                     _approved(db, ref, expected=claim["approval_event_id"])
                     result = submitter(ref, claim["claim_at"],
-                                       source="scheduled", trigger="recurring-due")
+                                       source="scheduled", trigger="recurring-due",
+                                       execution_mode=definition["execution_mode"])
                     db.execute("COMMIT")
                 except BaseException:
                     db.execute("ROLLBACK")

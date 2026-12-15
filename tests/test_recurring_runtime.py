@@ -82,7 +82,7 @@ def test_fixed_due_once_and_terminal_hourly_advance(path):
     first = run(path, submitter=submit)
     assert first["processed"] == 1 and first["results"][0]["state"] == "pending"
     assert len(attempts) == 1
-    assert attempts[0][2] == {"source": "scheduled", "trigger": "recurring-due"}
+    assert attempts[0][2] == {"source": "scheduled", "trigger": "recurring-due", "execution_mode": "automatic"}
     assert run(path, now=NOW + timedelta(seconds=15), submitter=submit)["processed"] == 0
     assert len(attempts) == 1
     result = run(path, now=NOW + timedelta(minutes=2), submitter=submit,
