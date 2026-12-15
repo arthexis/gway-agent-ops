@@ -94,7 +94,7 @@ class McpStdioTests(unittest.TestCase):
         from gway_agent_ops import scheduler
         cases = (
             ("schedule", {"ref": "arthexis/gway-agent-ops#80",
-                          "run_at": "2026-11-20T16:00:00-06:00"},
+                          "run_at": "2026-11-20T16:00:00-06:00", "execution_mode": "automatic"},
              "create", {"schedule_id": "a" * 64}),
             ("schedule_cancel", {"schedule_id": "a" * 64},
              "cancel", {"state": "cancelled"}),
@@ -111,7 +111,7 @@ class McpStdioTests(unittest.TestCase):
                                  expected)
                 if name == "schedule":
                     action.assert_called_once_with(arguments["ref"], arguments["run_at"],
-                                                   request_at=None)
+                                                   request_at=None, execution_mode="automatic")
                 else:
                     action.assert_called_once_with(arguments["schedule_id"])
 
@@ -119,7 +119,7 @@ class McpStdioTests(unittest.TestCase):
         from gway_agent_ops import recurring_store
         definition_id = "a" * 64
         cases = (
-            ("recurring_create", {"ref": "arthexis/ocpp-csms#346", "every": "1h"},
+            ("recurring_create", {"ref": "arthexis/ocpp-csms#346", "every": "1h", "execution_mode": "automatic"},
              "define", {"id": definition_id}),
             ("recurring_get", {"definition_id": definition_id},
              "get", {"id": definition_id}),
@@ -141,7 +141,7 @@ class McpStdioTests(unittest.TestCase):
         invalid = mcp_stdio.handle({"jsonrpc": "2.0", "id": 6,
             "method": "tools/call",
             "params": {"name": "recurring_create", "arguments": {
-                "ref": "arthexis/ocpp-csms#346", "every": 123}}})
+                "ref": "arthexis/ocpp-csms#346", "every": 123, "execution_mode": "automatic"}}})
         self.assertTrue(invalid["result"]["isError"])
 
     def test_submit_missing_arguments_cannot_be_called(self):
@@ -211,13 +211,13 @@ if __name__ == "__main__":
 
 def test_transport_trace_is_separate_from_caller_arguments():
     rid = "a"*32
-    args = {"ref":"arthexis/example#1", "at":"2026-10-13T15:00:00Z"}
+    args = {"ref":"arthexis/example#1", "at":"2026-10-13T15:00:00Z", "execution_mode":"automatic"}
     request = {"jsonrpc":"2.0","id":rid,"method":"tools/call",
                "params":{"name":"submit","arguments":args}}
     with patch.object(mcp_stdio,"issue_submit",return_value={"state":"requested"}) as submit:
         result = mcp_stdio.handle(request)
         submit.assert_called_once_with(args["ref"],args["at"],source="remote-api",
-                                        trigger="mcp-submit",trace_id=rid)
+                                        trigger="mcp-submit",execution_mode="automatic",trace_id=rid)
     assert json.loads(result["result"]["content"][0]["text"])["mcp_trace_id"] == rid
     request["params"]["arguments"] = {**args, "trace_id":"b"*32}
     with patch.object(mcp_stdio,"issue_submit") as submit:

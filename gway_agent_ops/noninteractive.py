@@ -2,6 +2,17 @@
 from pathlib import Path
 import tomllib
 
+EXECUTION_MODE = "automatic"
+EXECUTION_MODE_SCHEMA = {"type": "string", "enum": [EXECUTION_MODE]}
+
+
+def require_execution_mode(value):
+    """Managed execution mode is an explicit selection, never an authority grant."""
+    if type(value) is not str or value != EXECUTION_MODE:
+        raise ValueError("invalid_execution_mode")
+    return value
+
+
 INSTRUCTION = (
     "AgentOps execution is fully non-interactive. Complete the authorized task "
     "autonomously; never ask for approval, confirmation, clarification or operator "

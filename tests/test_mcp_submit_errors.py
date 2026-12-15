@@ -16,7 +16,7 @@ class SubmitErrorTests(unittest.TestCase):
                     response = handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                        "params": {"name": "submit", "arguments": {
                                            "ref": "arthexis/gway-agent-ops#68",
-                                           "at": "2026-11-07T22:21:30Z"}}})
+                                           "at": "2026-11-07T22:21:30Z", "execution_mode": "automatic"}}})
                 result = response["result"]
                 self.assertTrue(result["isError"])
                 self.assertEqual(json.loads(result["content"][0]["text"]), {"error": code})
@@ -27,7 +27,7 @@ class SubmitErrorTests(unittest.TestCase):
             response = handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                "params": {"name": "submit", "arguments": {
                                    "ref": "arthexis/gway-agent-ops#68",
-                                   "at": "2026-11-07T22:21:30Z"}}})
+                                   "at": "2026-11-07T22:21:30Z", "execution_mode": "automatic"}}})
         self.assertEqual(json.loads(response["result"]["content"][0]["text"]),
                          {"error": "provider_unavailable"})
 

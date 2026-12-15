@@ -39,7 +39,7 @@ def lab(tmp_path, monkeypatch):
             return nonblocking.submit(*args, **kwargs, state_dir=tmp_path, runner=runner)
         with patch.object(mcp_stdio, "issue_submit", local):
             reply = mcp_stdio.handle({"jsonrpc": "2.0", "id": trace, "method": "tools/call",
-                                       "params": {"name": "submit", "arguments": {"ref": ref, "at": AT}}})
+                                       "params": {"name": "submit", "arguments": {"ref": ref, "at": AT, "execution_mode": "automatic"}}})
         return json.loads(reply["result"]["content"][0]["text"])
 
     def tick(*, at=NOW, remaining=90, supervisor=runner, maintenance=lambda: False):

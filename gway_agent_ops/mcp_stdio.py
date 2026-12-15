@@ -14,6 +14,7 @@ from pathlib import Path
 from .admission_status import status as admission_status
 from .codex_budget import read_display_budgets as read_budgets
 from .contracts import status_data
+from .noninteractive import EXECUTION_MODE_SCHEMA, require_execution_mode
 from .executor import ExecutionError, preview as issue_preview
 from .issue_views import list_issue_page, list_issues
 from .github_issues import IssueRejected
@@ -137,6 +138,13 @@ TOOLS += tuple({
         "additionalProperties":False},
     "annotations":{"readOnlyHint":op=="status"}
 } for op in ("open","status","renew","close"))
+MODE_TOOLS = frozenset({"submit", "schedule", "recurring_create", "preview"})
+TOOLS = tuple(
+    {**tool, "inputSchema": {**tool["inputSchema"],
+        "properties": {**tool["inputSchema"]["properties"],
+                       "execution_mode": EXECUTION_MODE_SCHEMA},
+        "required": [*tool["inputSchema"].get("required", ()), "execution_mode"]}}
+    if tool["name"] in MODE_TOOLS else tool for tool in TOOLS)
 SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 
 
@@ -146,7 +154,11 @@ def call_tool(name, args, *, trace_id=None):
     schema = SCHEMAS.get(name)
     if schema is None or type(args) is not dict:
         raise ValueError("invalid_tool")
-    if not set(schema.get("required", ())).issubset(args) or not set(args).issubset(schema.get("properties", {})):
+    if not set(args).issubset(schema.get("properties", {})):
+        raise ValueError("invalid_arguments")
+    if name in MODE_TOOLS:
+        require_execution_mode(args.get("execution_mode"))
+    if not set(schema.get("required", ())).issubset(args):
         raise ValueError("invalid_arguments")
     if "ref" in args and (type(args["ref"]) is not str or not REF.fullmatch(args["ref"])):
         raise ValueError("invalid_issue_ref")
@@ -196,12 +208,13 @@ def call_tool(name, args, *, trace_id=None):
         data["coordination"] = coordination_status()
         return data
     if name == "preview":
-        return issue_preview(args["ref"])
+        return {**issue_preview(args["ref"]), "execution_mode": args["execution_mode"]}
     if name == "submit":
         if type(args["at"]) is not str:
             raise ValueError("invalid_timestamp")
         return issue_submit(args["ref"], args["at"],
                             source="remote-api", trigger="mcp-submit",
+                            execution_mode=args["execution_mode"],
                             **({"trace_id": trace_id} if trace_id else {}))
     if name == "reservation_cancel":
         if type(args["at"]) is not str:
@@ -215,6 +228,7 @@ def call_tool(name, args, *, trace_id=None):
             if type(args["run_at"]) is not str:
                 raise ValueError("invalid_run_at")
             return scheduler.create(args["ref"], args["run_at"], request_at=args.get("at"),
+                                    execution_mode=args["execution_mode"],
                                     **({"trace_id": trace_id} if trace_id else {}))
         if name == "scheduled_list":
             return scheduler.list_schedule_page(**args) if args else {"schedules": scheduler.list_schedules()}
@@ -234,7 +248,8 @@ def call_tool(name, args, *, trace_id=None):
             return recurring_store.define(args["ref"], args["every"],
                 title_prefix=args.get("title_prefix"), title_regex=args.get("title_regex"),
                 max_runs=args.get("max_runs", 100),
-                no_progress_limit=args.get("no_progress_limit", 3))
+                no_progress_limit=args.get("no_progress_limit", 3),
+                execution_mode=args["execution_mode"])
         if name == "recurring_list":
             if args:
                 if "section" not in args:
@@ -281,7 +296,7 @@ _SAFE_CODES = frozenset({
     "workspace_session_invalid", "workspace_session_not_enabled", "workspace_session_not_active",
     "workspace_session_request_changed", "workspace_session_retired", "workspace_session_ttl_invalid",
     "workspace_session_identity_conflict", "workspace_session_history_full",
-    "invalid_definition_id", "definition_not_found", "invalid_max_runs",
+    "invalid_execution_mode", "invalid_definition_id", "definition_not_found", "invalid_max_runs",
     "invalid_no_progress_limit", "recurring_cancelled", "recurring_identity_conflict",
 })
 

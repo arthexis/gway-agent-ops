@@ -120,7 +120,8 @@ def _ensure(db):
                       ("next_attempt_at", "TEXT"),
                       ("quota_attempts", "INTEGER NOT NULL DEFAULT 0"),
                       ("first_deferred_at", "TEXT"),
-                      ("last_attempt_at", "TEXT"), ("schedule_trace_id", "TEXT")):
+                      ("last_attempt_at", "TEXT"), ("schedule_trace_id", "TEXT"),
+                      ("execution_mode", "TEXT NOT NULL DEFAULT 'automatic'")):
         if name not in names:
             db.execute("ALTER TABLE schedules ADD COLUMN " + name + " " + ddl)
     db.execute("CREATE INDEX IF NOT EXISTS schedules_due ON schedules(state,run_at)")
@@ -146,7 +147,9 @@ def _validate_issue(ref, resolver=None):
     return data
 
 
-def create(ref, run_at, *, request_at=None, ledger_path=None, actor=None, now=None, resolver=None, trace_id=None):
+def create(ref, run_at, *, request_at=None, ledger_path=None, actor=None, now=None, resolver=None, trace_id=None, execution_mode="automatic"):
+    from .noninteractive import require_execution_mode
+    require_execution_mode(execution_mode)
     import re
     if trace_id is not None and (type(trace_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", trace_id)):
         raise ValueError("invalid_trace_id")
@@ -174,12 +177,13 @@ def create(ref, run_at, *, request_at=None, ledger_path=None, actor=None, now=No
                 parse_run_at(run_at, now=current)
                 stamp = _utc_now()
                 db.execute("""INSERT INTO schedules
-                    (schedule_id,issue,run_at,dispatch_at,actor,approval_event_id,state,created_at,updated_at,schedule_trace_id)
-                    VALUES(?,?,?,?,?, ?,'scheduled',?,?,?)""",
-                    (identity, ref, due, dispatch_at, principal, approval, stamp, stamp, trace_id))
+                    (schedule_id,issue,run_at,dispatch_at,actor,approval_event_id,state,created_at,updated_at,schedule_trace_id,execution_mode)
+                    VALUES(?,?,?,?,?, ?,'scheduled',?,?,?,?)""",
+                    (identity, ref, due, dispatch_at, principal, approval, stamp, stamp, trace_id, execution_mode))
             else:
                 if (record["issue"] != ref or record["run_at"] != due
-                        or record["approval_event_id"] != approval):
+                        or record["approval_event_id"] != approval
+                        or record["execution_mode"] != execution_mode):
                     raise ValueError("schedule_identity_conflict")
             db.execute("COMMIT")
         except BaseException:
@@ -307,6 +311,8 @@ def tick(*, ledger_path=None, now=None, resolver=None, submitter=None, budget_re
                 record = dict(candidate)
                 try:
                     _approved(db, record["issue"], expected=record["approval_event_id"])
+                    from .noninteractive import require_execution_mode
+                    require_execution_mode(record["execution_mode"])
                 except ValueError:
                     db.execute("""UPDATE schedules SET state='blocked',receipt=?,updated_at=?
                         WHERE schedule_id=? AND state='scheduled'""",

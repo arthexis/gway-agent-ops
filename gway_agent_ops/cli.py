@@ -53,6 +53,7 @@ def build_parser():
     audit_parser.add_argument("--json", action="store_true")
     submission = sub.add_parser("submit", help="Request a trusted issue without waiting for execution")
     submission.add_argument("ref")
+    submission.add_argument("--execution-mode", required=True, choices=("automatic",))
     submission.add_argument("--at", required=True)
     submission.add_argument("--origin", choices=("direct-cli", "remote-api"), default="direct-cli")
     submission.add_argument("--json", action="store_true")
@@ -100,6 +101,7 @@ def build_parser():
     coordination.add_argument("--json", action="store_true")
     preview_parser = sub.add_parser("preview", help="Read the trusted issue execution prompt without dispatch")
     preview_parser.add_argument("ref")
+    preview_parser.add_argument("--execution-mode", required=True, choices=("automatic",))
     preview_parser.add_argument("--json", action="store_true")
     observation = sub.add_parser("observe", help="Inspect a previously submitted issue and timestamp")
     observation.add_argument("ref")
@@ -146,6 +148,7 @@ def build_parser():
     registry.add_argument("--sync", action="store_true", help="Read installed gway-remote deploy-targets export")
     schedule = sub.add_parser("schedule", help="Persist a one-shot future execution; does not run Codex")
     schedule.add_argument("ref")
+    schedule.add_argument("--execution-mode", required=True, choices=("automatic",))
     schedule.add_argument("--run-at", required=True)
     schedule.add_argument("--at", help="Frozen submission identity for idempotent transport retries")
     schedule.add_argument("--json", action="store_true")
@@ -174,6 +177,7 @@ def build_parser():
     recurring = sub.add_parser("schedule-recurring",
                                help="Define PAUSED recurring issue schedule; opt in with recurring-resume")
     recurring.add_argument("ref")
+    recurring.add_argument("--execution-mode", required=True, choices=("automatic",))
     recurring.add_argument("--every", required=True)
     recurring.add_argument("--until", choices=("closed",), required=True)
     selector = recurring.add_mutually_exclusive_group()
@@ -373,7 +377,7 @@ def main(argv=None):
         from . import scheduler
         try:
             if args.command == "schedule":
-                data = scheduler.create(args.ref, args.run_at, request_at=args.at)
+                data = scheduler.create(args.ref, args.run_at, request_at=args.at, execution_mode=args.execution_mode)
             elif args.command == "schedule-list":
                 data = {"schedules": scheduler.list_schedules()}
             elif args.command == "schedule-show":
@@ -549,7 +553,8 @@ def main(argv=None):
             if args.command == "schedule-recurring":
                 data = recurring_store.define(args.ref, args.every,
                     title_prefix=args.title_prefix, title_regex=args.title_regex,
-                    max_runs=args.max_runs, no_progress_limit=args.no_progress_limit)
+                    max_runs=args.max_runs, no_progress_limit=args.no_progress_limit,
+                    execution_mode=args.execution_mode)
             elif args.command == "recurring-list":
                 data = recurring_store.snapshot(path=recurring_store.default_ledger_path())
             elif args.command == "recurring-show":
@@ -658,7 +663,7 @@ def main(argv=None):
         from .nonblocking import submit
         from .github_issues import IssueRejected
         try:
-            data = submit(args.ref, args.at,
+            data = submit(args.ref, args.at, execution_mode=args.execution_mode,
                           source=args.origin, trigger=("authenticated-agent-issue"
                           if args.origin == "remote-api" else "cli-submit"))
             result = envelope("submit", "ok", data=data)
@@ -833,7 +838,7 @@ def main(argv=None):
         from .executor import preview, ExecutionError
         from .github_issues import IssueRejected
         try:
-            data = preview(args.ref)
+            data = {**preview(args.ref), "execution_mode": args.execution_mode}
             result, code = envelope("preview", "ok", data=data), 0
         except (ValueError, OSError, IssueRejected, ExecutionError):
             result, code = envelope("preview", "error", error={"code": "preview_unavailable", "message": "Trusted prompt unavailable"}), 1

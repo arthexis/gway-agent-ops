@@ -82,3 +82,19 @@ the unchanged baseline; the five failures concern the prior static AgentOps
 catalog and repository/runtime policy mocks, not a changed receipt schema.
 Android Gradle tests could not be executed on the development node (no Gradle).
 No consumer protocol change or deployment is required for this increment.
+
+## Structured assignment mode (Arthexis #791)
+
+New MCP submit, preview, schedule and recurring-create calls and their public
+CLI equivalents require an explicit automatic mode. It is a mechanism, not
+an authority grant. Existing scope, real prerequisites, security denials and
+revocation remain binding. Never route a denied operation through another
+executor. Report blockers and complete independent permitted work.
+
+New request journals and schedule/recurring definitions retain the mode.
+Historical managed records lacked this field but already used the automatic
+noninteractive path; their identities and authorization remain unchanged.
+Native pickup and managed continuations use the existing automatic policy.
+Independent interactive terminals remain separate. Coordinate the required
+schema change with Remote's HTTP adapter and Android client; older assignment
+clients fail closed. Read-only observation and cancellation are unchanged.

@@ -69,6 +69,8 @@ def _schema(db):
             SELECT id,repository,issue,title_prefix,every_seconds,state,created_at,created_at
             FROM recurring_definitions_v1""")
         db.execute("DROP TABLE recurring_definitions_v1")
+    if "execution_mode" not in {row[1] for row in db.execute("PRAGMA table_info(recurring_definitions)")}:
+        db.execute("ALTER TABLE recurring_definitions ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'automatic'")
     db.execute("""CREATE TABLE IF NOT EXISTS recurring_issue_state (
         definition_id TEXT NOT NULL REFERENCES recurring_definitions(id),
         issue TEXT NOT NULL, next_due TEXT NOT NULL, last_invocation_at TEXT,
@@ -136,8 +138,10 @@ def _open(path):
 
 
 def define(target, every, *, title_prefix=None, title_regex=None, max_runs=100,
-           no_progress_limit=3, path=None, now=None):
+           no_progress_limit=3, path=None, now=None, execution_mode="automatic"):
     """Idempotently create a PAUSED definition; no recurring execution yet."""
+    from .noninteractive import require_execution_mode
+    require_execution_mode(execution_mode)
     policy = RecurringPolicy.parse(target, every, title_prefix=title_prefix,
                                    title_regex=title_regex)
     if type(max_runs) is not int or not 1 <= max_runs <= 1000:
@@ -152,18 +156,19 @@ def define(target, every, *, title_prefix=None, title_regex=None, max_runs=100,
             _schema(db)
             db.execute("""INSERT OR IGNORE INTO recurring_definitions
                 (id,repository,issue,title_prefix,title_regex,every_seconds,
-                 max_runs,no_progress_limit,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                 max_runs,no_progress_limit,created_at,updated_at,execution_mode)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                 (identity, policy.repository, policy.issue, policy.title_prefix,
                  policy.title_regex, int(policy.every.total_seconds()),
-                 max_runs, no_progress_limit, stamp, stamp))
+                 max_runs, no_progress_limit, stamp, stamp, execution_mode))
             row = db.execute("SELECT * FROM recurring_definitions WHERE id=?", (identity,)).fetchone()
             if (row["repository"] != policy.repository or row["issue"] != policy.issue
                     or row["title_prefix"] != policy.title_prefix
                     or row["title_regex"] != policy.title_regex
                     or row["every_seconds"] != int(policy.every.total_seconds())
                     or row["max_runs"] != max_runs
-                    or row["no_progress_limit"] != no_progress_limit):
+                    or row["no_progress_limit"] != no_progress_limit
+                    or row["execution_mode"] != execution_mode):
                 raise ValueError("recurring_identity_conflict")
             _audit(db, identity, None, "created", stamp) if db.execute(
                 "SELECT COUNT(*) FROM recurring_audit WHERE definition_id=?", (identity,)

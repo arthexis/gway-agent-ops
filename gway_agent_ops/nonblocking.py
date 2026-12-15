@@ -198,7 +198,10 @@ def _case_variant_owned(root, ref, at):
 def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = None,
            state_dir: Path | None = None, runner=subprocess.run,
            source: str = "direct-cli", trigger: str = "cli-submit",
-           pickup_preflight=None, trace_id=None, schedule_trace_id=None) -> dict:
+           pickup_preflight=None, trace_id=None, schedule_trace_id=None,
+           execution_mode="automatic") -> dict:
+    from .noninteractive import require_execution_mode
+    require_execution_mode(execution_mode)
     import re
     for correlation in (trace_id, schedule_trace_id):
         if correlation is not None and (type(correlation) is not str or not re.fullmatch(r"[0-9a-f]{32}", correlation)):
@@ -246,6 +249,8 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
             if (type(existing) is not dict
                     or existing.get("issue") != ref or existing.get("at") != at):
                 raise ValueError("invalid request journal")
+            # Legacy managed journals already used the automatic-only contract.
+            require_execution_mode(existing.get("execution_mode", "automatic"))
             if _is_explicit(existing) and (source, trigger) in EXPLICIT:
                 observed = observe(ref, at, state_dir=root)
                 if existing["state"] in DEFERRED or observed["state"] in ("released", "preacceptance_failed"):
@@ -290,7 +295,8 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
                 return {"issue": ref, "at": at, "state": reason}
         executable = _launch_prerequisites()
         request_record = {"issue": ref, "at": at, "state": "requested",
-                          "source": source, "trigger": trigger, "submitted_at": timestamp()}
+                          "source": source, "trigger": trigger, "submitted_at": timestamp(),
+                          "execution_mode": execution_mode}
         if scope is not None:
             if (not scoped.continuation.eligible_issue(fresh)
                     or scoped.continuation.policy_digest(fresh)!=scope["policy"]
@@ -347,6 +353,8 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
 
 
 def _launch(ref, at, digest, executable, marker, request_record, runner):
+    from .noninteractive import require_execution_mode
+    require_execution_mode(request_record.get("execution_mode", "automatic"))
     # Systemd owns the lifetime, not the HTTP request or shell session.
     # A request marker is never removed on failure: outcome becomes unknown.
     command = [
@@ -470,6 +478,8 @@ def tick_explicit(*, state_dir=None, runner=subprocess.run, budget_reader=None, 
             if (marker.name != hashlib.sha256((ref + "\n" + at).encode()).hexdigest() + ".json"
                     or not ISSUE.fullmatch(ref) or timestamp(at) != at):
                 raise ValueError("invalid request journal")
+            from .noninteractive import require_execution_mode
+            require_execution_mode(record.get("execution_mode", "automatic"))
             observed = observe(ref, at, state_dir=root)
             if observed["state"] not in (*DEFERRED, "released"):
                 continue
