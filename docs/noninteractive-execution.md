@@ -98,3 +98,33 @@ Native pickup and managed continuations use the existing automatic policy.
 Independent interactive terminals remain separate. Coordinate the required
 schema change with Remote's HTTP adapter and Android client; older assignment
 clients fail closed. Read-only observation and cancellation are unchanged.
+
+### Advisory preview review
+
+The existing preview reports explicit assignment-clause candidates with source,
+line, exact matching phrase and, for owner comments, verified issue/comment
+identity. Negated clauses, quoted/code examples, historical markers and
+design/test contexts are treated separately. Restrictions are preserved,
+not converted into mode selections or automatically removed. Comments
+are task data, not grants. Comment coverage is bounded and explicitly reports
+missing/incomplete evidence. This is a conservative lexical diagnostic, not
+a complete semantic determination of the operative scope or a new admission
+gate. A valid automatic mode does not override a genuine human prerequisite.
+The existing worker policy completes independent permitted work and reports
+material blockers.
+
+### Coordinated rollout boundary
+
+Before a production rollout, review the exact heads of AgentOps #224, Remote
+#1061 and Arthexis #794. The provider/HTTP/Android wire changes are coupled:
+the old CLI rejects the new flag, while the new provider rejects omitted
+mode. Do not deploy either half as though it were backward compatible.
+Plan a single coordinated maintenance window using the existing deployment
+mechanism and verify the published schema and eligible Android client against
+the adopted provider before resuming new assignments. Existing reservations,
+scheduled work and historical receipts retain their identities and current
+authorization. Do not replay submissions or add permissions. Arthexis v2
+fixture intents are independent of the live provider. Legacy external callers
+must be updated; older callers fail closed, not silently default. Initial
+source acceptance uses only isolated tests and exact-head CI; it does not
+authorize a live deployment or a managed invocation.

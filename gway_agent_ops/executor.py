@@ -77,10 +77,12 @@ def build_self_select_prompt(item: dict) -> str:
             "evidence (nonempty array of strings), limitations (string). Do not include secrets.\n" + CONSTRAINTS)
 
 
-def preview(ref: str, *, allowed_repositories: tuple[str, ...] | None = None, resolver=resolve) -> dict:
+def preview(ref: str, *, allowed_repositories: tuple[str, ...] | None = None, resolver=resolve, comment_reader=None) -> dict:
     """Read-only trusted issue prompt; never admits or starts execution."""
     issue = resolver(ref)
-    return {"issue": f'{issue["repository"]}#{issue["number"]}', "url": issue["url"],
+    from .assignment_diagnostics import owner_comments, review
+    reader = comment_reader if comment_reader is not None else (owner_comments if resolver is resolve else None)
+    return {"assignment_diagnostics": review(issue, comment_reader=reader), "issue": f'{issue["repository"]}#{issue["number"]}', "url": issue["url"],
             "prompt": build_issue_prompt(issue), "title": issue["title"]}
 
 
