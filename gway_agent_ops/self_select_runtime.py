@@ -194,7 +194,7 @@ def run(due_at, *, path=None, now=None, budget_reader=budget, discoverer=discove
                 pass
             return overlap(ref, path=path)
 
-        outcome = submitter(ref, at, source="self-select", trigger="four-hour-budget", pickup_preflight=preflight)
+        outcome = submitter(ref, at, source="self-select", trigger="four-hour-budget", pickup_preflight=preflight, execution_mode="automatic")
         state = outcome.get("state", "launch_unconfirmed")
         if state == "requested" and preflight_observation is not None:
             try:

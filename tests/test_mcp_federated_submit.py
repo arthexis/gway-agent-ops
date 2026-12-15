@@ -13,10 +13,10 @@ class FederatedSubmitTests(unittest.TestCase):
     def test_submit_uses_existing_nonblocking_gate(self):
         with patch.object(mcp_stdio, "issue_submit", return_value={"state": "requested"}) as submit:
             self.assertEqual(mcp_stdio.call_tool("submit", {
-                "ref": "arthexis/gway-agent-ops#58", "at": "2026-11-07T20:00:00Z"
+                "ref": "arthexis/gway-agent-ops#58", "at": "2026-11-07T20:00:00Z", "execution_mode": "automatic"
             }), {"state": "requested"})
             submit.assert_called_once_with("arthexis/gway-agent-ops#58",
-                "2026-11-07T20:00:00Z", source="remote-api", trigger="mcp-submit")
+                "2026-11-07T20:00:00Z", source="remote-api", trigger="mcp-submit", execution_mode="automatic")
 
     def test_invalid_submit_is_rejected_before_dispatch(self):
         with patch.object(mcp_stdio, "issue_submit") as submit:

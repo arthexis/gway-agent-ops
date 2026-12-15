@@ -220,6 +220,8 @@ def _claim(definition, issue, *, now, path):
 
 
 def _dispatch(definition, issue, *, now, resolver, submitter, observer, path, budget_reader):
+    from .noninteractive import require_execution_mode
+    require_execution_mode(definition.get("execution_mode", "automatic"))
     did, ref, stamp = definition["id"], issue["ref"], _stamp(now)
     if not _budget_allowed(budget_reader()):
         return {"issue": ref, "state": "budget_deferred"}
@@ -243,7 +245,8 @@ def _dispatch(definition, issue, *, now, resolver, submitter, observer, path, bu
                 try:
                     _approved(db, ref, expected=claim["approval_event_id"])
                     result = submitter(ref, claim["claim_at"],
-                                       source="scheduled", trigger="recurring-due")
+                                       source="scheduled", trigger="recurring-due",
+                                       execution_mode=definition["execution_mode"])
                     db.execute("COMMIT")
                 except BaseException:
                     db.execute("ROLLBACK")

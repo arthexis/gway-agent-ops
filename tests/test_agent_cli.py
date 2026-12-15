@@ -41,7 +41,7 @@ class AgentCliTests(unittest.TestCase):
         from gway_agent_ops.github_issues import IssueRejected
         with patch("gway_agent_ops.nonblocking.submit", side_effect=IssueRejected("invalid_issue_labels")):
             with contextlib.redirect_stdout(io.StringIO()) as response:
-                rc = main(["submit", "owner/repo#2", "--at", "2026-10-21T20:17:23Z", "--json"])
+                rc = main(["submit", "owner/repo#2", "--at", "2026-10-21T20:17:23Z", "--execution-mode", "automatic", "--json"])
         self.assertEqual(rc, 1)
         self.assertIn("invalid_issue_labels", response.getvalue())
     def test_bad_ref_exit_code(self):

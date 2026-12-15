@@ -437,7 +437,7 @@ def test_unavailable_quota_persists_deferred_identity_and_recovers(ledger, budge
     final = scheduler.tick(ledger_path=ledger, now=due + timedelta(minutes=5),
                            resolver=trusted, submitter=submit)
     assert final["results"][0]["state"] == "requested"
-    assert calls == [(REF, row["dispatch_at"], {"source": "scheduled", "trigger": "scheduler-due"})]
+    assert calls == [(REF, row["dispatch_at"], {"source": "scheduled", "trigger": "scheduler-due", "execution_mode": "automatic"})]
     assert scheduler.get(row["schedule_id"], ledger_path=ledger)["next_attempt_at"] is None
     assert scheduler.tick(ledger_path=ledger, now=due + timedelta(minutes=10),
                           resolver=trusted, submitter=forbid)["processed"] == 0

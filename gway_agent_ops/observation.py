@@ -236,6 +236,8 @@ def _provenance(root: Path, ref: str, at: str) -> dict:
         return {}
     fields = {key: record[key] for key in ("source", "trigger", "submitted_at", "submission_trace_id", "schedule_trace_id")
               if isinstance(record.get(key), str)}
+    if record.get("execution_mode") == "automatic":
+        fields["execution_mode"] = "automatic"
     if record.get("coordination_mode") == "node-local":
         fields["admission_owner"] = "node"
     return fields

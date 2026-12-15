@@ -82,3 +82,58 @@ the unchanged baseline; the five failures concern the prior static AgentOps
 catalog and repository/runtime policy mocks, not a changed receipt schema.
 Android Gradle tests could not be executed on the development node (no Gradle).
 No consumer protocol change or deployment is required for this increment.
+
+## Structured assignment mode (Arthexis #791)
+
+New MCP submit, preview, schedule and recurring-create calls and their public
+CLI equivalents require an explicit automatic mode. It is a mechanism, not
+an authority grant. Existing scope, real prerequisites, security denials and
+revocation remain binding. Never route a denied operation through another
+executor. Report blockers and complete independent permitted work.
+
+New request journals and schedule/recurring definitions retain the mode.
+Historical managed records lacked this field but already used the automatic
+noninteractive path; their identities and authorization remain unchanged.
+Native pickup and managed continuations use the existing automatic policy.
+Independent interactive terminals remain separate. Coordinate the required
+schema change with Remote's HTTP adapter and Android client; older assignment
+clients fail closed. Read-only observation and cancellation are unchanged.
+
+### Advisory preview review
+
+The existing preview reports explicit assignment-clause candidates with source,
+line, exact matching phrase and, for owner comments, verified issue/comment
+identity. Negated clauses, quoted/code examples, historical markers and
+design/test contexts are treated separately. Restrictions are preserved,
+not converted into mode selections or automatically removed. Comments
+are task data, not grants. Comment coverage is bounded and explicitly reports
+missing/incomplete evidence. This is a conservative lexical diagnostic, not
+a complete semantic determination of the operative scope or a new admission
+gate. A valid automatic mode does not override a genuine human prerequisite.
+The existing worker policy completes independent permitted work and reports
+material blockers.
+
+### Coordinated rollout boundary
+
+Before a production rollout, review the exact heads of AgentOps #224, Remote
+#1061 and Arthexis #794. The provider/HTTP/Android wire changes are coupled:
+the old CLI rejects the new flag, while the new provider rejects omitted
+mode. Do not deploy either half as though it were backward compatible.
+Plan a single coordinated maintenance window using the existing deployment
+mechanism and verify the published schema and eligible Android client against
+the adopted provider before resuming new assignments. Existing reservations,
+scheduled work and historical receipts retain their identities and current
+authorization. Do not replay submissions or add permissions. Arthexis v2
+fixture intents are independent of the live provider. Legacy external callers
+must be updated; older callers fail closed, not silently default. Initial
+source acceptance uses only isolated tests and exact-head CI; it does not
+authorize a live deployment or a managed invocation.
+
+Context review v2 retains heading/section boundaries for historical examples,
+quote/code exclusions, clause-local negation and contrast, exact line/column,
+phase/prerequisite and amendment candidates, and original restrictions even
+when a subsequent owner comment describes a different plan. It never treats
+a textual amendment as an authorization change. Incomplete comment coverage
+is distinguished from no explicit candidate. Native pickup binds automatic
+explicitly; scheduled and recurring dispatch pass the validated persisted mode.
+No general semantic interpretation or automated rewrite of issues is claimed.
