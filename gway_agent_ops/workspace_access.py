@@ -62,8 +62,10 @@ def writer(repository, *, actor, root=None, token=None, checkout=None):
             _available(root, repository)
             from .repository_leases import authorize_writer
             authorize_writer(root, repository, token, checkout=checkout)
+            from .writer_reconciliation import process_identity
             background._atomic(record, {"schema": 1, "repository": repository,
-                "actor": actor, "started_at": timestamp(), "pid": os.getpid()})
+                "actor": actor, "started_at": timestamp(), "pid": os.getpid(),
+                "process_identity": process_identity(os.getpid())})
         except BaseException:
             os.close(fd)
             raise
