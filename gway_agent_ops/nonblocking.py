@@ -85,12 +85,14 @@ _COORDINATION_FAILURE = (OSError, ValueError, RuntimeError, sqlite3.Error)
 
 
 def _local_admission(root, ref, at, source):
-    from .capacity import capacity, issue_mode, locked, unresolved, repo_lock, same_scope, task_lock
+    from .capacity import capacity, issue_mode, locked, unresolved, repo_lock, same_scope, task_lock, writer_record_present
     scoped = issue_mode()
     from .continuation import pending_repo, incoming
 
     if locked(root / "execution.lock"):
         return {"reason": "legacy_executor_active"}
+    if writer_record_present(root, ref):
+        return {"reason": "repository_active"}
     from .repository_leases import present as repository_lease_present
     if locked(task_lock(root, ref)) or locked(repo_lock(root, ref)) or repository_lease_present(root, ref):
         return {"reason": "repository_active"}
