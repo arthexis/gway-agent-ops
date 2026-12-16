@@ -3,8 +3,10 @@
 No task execution, network, recovery, release or new lock namespace.
 Hold the existing submission lock and known writer locks. This only covers
 cooperating dispatch/workspace/lease entrypoints at the same owner/root.
-Background task registry, uninstrumented writers and process cleanup require
-separate proof; never treat this as production backup admission.
+The held owner context also checks background tasks and known process cleanup.
+It protects the selected AgentOps state/workspace capture group. Compatible
+writers to unrelated resources need not be excluded; this is not proof of a
+system-wide write fence or production backup admission.
 """
 from contextlib import contextmanager, ExitStack
 import fcntl
@@ -185,6 +187,8 @@ def held_owner_boundary(root, background_root):
     The caller must be the installed owner and independently prove the
     canonical roots. A scheduled but not yet launched task is not idle.
     Uninstrumented shell writers and detached descendants remain outside proof.
+Defer if they affect a required protected resource without a verified capture
+contract; no global writer-exclusion requirement is imposed.
     """
     from .background import ID, TERMINAL
     background_root = Path(background_root)
