@@ -1,0 +1,76 @@
+"""Only disposable lock/receipt fixtures; never dispatch work."""
+import fcntl
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from gway_agent_ops import maintenance_boundary as boundary
+
+
+class MaintenanceBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root = Path(t.name)
+        (self.root/"requests").mkdir(mode=0o700)
+        self.gate = self.root/"requests/submission.lock"
+        self.gate.touch(mode=0o600)
+        self.writer = self.root/"execution-repo-fixture.lock"
+        self.writer.touch(mode=0o600)
+
+    def test_holds_original_locks_for_context(self):
+        with boundary.held_dispatch_boundary(self.root) as proof:
+            self.assertTrue(proof["dispatch_gate_held"])
+            self.assertFalse(proof["backup_admitted"])
+            self.assertFalse(proof["background_covered"])
+            for path in (self.gate,self.writer):
+                with path.open("r+") as f:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        with self.gate.open("r+") as f:
+            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+
+    def test_busy_writer_never_yields(self):
+        with self.writer.open("r+") as f:
+            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                with boundary.held_dispatch_boundary(self.root):
+                    self.fail("busy writer admitted")
+
+    def test_capacity_release_is_not_terminal(self):
+        record = self.root/"requests/fixture.json"
+        record.write_text(json.dumps({"issue":"arthexis/fixture#1","at":"2026-12-16T00:00:00Z"}))
+        record.chmod(0o600)
+        with patch.object(boundary,"observe",return_value={"capacity_state":"released","execution_terminal":False}):
+            with self.assertRaisesRegex(ValueError,"unresolved dispatch"):
+                with boundary.held_dispatch_boundary(self.root):
+                    self.fail("unresolved receipt admitted")
+        with patch.object(boundary,"observe",return_value={"execution_terminal":True}):
+            with boundary.held_dispatch_boundary(self.root):
+                self.assertTrue(record.exists())
+
+    def test_lease_record_and_missing_gate_fail_closed(self):
+        folder = self.root/"distributed-leases"
+        folder.mkdir(mode=0o700)
+        (folder/"fixture.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError,"lease evidence"):
+            with boundary.held_dispatch_boundary(self.root):
+                self.fail("lease admitted")
+        self.gate.unlink()
+        with self.assertRaises(FileNotFoundError):
+            with boundary.held_dispatch_boundary(self.root):
+                self.fail("missing lock admitted")
+        self.assertFalse(self.gate.exists())
+
+    def test_unsafe_lock_rejected(self):
+        self.writer.unlink()
+        self.writer.symlink_to(self.gate)
+        with self.assertRaises(OSError):
+            with boundary.held_dispatch_boundary(self.root):
+                self.fail("symlink accepted")
+
+
+if __name__ == "__main__":
+    unittest.main()
