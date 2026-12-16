@@ -66,7 +66,7 @@ def _check_records(root):
             raise ValueError("unresolved dispatch evidence")
     # Presence of a lease record is conservative even if expired. A trusted
     # owner must reconcile through existing APIs before a maintenance attempt.
-    for name in ("repository-leases","distributed-leases","reservation-adapter"):
+    for name in ("repository-leases","distributed-leases","reservation-adapter","workspace-writers"):
         folder = root/name
         if os.path.lexists(folder):
             _private_directory(folder,create=False)
@@ -92,4 +92,44 @@ def held_dispatch_boundary(root):
         _check_records(root)
         yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
                "dispatch_records_terminal":True,"background_covered":False,
+               "external_writers_covered":False,"backup_admitted":False}
+
+
+@contextmanager
+def held_owner_boundary(root, background_root):
+    """Compose existing dispatch and background locks, not a new authority.
+
+    The caller must be the installed owner and independently prove the
+    canonical roots. A scheduled but not yet launched task is not idle.
+    Uninstrumented shell writers and detached descendants remain outside proof.
+    """
+    from .background import ID, TERMINAL
+    background_root = Path(background_root)
+    if not background_root.is_absolute():
+        raise ValueError("absolute background root required")
+    _private_directory(background_root,create=False)
+    with held_dispatch_boundary(root) as dispatch, ExitStack() as locks:
+        # Existing scheduler ordering: registry -> worker -> task record.
+        locks.enter_context(_existing_lock(background_root/"registry.lock"))
+        locks.enter_context(_existing_lock(background_root/"worker.lock"))
+        paths = sorted(background_root.iterdir())
+        if len(paths)>1024:
+            raise ValueError("background evidence bound exceeded")
+        for path in paths:
+            if path.name in ("registry.lock","worker.lock"):
+                continue
+            if not ID.fullmatch(path.name):
+                raise ValueError("unknown background state")
+            _private_directory(path,create=False)
+            locks.enter_context(_existing_lock(path/"record.lock"))
+            row = json.loads(_read(path/"record.json"))
+            if (type(row) is not dict or row.get("task_id") != path.name
+                    or row.get("state") not in TERMINAL):
+                raise ValueError("unresolved background task")
+            # A historical launch requires independently verified cleanup.
+            # Current owner receipts do not universally provide that evidence.
+            if row.get("launch_attempts",0) != 0 or row.get("compute_started"):
+                raise ValueError("background launch cleanup not proven")
+        yield {**dispatch,"background_covered":True,
+               "cooperating_workspace_writers_covered":True,
                "external_writers_covered":False,"backup_admitted":False}
