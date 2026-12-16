@@ -67,7 +67,7 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
     gate_path = requests / "submission.lock"
     if gate_path.is_symlink():
         raise ValueError("unsafe submission lock")
-    from .capacity import capacity, issue_mode, locked, repo_lock, same_scope, task_lock, unresolved
+    from .capacity import capacity, issue_mode, locked, repo_lock, same_scope, task_lock, unresolved, writer_record_present
     scoped = issue_mode()
     lock_path = task_lock(directory, issue)
     if lock_path.is_symlink():
@@ -91,6 +91,8 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
             raise Busy("another invocation is using this repository") from exc
         if scoped and locked(repo_lock(directory, issue)):
             raise Busy("repository-wide writer is active")
+        if writer_record_present(directory, issue):
+            raise Busy("repository writer reconciliation required")
         from .repository_leases import present as repository_lease_present
         if repository_lease_present(directory, issue):
             raise Busy("repository has an external durable lease")
