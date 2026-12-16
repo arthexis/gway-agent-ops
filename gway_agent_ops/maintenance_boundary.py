@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 
 from .dispatch import _private_directory
 from .observation import observe
@@ -95,6 +96,66 @@ def held_dispatch_boundary(root):
                "external_writers_covered":False,"backup_admitted":False}
 
 
+def _terminal_compute_cleanup(row, task_id):
+    """Reuse the owner's authenticated-by-local-state compute receipt.
+
+    The receipt's integrity is not independent provenance. Require a fresh
+    read-only manager observation and an extant empty unit cgroup as well.
+    An unloaded unit or absent cgroup is intentionally not proof.
+    """
+    from .background_compute import verify_receipt
+    from .background import systemd_user_environment
+    if row.get("operation") != "compute":
+        raise ValueError("noncompute launch cleanup not proven")
+    verify_receipt(row, task_id)
+    if row.get("compute_receipt",{}).get("cleanup_verified") is not True:
+        raise ValueError("compute cleanup not proven")
+    unit = "gway-background-" + task_id + ".service"
+    args = ["systemctl","--user","show",unit,
+            "--property=Id,LoadState,ActiveState,MainPID,ControlGroup,KillMode,NoNewPrivileges"]
+    def observation():
+        result = subprocess.run(args,env=systemd_user_environment(),capture_output=True,
+                                text=True,timeout=5,check=True)
+        if len(result.stdout)>16384:
+            raise ValueError("unit observation exceeds bound")
+        rows = [line.split("=",1) for line in result.stdout.splitlines() if line]
+        values = dict(rows)
+        if len(rows)!=len(values):
+            raise ValueError("duplicate unit properties")
+        if (values.get("Id")!=unit or values.get("LoadState")!="loaded"
+                or values.get("ActiveState") not in ("inactive","failed")
+                or values.get("MainPID")!="0" or values.get("KillMode")!="control-group"
+                or values.get("NoNewPrivileges")!="yes"):
+            raise ValueError("unit cleanup unconfirmed")
+        group = values.get("ControlGroup","")
+        if (not group.startswith("/") or group.endswith("/") or
+                any(p in ("",".","..") for p in group[1:].split("/"))
+                or Path(group).name!=unit):
+            raise ValueError("unit cgroup identity unavailable")
+        return values,Path("/sys/fs/cgroup")/group[1:]
+    first,group=observation()
+    _empty_unit_cgroup(group)
+    second,rechecked=observation()
+    if first!=second or group!=rechecked:
+        raise ValueError("unit observation changed")
+    _empty_unit_cgroup(group)
+
+
+def _empty_unit_cgroup(group):
+    # No signaling, cleanup mutation or process enumeration outside this unit.
+    if group.resolve(strict=True)!=group:
+        raise ValueError("unsafe cgroup path")
+    before=group.stat()
+    events=(group/"cgroup.events").read_text().splitlines()
+    fields=[line.split() for line in events]
+    values=dict(fields)
+    if len(fields)!=len(values) or values.get("populated")!="0":
+        raise ValueError("unit descendants remain or cannot be observed")
+    after=group.stat()
+    if (before.st_dev,before.st_ino)!=(after.st_dev,after.st_ino):
+        raise ValueError("unit cgroup replaced")
+
+
 @contextmanager
 def held_owner_boundary(root, background_root):
     """Compose existing dispatch and background locks, not a new authority.
@@ -129,7 +190,8 @@ def held_owner_boundary(root, background_root):
             # A historical launch requires independently verified cleanup.
             # Current owner receipts do not universally provide that evidence.
             if row.get("launch_attempts",0) != 0 or row.get("compute_started"):
-                raise ValueError("background launch cleanup not proven")
+                _terminal_compute_cleanup(row,path.name)
         yield {**dispatch,"background_covered":True,
                "cooperating_workspace_writers_covered":True,
+               "known_background_unit_cleanup_verified":True,
                "external_writers_covered":False,"backup_admitted":False}
