@@ -67,9 +67,10 @@ def writer(repository, *, actor, root=None, token=None, checkout=None):
             from .repository_leases import authorize_writer
             authorize_writer(root, repository, token, checkout=checkout)
             from .writer_reconciliation import process_identity
-            background._atomic(record, {"schema": 1, "repository": repository,
+            evidence = {"schema": 1, "repository": repository,
                 "actor": actor, "started_at": timestamp(), "pid": os.getpid(),
-                "process_identity": process_identity(os.getpid())})
+                "process_identity": process_identity(os.getpid())}
+            background._atomic(record, evidence)
         except BaseException:
             os.close(fd)
             raise
@@ -80,10 +81,31 @@ def writer(repository, *, actor, root=None, token=None, checkout=None):
         # Preserve the original identity record for owner reconciliation.
         raise
     else:
-        record.unlink(missing_ok=True)
-        background._sync_dir(records)
+        # Re-enter the original submission gate without waiting. Release
+        # our description, then acquire the exact same inode independently.
+        # A descendant retaining the inherited description keeps it locked.
+        # A raw writer that discarded the descriptor is still outside proof.
+        with background._lock(requests / "submission.lock", nonblocking=True):
+            check = os.open(lock, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                original, candidate, named = os.fstat(fd), os.fstat(check), lock.lstat()
+                if ((original.st_dev, original.st_ino) != (candidate.st_dev, candidate.st_ino)
+                        or (candidate.st_dev, candidate.st_ino) != (named.st_dev, named.st_ino)):
+                    raise ValueError("workspace_writer_lock_replaced")
+                os.close(fd)
+                fd = None
+                fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                named = lock.lstat()
+                if ((candidate.st_dev, candidate.st_ino) != (named.st_dev, named.st_ino)
+                        or background._read(record) != evidence):
+                    raise ValueError("workspace_writer_evidence_changed")
+                record.unlink()
+                background._sync_dir(records)
+            finally:
+                os.close(check)
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
 
 
 def run(repository, command, *, actor, cwd=None, root=None, runner=subprocess.run, token=None):
