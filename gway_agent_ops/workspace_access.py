@@ -60,6 +60,10 @@ def writer(repository, *, actor, root=None, token=None, checkout=None):
             background._private_file(lock)
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             _available(root, repository)
+            # A free flock does not prove detached descendants have stopped.
+            # Never overwrite prior writer evidence with a new admission.
+            if os.path.lexists(record):
+                raise ValueError("workspace_writer_reconciliation_required")
             from .repository_leases import authorize_writer
             authorize_writer(root, repository, token, checkout=checkout)
             from .writer_reconciliation import process_identity
@@ -71,12 +75,15 @@ def writer(repository, *, actor, root=None, token=None, checkout=None):
             raise
     try:
         yield fd
+    except BaseException:
+        # An interrupted wrapper cannot prove cleanup of its descendants.
+        # Preserve the original identity record for owner reconciliation.
+        raise
+    else:
+        record.unlink(missing_ok=True)
+        background._sync_dir(records)
     finally:
-        try:
-            record.unlink(missing_ok=True)
-            background._sync_dir(records)
-        finally:
-            os.close(fd)
+        os.close(fd)
 
 
 def run(repository, command, *, actor, cwd=None, root=None, runner=subprocess.run, token=None):
