@@ -30,6 +30,8 @@ def _same_repo(ref, repository):
 def _available(root, repository):
     from .continuation import pending_repo
     from .quota_suspension import pending_repo as quota_pending
+    if capacity.writer_record_present(root, repository):
+        raise ValueError("workspace_writer_reconciliation_required")
     if capacity.locked(root / "execution.lock"):
         raise ValueError("workspace_legacy_execution_active")
     if any(_same_repo(ref, repository) for ref, _, _ in capacity.unresolved(root)):
@@ -60,10 +62,6 @@ def writer(repository, *, actor, root=None, token=None, checkout=None):
             background._private_file(lock)
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             _available(root, repository)
-            # A free flock does not prove detached descendants have stopped.
-            # Never overwrite prior writer evidence with a new admission.
-            if os.path.lexists(record):
-                raise ValueError("workspace_writer_reconciliation_required")
             from .repository_leases import authorize_writer
             authorize_writer(root, repository, token, checkout=checkout)
             from .writer_reconciliation import process_identity
