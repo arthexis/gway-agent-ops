@@ -71,6 +71,52 @@ class MaintenanceBoundaryTests(unittest.TestCase):
             with boundary.held_dispatch_boundary(self.root):
                 self.fail("symlink accepted")
 
+    def background_fixture(self):
+        root = self.root/"background"
+        root.mkdir(mode=0o700)
+        for name in ("registry.lock","worker.lock"):
+            (root/name).touch(mode=0o600)
+        return root
+
+    def test_background_locks_held_and_workspace_scope_explicit(self):
+        root = self.background_fixture()
+        with boundary.held_owner_boundary(self.root,root) as proof:
+            self.assertTrue(proof["background_covered"])
+            self.assertTrue(proof["cooperating_workspace_writers_covered"])
+            self.assertFalse(proof["external_writers_covered"])
+            for path in (root/"registry.lock",root/"worker.lock",self.gate):
+                with path.open("r+") as f:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+
+    def test_background_pending_or_historical_launch_blocks(self):
+        root = self.background_fixture()
+        task = root/("a"*32)
+        task.mkdir(mode=0o700)
+        (task/"record.lock").touch(mode=0o600)
+        record = task/"record.json"
+        for state,attempts in (("queued",0),("uncertain",0),("succeeded",1)):
+            record.write_text(json.dumps({"task_id":task.name,"state":state,
+                                          "launch_attempts":attempts}))
+            record.chmod(0o600)
+            with self.assertRaises(ValueError):
+                with boundary.held_owner_boundary(self.root,root):
+                    self.fail("unproved background state admitted")
+        record.write_text(json.dumps({"task_id":task.name,"state":"cancelled","launch_attempts":0}))
+        with boundary.held_owner_boundary(self.root,root):
+            with (task/"record.lock").open("r+") as f:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+
+    def test_orphan_external_writer_record_blocks(self):
+        root = self.background_fixture()
+        writers = self.root/"workspace-writers"
+        writers.mkdir(mode=0o700)
+        (writers/"orphan.json").write_text("{}")
+        with self.assertRaises(ValueError):
+            with boundary.held_owner_boundary(self.root,root):
+                self.fail("orphan writer admitted")
+
 
 if __name__ == "__main__":
     unittest.main()
