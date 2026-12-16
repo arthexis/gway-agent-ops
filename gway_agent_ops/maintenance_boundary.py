@@ -67,12 +67,33 @@ def _check_records(root):
             raise ValueError("unresolved dispatch evidence")
     # Presence of a lease record is conservative even if expired. A trusted
     # owner must reconcile through existing APIs before a maintenance attempt.
-    for name in ("repository-leases","distributed-leases","reservation-adapter","workspace-writers"):
+    for name in ("repository-leases","distributed-leases","reservation-adapter"):
         folder = root/name
         if os.path.lexists(folder):
             _private_directory(folder,create=False)
             if any(folder.iterdir()):
                 raise ValueError("lease evidence requires owner reconciliation")
+
+
+def _check_orphan_writers(root):
+    from .writer_reconciliation import classify
+    from .workspace_access import _repo, ACTORS
+    from .capacity import repo_lock
+    folder=root/"workspace-writers"
+    if not os.path.lexists(folder):
+        return
+    _private_directory(folder,create=False)
+    entries=sorted(folder.iterdir())
+    if len(entries)>1024:
+        raise ValueError("writer evidence bound exceeded")
+    for path in entries:
+        row=json.loads(_read(path))
+        if (type(row) is not dict or row.get("schema")!=1 or row.get("actor") not in ACTORS
+                or path.name!=repo_lock(root,_repo(row["repository"])).stem+".json"):
+            raise ValueError("invalid orphan writer evidence")
+        # Classification never authorizes removing a record. Even a missing
+        # process can leave detached descendants with write access.
+        raise ValueError("orphan writer reconciliation required: "+classify(row))
 
 
 @contextmanager
@@ -91,6 +112,7 @@ def held_dispatch_boundary(root):
         for path in candidates:
             locks.enter_context(_existing_lock(path))
         _check_records(root)
+        _check_orphan_writers(root)
         yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
                "dispatch_records_terminal":True,"background_covered":False,
                "external_writers_covered":False,"backup_admitted":False}
