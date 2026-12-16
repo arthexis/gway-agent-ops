@@ -30,6 +30,8 @@ def _same_repo(ref, repository):
 def _available(root, repository):
     from .continuation import pending_repo
     from .quota_suspension import pending_repo as quota_pending
+    if capacity.writer_record_present(root, repository):
+        raise ValueError("workspace_writer_reconciliation_required")
     if capacity.locked(root / "execution.lock"):
         raise ValueError("workspace_legacy_execution_active")
     if any(_same_repo(ref, repository) for ref, _, _ in capacity.unresolved(root)):
@@ -62,18 +64,45 @@ def writer(repository, *, actor, root=None, token=None, checkout=None):
             _available(root, repository)
             from .repository_leases import authorize_writer
             authorize_writer(root, repository, token, checkout=checkout)
-            background._atomic(record, {"schema": 1, "repository": repository,
-                "actor": actor, "started_at": timestamp(), "pid": os.getpid()})
+            from .writer_reconciliation import process_identity
+            evidence = {"schema": 1, "repository": repository,
+                "actor": actor, "started_at": timestamp(), "pid": os.getpid(),
+                "process_identity": process_identity(os.getpid())}
+            background._atomic(record, evidence)
         except BaseException:
             os.close(fd)
             raise
     try:
         yield fd
+    except BaseException:
+        # An interrupted wrapper cannot prove cleanup of its descendants.
+        # Preserve the original identity record for owner reconciliation.
+        raise
+    else:
+        # Re-enter the original submission gate without waiting. Release
+        # our description, then acquire the exact same inode independently.
+        # A descendant retaining the inherited description keeps it locked.
+        # A raw writer that discarded the descriptor is still outside proof.
+        with background._lock(requests / "submission.lock", nonblocking=True):
+            check = os.open(lock, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                original, candidate, named = os.fstat(fd), os.fstat(check), lock.lstat()
+                if ((original.st_dev, original.st_ino) != (candidate.st_dev, candidate.st_ino)
+                        or (candidate.st_dev, candidate.st_ino) != (named.st_dev, named.st_ino)):
+                    raise ValueError("workspace_writer_lock_replaced")
+                os.close(fd)
+                fd = None
+                fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                named = lock.lstat()
+                if ((candidate.st_dev, candidate.st_ino) != (named.st_dev, named.st_ino)
+                        or background._read(record) != evidence):
+                    raise ValueError("workspace_writer_evidence_changed")
+                record.unlink()
+                background._sync_dir(records)
+            finally:
+                os.close(check)
     finally:
-        try:
-            record.unlink(missing_ok=True)
-            background._sync_dir(records)
-        finally:
+        if fd is not None:
             os.close(fd)
 
 

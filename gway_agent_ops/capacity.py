@@ -43,6 +43,21 @@ def repo_lock(root: Path, issue: str) -> Path:
     return shared
 
 
+def writer_record_present(root: Path, ref: str) -> bool:
+    """Retained writer evidence fences the original repository even if unlocked.
+
+    Callers make admission decisions under the existing submission gate.
+    Unknown or malformed entries remain blockers; no cleanup or new lock.
+    """
+    from .dispatch import _private_directory
+    folder = Path(root) / "workspace-writers"
+    if not os.path.lexists(folder):
+        return False
+    _private_directory(folder, create=False)
+    record = folder / (repo_lock(Path(root), ref).stem + ".json")
+    return os.path.lexists(record)
+
+
 def issue_mode() -> bool:
     from .coordination import issue_reservations_enabled
     return issue_reservations_enabled()
