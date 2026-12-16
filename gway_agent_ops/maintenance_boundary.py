@@ -1,0 +1,95 @@
+"""Owner-local dispatch/lease maintenance boundary, source-only.
+
+No task execution, network, recovery, release or new lock namespace.
+Hold the existing submission lock and known writer locks. This only covers
+cooperating dispatch/workspace/lease entrypoints at the same owner/root.
+Background task registry, uninstrumented writers and process cleanup require
+separate proof; never treat this as production backup admission.
+"""
+from contextlib import contextmanager, ExitStack
+import fcntl
+import json
+import os
+from pathlib import Path
+import stat
+
+from .dispatch import _private_directory
+from .observation import observe
+
+
+@contextmanager
+def _existing_lock(path):
+    fd = os.open(path,os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        named = path.lstat()
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
+                or st.st_mode & 0o077 or st.st_nlink != 1
+                or (st.st_dev,st.st_ino) != (named.st_dev,named.st_ino)):
+            raise ValueError("unsafe maintenance lock")
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        named = path.lstat()
+        if (st.st_dev,st.st_ino) != (named.st_dev,named.st_ino):
+            raise ValueError("maintenance lock replaced")
+        yield
+    finally:
+        os.close(fd)
+
+
+def _read(path):
+    fd = os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as stream:
+        st = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
+                or st.st_mode & 0o077 or st.st_nlink != 1 or st.st_size > 16*1024*1024):
+            raise ValueError("unsafe dispatch evidence")
+        return stream.read(16*1024*1024+1)
+
+
+def _check_records(root):
+    records = []
+    for path in sorted((root/"requests").glob("*.json")):
+        records.append(json.loads(_read(path)))
+    ledger = root/"accepted.jsonl"
+    if os.path.lexists(ledger):
+        records.extend(json.loads(line) for line in _read(ledger).splitlines())
+    if len(records)>10000:
+        raise ValueError("dispatch evidence bound exceeded")
+    for record in records:
+        ref, at = record["issue"],record["at"]
+        if type(ref) is not str or type(at) is not str:
+            raise ValueError("invalid dispatch evidence")
+        result = observe(ref,at,state_dir=root)
+        # Capacity released, suspended or elapsed lease does not prove that
+        # execution is terminal. Do not reconcile or clear any record.
+        if result.get("execution_terminal") is not True:
+            raise ValueError("unresolved dispatch evidence")
+    # Presence of a lease record is conservative even if expired. A trusted
+    # owner must reconcile through existing APIs before a maintenance attempt.
+    for name in ("repository-leases","distributed-leases","reservation-adapter"):
+        folder = root/name
+        if os.path.lexists(folder):
+            _private_directory(folder,create=False)
+            if any(folder.iterdir()):
+                raise ValueError("lease evidence requires owner reconciliation")
+
+
+@contextmanager
+def held_dispatch_boundary(root):
+    """Existing owner-held gate; no real caller or backup operation exposed."""
+    root = Path(root)
+    if not root.is_absolute() or os.geteuid() != os.getuid():
+        raise ValueError("exact local owner required")
+    _private_directory(root,create=False)
+    _private_directory(root/"requests",create=False)
+    with ExitStack() as locks:
+        locks.enter_context(_existing_lock(root/"requests/submission.lock"))
+        candidates = sorted(set(root.glob("execution*.lock")))
+        if len(candidates)>1024:
+            raise ValueError("writer lock bound exceeded")
+        for path in candidates:
+            locks.enter_context(_existing_lock(path))
+        _check_records(root)
+        yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
+               "dispatch_records_terminal":True,"background_covered":False,
+               "external_writers_covered":False,"backup_admitted":False}
