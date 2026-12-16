@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from subprocess import CompletedProcess
+from gway_agent_ops import background_compute as compute
 from unittest.mock import patch
 
 from gway_agent_ops import maintenance_boundary as boundary
@@ -116,6 +118,51 @@ class MaintenanceBoundaryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             with boundary.held_owner_boundary(self.root,root):
                 self.fail("orphan writer admitted")
+
+    def test_terminal_compute_receipt_and_unit_cleanup_reconciled(self):
+        root = self.background_fixture()
+        task = root/("a"*32)
+        task.mkdir(mode=0o700)
+        (task/"record.lock").touch(mode=0o600)
+        row = {"task_id":task.name,"operation":"compute","source":"fixture","target":"/fixture",
+               "policy":{},"sha256":"0"*64,"extract":False,"created_at":1,
+               "compute_repository":"arthexis/fixture","compute_workspace":"b"*64,
+               "state":"failed","error":"fixture_failure","launch_attempts":1,"compute_started":True}
+        row["digest"] = compute.request_digest(row)
+        receipt = {"task_id":task.name,"repository":row["compute_repository"],
+                   "workspace_digest":row["compute_workspace"],"request_digest":row["digest"],
+                   "state":row["state"],"error":row["error"],"cleanup_verified":True}
+        row["compute_receipt"]=receipt
+        row["compute_receipt_sha256"]=compute.digest(receipt)
+        record=task/"record.json"
+        record.write_text(json.dumps(row))
+        record.chmod(0o600)
+        unit="gway-background-"+task.name+".service"
+        props=f"Id={unit}\nLoadState=loaded\nActiveState=failed\nMainPID=0\nControlGroup=/fixture/{unit}\nKillMode=control-group\nNoNewPrivileges=yes\n"
+        with patch.object(boundary.subprocess,"run",return_value=CompletedProcess([],0,props,"")), patch(
+                "gway_agent_ops.background.systemd_user_environment",return_value={}), patch.object(
+                boundary,"_empty_unit_cgroup") as empty:
+            before=record.read_bytes()
+            with boundary.held_owner_boundary(self.root,root) as proof:
+                self.assertTrue(proof["known_background_unit_cleanup_verified"])
+                self.assertFalse(proof["backup_admitted"])
+            self.assertEqual(empty.call_count,2)
+            self.assertEqual(record.read_bytes(),before)
+            empty.side_effect=ValueError("populated")
+            with self.assertRaises(ValueError):
+                with boundary.held_owner_boundary(self.root,root):
+                    self.fail("populated unit admitted")
+
+    def test_empty_unit_cgroup_requires_recursive_populated_zero(self):
+        group=self.root/"fixture.service"
+        group.mkdir()
+        events=group/"cgroup.events"
+        events.write_text("populated 0\nfrozen 0\n")
+        boundary._empty_unit_cgroup(group)
+        for text in ("populated 1\n","frozen 0\n","populated 0\npopulated 1\n"):
+            events.write_text(text)
+            with self.assertRaises(ValueError):
+                boundary._empty_unit_cgroup(group)
 
 
 if __name__ == "__main__":
