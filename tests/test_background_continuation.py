@@ -48,7 +48,13 @@ def fixture(tmp_path, monkeypatch):
     issue = {"repository": "arthexis/example", "number": 19, "title": "Synthetic",
              "body": "No real work", "comments": 0, "labels": ["agentops:implementation"],
              "url": "https://github.com/arthexis/example/issues/19"}
-    monkeypatch.setattr("gway_agent_ops.workspace.provision", lambda *a: checkout)
+    def provision(*args, gate_fd):
+        import os
+        gate = state / "requests/submission.lock"
+        assert os.fstat(gate_fd).st_ino == gate.stat().st_ino
+        assert capacity.locked(gate)
+        return checkout
+    monkeypatch.setattr("gway_agent_ops.workspace.provision", provision)
     monkeypatch.setattr(executor, "resolve_codex_binary", lambda **kw: "/verified/codex")
     runtime = lambda: {"authentication_available": True, "codex_home": str(home),
                         "environment": {"CODEX_HOME": str(home)}}
