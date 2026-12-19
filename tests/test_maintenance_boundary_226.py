@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+import zipfile
 from contextlib import contextmanager
 from subprocess import CompletedProcess
 from gway_agent_ops import background, background_compute as compute, workspace_access
@@ -463,7 +464,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
         row=self.prelaunch_row(task.name,state="succeeded",stage="succeeded",error=None,
                                worker_started=True,launch_attempts=1,terminal_before_launch=False)
         self.write_record(path,row)
-        self.background_deferred(root,"noncompute launch cleanup not proven")
+        self.background_deferred(root,"invalid_background_task_record")
         self.write_record(path,self.prelaunch_row(task.name))
         with boundary.held_owner_boundary(self.root,root):
             with (task/"record.lock").open("r+") as f:
@@ -562,7 +563,92 @@ class MaintenanceBoundaryTests(unittest.TestCase):
             self.assertIs(row["worker_started"],True)
             self.assertEqual(row["state"],"failed")
             self.assertNotIn("terminal_before_launch",row)
-            self.background_deferred(root,"noncompute launch cleanup not proven")
+            self.assertEqual(row["archive_completion"]["state"],"failed")
+            path=root/tid/"record.json"
+            before=path.read_bytes()
+            with patch.object(boundary.subprocess,"run",side_effect=AssertionError("manager called")):
+                with boundary.held_owner_boundary(self.root,root):
+                    pass
+                self.assertEqual(path.read_bytes(),before)
+                # The scheduler can also write a failure; without the exact
+                # worker receipt, a terminal status alone cannot prove return.
+                row.pop("archive_completion")
+                row.pop("archive_completion_sha256")
+                self.write_record(path,row)
+                self.background_deferred(root,"noncompute launch cleanup not proven")
+
+    def test_archive_worker_completion_and_legacy_success_are_read_only(self):
+        root=self.background_fixture()
+        data=self.root/"data"
+        data.mkdir(mode=0o700)
+        source=data/"archive.zip"
+        with zipfile.ZipFile(source,"w") as archive:
+            archive.writestr("fixture.txt","fixture")
+        with patch.object(background,"STATE",root), patch.object(background,"DOWNLOAD_ROOT",data), patch.object(
+                background,"CONFIG",self.root/"config"/"absent-config"), patch.object(
+                background,"_pressure",return_value=None), patch.dict(background.DEFAULTS,{"min_disk_bytes":1}):
+            row=background.start("extract",str(source),str(data/"output"))
+            tid=row["task_id"]
+            background.worker(tid)
+            path=root/tid/"record.json"
+            before=path.read_bytes()
+            row=json.loads(before)
+            self.assertEqual(row["state"],"succeeded")
+            self.assertEqual((data/"output"/"fixture.txt").read_text(),"fixture")
+            with patch.object(boundary.subprocess,"run",side_effect=AssertionError("manager called")):
+                with boundary.held_owner_boundary(self.root,root):
+                    pass
+                self.assertEqual(path.read_bytes(),before)
+                tampered={**row,"archive_completion":{**row["archive_completion"],"request_digest":"b"*64}}
+                self.write_record(path,tampered)
+                self.background_deferred(root,"archive completion")
+                # A successful original-style record has a verified archive
+                # hash and atomic publication outcome, without new counters.
+                legacy={k:v for k,v in row.items() if k not in
+                        ("archive_completion","archive_completion_sha256","worker_started","launch_attempts")}
+                self.write_record(path,legacy)
+                before=path.read_bytes()
+                with boundary.held_owner_boundary(self.root,root):
+                    pass
+                self.assertEqual(path.read_bytes(),before)
+                legacy.pop("archive_sha256")
+                self.write_record(path,legacy)
+                self.background_deferred(root,"archive completion")
+
+    def test_collected_compute_requires_positive_exit_and_available_manager(self):
+        root=self.background_fixture()
+        task=self.background_task(root)
+        row=self.compute_row(task.name,launch_attempts=1,worker_started=True,
+                             terminal_before_launch=False,compute_started=True)
+        row["compute_receipt"]["exit_code"]=7
+        row["compute_receipt_sha256"]=compute.digest(row["compute_receipt"])
+        path=self.write_record(task/"record.json",row)
+        before=path.read_bytes()
+        unit="gway-background-"+task.name+".service"
+        missing=CompletedProcess([],1,
+                  f"Id={unit}\nLoadState=not-found\nActiveState=inactive\nSubState=dead\n"
+                  "MainPID=0\nControlPID=0\nControlGroup=\nInvocationID=\n","")
+        manager=CompletedProcess([],0,"252\n","")
+        with patch("gway_agent_ops.background.systemd_user_environment",return_value={}), patch.object(
+                boundary,"_empty_unit_cgroup",side_effect=AssertionError("collected cgroup inspected")), patch.object(
+                boundary.subprocess,"run",side_effect=[missing,manager,missing]) as run:
+            with boundary.held_owner_boundary(self.root,root):
+                pass
+            self.assertEqual(run.call_count,3)
+            self.assertEqual(path.read_bytes(),before)
+        with patch("gway_agent_ops.background.systemd_user_environment",return_value={}), patch.object(
+                boundary.subprocess,"run",side_effect=[missing,CompletedProcess([],1,"","failed")]):
+            self.background_deferred(root,"manager unavailable")
+        changed=CompletedProcess([],1,missing.stdout.replace("MainPID=0","MainPID=123"),"")
+        with patch("gway_agent_ops.background.systemd_user_environment",return_value={}), patch.object(
+                boundary.subprocess,"run",side_effect=[missing,manager,changed]):
+            self.background_deferred(root,"collected unit cleanup unconfirmed")
+        row["compute_receipt"].pop("exit_code")
+        row["compute_receipt_sha256"]=compute.digest(row["compute_receipt"])
+        self.write_record(path,row)
+        with patch("gway_agent_ops.background.systemd_user_environment",return_value={}), patch.object(
+                boundary.subprocess,"run",return_value=missing):
+            self.background_deferred(root,"collected unit retirement evidence unavailable")
 
     def test_orphan_external_writer_record_blocks(self):
         root = self.background_fixture()
@@ -584,7 +670,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
         record.write_text(json.dumps(row))
         record.chmod(0o600)
         unit="gway-background-"+task.name+".service"
-        props=f"Id={unit}\nLoadState=loaded\nActiveState=failed\nMainPID=0\nControlGroup=/fixture/{unit}\nKillMode=control-group\nNoNewPrivileges=yes\n"
+        props=f"Id={unit}\nLoadState=loaded\nActiveState=failed\nSubState=failed\nMainPID=0\nControlPID=0\nControlGroup=/fixture/{unit}\nKillMode=control-group\nRestart=no\nNoNewPrivileges=yes\n"
         with patch.object(boundary.subprocess,"run",return_value=CompletedProcess([],0,props,"")), patch(
                 "gway_agent_ops.background.systemd_user_environment",return_value={}), patch.object(
                 boundary,"_empty_unit_cgroup") as empty:

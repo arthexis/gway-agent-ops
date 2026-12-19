@@ -311,36 +311,59 @@ def held_dispatch_boundary(root):
                "external_writers_covered":False,"backup_admitted":False}
 
 
-def _terminal_compute_cleanup(row, task_id):
-    """Reuse the owner's authenticated-by-local-state compute receipt.
+def _terminal_background_cleanup(row, task_id):
+    """Reconcile the exact existing unit, with positive producer evidence.
 
-    The receipt's integrity is not independent provenance. Require a fresh
-    read-only manager observation and an extant empty unit cgroup as well.
-    An unloaded unit or absent cgroup is intentionally not proof.
+    Loaded units require the same independently empty cgroup as before.
+    A collected compute unit has no cgroup to inspect: the historical
+    receipt must positively establish execution returned and its cleanup
+    was verified by the compute worker. A manager absence observation alone
+    (including an unavailable user bus) is never proof of retirement.
     """
     from .background_compute import verify_receipt
     from .background import systemd_user_environment
-    if row.get("operation") != "compute":
+    compute = row["operation"] == "compute"
+    if compute:
+        verify_receipt(row, task_id)
+    elif not row.get("launch_attempts", 0):
         raise ValueError("noncompute launch cleanup not proven")
-    verify_receipt(row, task_id)
-    if row.get("compute_receipt",{}).get("cleanup_verified") is not True:
-        raise ValueError("compute cleanup not proven")
     unit = "gway-background-" + task_id + ".service"
+    props = ("Id", "LoadState", "ActiveState", "SubState", "MainPID",
+             "ControlPID", "ControlGroup", "KillMode", "NoNewPrivileges",
+             "Restart", "InvocationID")
     args = ["systemctl","--user","show",unit,
-            "--property=Id,LoadState,ActiveState,MainPID,ControlGroup,KillMode,NoNewPrivileges"]
+            "--property=" + ",".join(props)]
+    env = systemd_user_environment()
+
     def observation():
-        result = subprocess.run(args,env=systemd_user_environment(),capture_output=True,
-                                text=True,timeout=5,check=True)
-        if len(result.stdout)>16384:
+        result = subprocess.run(args,env=env,capture_output=True,
+                                text=True,timeout=5,check=False)
+        if not isinstance(result.stdout,str) or len(result.stdout)>16384:
             raise ValueError("unit observation exceeds bound")
-        rows = [line.split("=",1) for line in result.stdout.splitlines() if line]
-        values = dict(rows)
-        if len(rows)!=len(values):
-            raise ValueError("duplicate unit properties")
-        if (values.get("Id")!=unit or values.get("LoadState")!="loaded"
-                or values.get("ActiveState") not in ("inactive","failed")
-                or values.get("MainPID")!="0" or values.get("KillMode")!="control-group"
-                or values.get("NoNewPrivileges")!="yes"):
+        values = {}
+        for line in result.stdout.splitlines():
+            key, separator, value = line.partition("=")
+            if not separator or key not in props or key in values:
+                raise ValueError("invalid unit properties")
+            values[key] = value
+        if values.get("Id") != unit:
+            raise ValueError("unit identity unavailable")
+        if values.get("LoadState")=="not-found":
+            # systemctl may return 1 for a missing unit; require an explicit
+            # exact-unit observation rather than trusting the return code.
+            if (result.returncode not in (0,1)
+                    or (values.get("ActiveState"),values.get("SubState")) != ("inactive","dead")
+                    or values.get("MainPID","0")!="0" or values.get("ControlPID","0")!="0"
+                    or values.get("ControlGroup","")!=""
+                    or values.get("InvocationID","") not in ("","0"*32)):
+                raise ValueError("collected unit cleanup unconfirmed")
+            return values,None
+        if (result.returncode != 0 or values.get("LoadState")!="loaded"
+                or (values.get("ActiveState"),values.get("SubState")) not in
+                    (("inactive","dead"),("failed","failed"))
+                or values.get("MainPID")!="0" or values.get("ControlPID")!="0"
+                or values.get("KillMode")!="control-group" or values.get("Restart")!="no"
+                or (compute and values.get("NoNewPrivileges")!="yes")):
             raise ValueError("unit cleanup unconfirmed")
         group = values.get("ControlGroup","")
         if (not group.startswith("/") or group.endswith("/") or
@@ -348,13 +371,33 @@ def _terminal_compute_cleanup(row, task_id):
                 or Path(group).name!=unit):
             raise ValueError("unit cgroup identity unavailable")
         return values,Path("/sys/fs/cgroup")/group[1:]
+
     first,group=observation()
+    if group is None:
+        # Existing compute.run_payload emits an exit_code-bearing terminal
+        # receipt only after waiting for the payload, closing its pipes and
+        # successfully checking/reaping descendants in its verified cgroup.
+        # Preflight receipts (no exit code), crashes, and legacy archive
+        # scheduler terminals are not sufficient. All cooperating workers
+        # and launches are fenced by the original outer locks here.
+        proof = row.get("compute_receipt",{})
+        if (not compute or row.get("compute_started") is not True
+                or type(proof.get("exit_code")) is not int
+                or proof.get("cleanup_verified") is not True):
+            raise ValueError("collected unit retirement evidence unavailable")
+        manager = subprocess.run(["systemctl","--user","show","--property=Version","--value"],
+                                 env=env,capture_output=True,text=True,timeout=5,check=False)
+        if (manager.returncode or not isinstance(manager.stdout,str)
+                or not manager.stdout.strip() or len(manager.stdout)>1024):
+            raise ValueError("background manager unavailable")
+        if observation() != (first,None):
+            raise ValueError("unit observation changed")
+        return
     _empty_unit_cgroup(group)
     second,rechecked=observation()
     if first!=second or group!=rechecked:
         raise ValueError("unit observation changed")
     _empty_unit_cgroup(group)
-
 
 def _empty_unit_cgroup(group):
     # No signaling, cleanup mutation or process enumeration outside this unit.
@@ -400,8 +443,12 @@ def _check_background_record(directory):
             cancel = _background_json(directory/"cancel.json")
             if type(cancel) is not dict or set(cancel)!={"cancelled"} or cancel["cancelled"] is not True:
                 raise ValueError("invalid background cancellation evidence")
+    elif launch=="archive_completed":
+        # Exact durable owner-worker completion, not an empty unit inventory.
+        # No recipe payload can be spawned by this operation.
+        pass
     elif launch=="cleanup_required":
-        _terminal_compute_cleanup(row,directory.name)
+        _terminal_background_cleanup(row,directory.name)
     else:
         raise ValueError("unknown background launch evidence")
 

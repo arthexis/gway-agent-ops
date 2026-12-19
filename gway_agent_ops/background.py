@@ -380,6 +380,57 @@ def _mark_prelaunch_terminal(record):
         record["terminal_before_launch"] = True
 
 
+def _archive_completion(record):
+    """Exact owner-worker terminal evidence; never emitted by the scheduler.
+
+    Archive operations execute reviewed readers and finish their synchronous
+    work before recording terminal state. They do not launch recipe payloads.
+    Bind the receipt to the immutable request and the exact terminal outcome.
+    """
+    return {"schema": 1, "task_id": record["task_id"],
+            "request_digest": record["digest"], "operation": record["operation"],
+            "state": record["state"], "stage": record["stage"],
+            "error": record["error"], "launch_attempts": record.get("launch_attempts"),
+            "archive_sha256": record.get("archive_sha256")}
+
+
+def _archive_terminal(directory, record, state, error, **changes):
+    # Called exclusively at the normal end of the archive worker, after its
+    # I/O contexts unwind. Scheduler cancellations/retry limits must not use it.
+    record.update(state=state, error=error, **changes)
+    proof = _archive_completion(record)
+    _save(directory, record, archive_completion=proof,
+          archive_completion_sha256=hashlib.sha256(
+              json.dumps(proof, sort_keys=True, allow_nan=False).encode()).hexdigest())
+
+
+def _archive_completed(record):
+    if "archive_completion" in record or "archive_completion_sha256" in record:
+        proof = record.get("archive_completion")
+        if (type(proof) is not dict or type(proof.get("schema")) is not int
+                or record.get("worker_started") is not True
+                or record.get("terminal_before_launch") is True
+                or json.dumps(proof, sort_keys=True, allow_nan=False) !=
+                   json.dumps(_archive_completion(record), sort_keys=True, allow_nan=False)
+                or type(record.get("archive_completion_sha256")) is not str
+                or hashlib.sha256(json.dumps(proof, sort_keys=True,
+                    allow_nan=False).encode()).hexdigest() != record["archive_completion_sha256"]):
+            fail("invalid_background_task_record: archive completion")
+        # Success also needs the publication's verified archive hash.
+        if record["state"] != "succeeded":
+            return True
+    if record["state"] != "succeeded":
+        return False
+    # Historical archive workers only wrote succeeded after _publish and
+    # after validating the archive hash. This is positive worker-return
+    # evidence even before launch counters/retirement receipts existed.
+    digest = record.get("archive_sha256")
+    if (type(digest) is not str or not SHA.fullmatch(digest)
+            or (record["sha256"] is not None and record["sha256"] != digest)):
+        fail("invalid_background_task_record: archive completion")
+    return True
+
+
 def maintenance_evidence(record, task_id):
     """Validate owner record and classify launch evidence without reauthorizing.
 
@@ -447,6 +498,8 @@ def maintenance_evidence(record, task_id):
         invalid()
 
     if operation=="compute":
+        if "archive_completion" in record or "archive_completion_sha256" in record:
+            invalid()
         from .background_compute import RECIPE, verify_receipt
         if (type(source) is not str or not RECIPE.fullmatch(source) or sha is None
                 or (state=="succeeded" and record.get("compute_started") is not True)):
@@ -466,6 +519,11 @@ def maintenance_evidence(record, task_id):
             _url(source,None)  # Pure syntax/address policy, no DNS or network.
         if _request_digest(record)!=record["digest"]:
             invalid()
+
+    if operation!="compute" and _archive_completed(record):
+        if record.get("terminal_before_launch") is True:
+            invalid()
+        return "archive_completed"
 
     if record.get("terminal_before_launch") is True:
         # All negative evidence must be explicit, coherent and written by the
@@ -1043,10 +1101,11 @@ def worker(task_id):
                 if (directory / "cancel.json").exists():
                     fail("cancelled")
                 _publish(source, target)
-                _save(directory, record, state="succeeded", stage="succeeded", error=None)
+                _archive_terminal(directory, record, "succeeded", None, stage="succeeded")
         except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, http.client.HTTPException) as exc:
             code = str(exc) if type(exc) is TaskError else "background_operation_failed"
-            _save(directory, record, state="cancelled" if code == "cancelled" else "failed", error=code)
+            with _lock(directory / "record.lock"):
+                _archive_terminal(directory, record, "cancelled" if code == "cancelled" else "failed", code)
 
 
 def tick():
