@@ -30,7 +30,9 @@ class MaintenanceBoundaryTests(unittest.TestCase):
         config = patch.object(coordination, "load_config", return_value=None)
         config.start()
         self.addCleanup(config.stop)
-        self.root = Path(t.name)
+        self.fixture_root = Path(t.name)
+        self.root = self.fixture_root/"dispatch"
+        self.root.mkdir(mode=0o700)
         (self.root/"requests").mkdir(mode=0o700)
         self.gate = self.root/"requests/submission.lock"
         self.gate.touch(mode=0o600)
@@ -199,7 +201,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
                 pass
             self.background_deferred(root,"aggregate evidence byte bound")
         # Failed observation released all original locks, did not edit evidence.
-        with boundary.held_owner_boundary(self.root,root):
+        with self.owner_context(root):
             pass
 
     def test_directory_iteration_obeys_aggregate_entry_bound(self):
@@ -477,15 +479,122 @@ class MaintenanceBoundaryTests(unittest.TestCase):
                 self.fail("symlink accepted")
 
     def background_fixture(self):
-        root = self.root/"background"
+        root = self.fixture_root/"background"
         root.mkdir(mode=0o700)
         for name in ("registry.lock","worker.lock"):
             (root/name).touch(mode=0o600)
         return root
 
+    def owner_context(self,root):
+        return boundary._held_owner_boundary(self.root,root,expected_uid=os.getuid(),canonical=False)
+
+    @contextmanager
+    def canonical_fixture(self):
+        from gway_agent_ops import dispatch
+        uid=os.getuid()
+        if uid==0:
+            self.skipTest("canonical installed owner must be unprivileged")
+        home=self.fixture_root/"home"
+        state=home/".local/share/gway-agent-ops"
+        d,b=state/"dispatch",state/"background"
+        for path in (d,b,d/"requests"):
+            path.mkdir(mode=0o700,parents=True)
+        for lock in (d/"requests/submission.lock",b/"registry.lock",b/"worker.lock"):
+            lock.touch(mode=0o600)
+        account=SimpleNamespace(pw_uid=uid,pw_dir=str(home))
+        with patch.object(boundary.pwd,"getpwuid",return_value=account), patch.object(
+                Path,"home",return_value=home), patch.object(dispatch,"DEFAULT_STATE",d), patch.object(
+                background,"STATE",b):
+            yield uid,d,b
+
+    def test_canonical_owner_identity_is_exact_and_live_only(self):
+        with self.canonical_fixture() as (uid,d,b):
+            writer=d/"execution-fixture.lock"
+            writer.touch(mode=0o600)
+            with boundary.held_owner_boundary(d,b,expected_uid=uid) as proof:
+                binding=proof["owner_identity"]
+                self.assertEqual(binding["uid"],uid)
+                self.assertIs(binding["canonical_roots"],True)
+                self.assertEqual(proof.recheck(),binding)
+                self.assertEqual(binding["held_lock_count"],len(boundary._PRODUCER_LOCKS)+4)
+                for path,row in zip((d/"requests/submission.lock",b/"registry.lock",b/"worker.lock"),
+                                    binding["fixed_locks"]):
+                    info=path.stat()
+                    self.assertEqual(row,{"path":str(path),"device":info.st_dev,"inode":info.st_ino})
+                self.assertFalse(proof["backup_admitted"])
+            with self.assertRaisesRegex(ValueError,"no longer held"):
+                proof.recheck()
+
+    def test_canonical_owner_rejects_wrong_uid_home_and_private_roots_before_locking(self):
+        with self.canonical_fixture() as (uid,d,b):
+            other=self.background_fixture()
+            for args, message in (((d,b,uid+1),"exact maintenance owner UID"),
+                                  ((d,other,uid),"canonical AgentOps state roots"),
+                                  ((d,d,uid),"state roots overlap"),
+                                  ((d,b,True),"exact maintenance owner UID")):
+                with self.subTest(args=args), self.assertRaisesRegex(ValueError,message):
+                    with boundary.held_owner_boundary(args[0],args[1],expected_uid=args[2]):
+                        self.fail("wrong identity admitted")
+            with patch.object(Path,"home",return_value=self.fixture_root), self.assertRaisesRegex(
+                    ValueError,"canonical maintenance owner home"):
+                with boundary.held_owner_boundary(d,b,expected_uid=uid):
+                    self.fail("spoofed HOME admitted")
+            self.assertFalse((d/"report.lock").exists())
+            self.assertFalse((other/"report.lock").exists())
+
+    def test_owner_binding_rejects_replaced_lock_and_releases_original_descriptor(self):
+        root=self.background_fixture()
+        renamed=self.writer.with_suffix(".old")
+        with self.owner_context(root) as proof:
+            self.writer.rename(renamed)
+            self.writer.touch(mode=0o600)
+            with self.assertRaisesRegex(ValueError,"evidence inode replaced"):
+                proof.recheck()
+            with renamed.open("r+") as fd, self.assertRaises(BlockingIOError):
+                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        with renamed.open("r+") as fd:
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+
+    def test_owner_binding_rejects_replaced_or_symlinked_root(self):
+        root=self.background_fixture()
+        alias=self.fixture_root/"alias"
+        alias.symlink_to(root,target_is_directory=True)
+        with self.assertRaisesRegex(ValueError,"canonical maintenance directory"):
+            with self.owner_context(alias):
+                self.fail("symlink root admitted")
+        with self.owner_context(root) as proof:
+            original=root.with_name("background-original")
+            root.rename(original)
+            root.mkdir(mode=0o700)
+            with self.assertRaisesRegex(ValueError,"maintenance directory replaced"):
+                proof.recheck()
+
+    def test_existing_owner_lock_order_is_preserved(self):
+        root=self.background_fixture()
+        task=self.background_task(root)
+        self.write_record(task/"record.json",self.prelaunch_row(task.name))
+        original=boundary._existing_lock
+        acquired=[]
+        @contextmanager
+        def recorded(path,*,initialize=False):
+            with original(path,initialize=initialize) as fd:
+                acquired.append(path)
+                if path==root/"registry.lock":
+                    for prior in (self.gate,self.writer,self.root/"report.lock"):
+                        with prior.open("r+") as held, self.assertRaises(BlockingIOError):
+                            fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                yield fd
+        with patch.object(boundary,"_existing_lock",side_effect=recorded):
+            with self.owner_context(root) as proof:
+                self.assertFalse(proof["owner_identity"]["canonical_roots"])
+                self.assertEqual(acquired,[self.gate,self.writer,
+                    *(self.root/name for name in boundary._PRODUCER_LOCKS),
+                    root/"registry.lock",root/"worker.lock",task/"record.lock"])
+                proof.recheck()
+
     def test_background_locks_held_and_workspace_scope_explicit(self):
         root = self.background_fixture()
-        with boundary.held_owner_boundary(self.root,root) as proof:
+        with self.owner_context(root) as proof:
             self.assertTrue(proof["background_covered"])
             self.assertTrue(proof["cooperating_workspace_writers_covered"])
             self.assertFalse(proof["external_writers_covered"])
@@ -525,7 +634,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
 
     def background_deferred(self,root,message):
         with self.assertRaisesRegex(ValueError,message):
-            with boundary.held_owner_boundary(self.root,root):
+            with self.owner_context(root):
                 self.fail("unproved background state admitted")
 
     def test_background_pending_or_historical_launch_blocks(self):
@@ -540,7 +649,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
         self.write_record(path,row)
         self.background_deferred(root,"invalid_background_task_record")
         self.write_record(path,self.prelaunch_row(task.name))
-        with boundary.held_owner_boundary(self.root,root):
+        with self.owner_context(root):
             with (task/"record.lock").open("r+") as f:
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -584,7 +693,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
         cancel=self.write_record(task/"cancel.json",{"cancelled":1})
         self.background_deferred(root,"invalid background cancellation evidence")
         self.write_record(cancel,{"cancelled":True})
-        with boundary.held_owner_boundary(self.root,root):
+        with self.owner_context(root):
             pass
 
     def test_prelaunch_compute_requires_valid_receipt_even_when_never_started(self):
@@ -593,7 +702,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
         row=self.compute_row(task.name)
         path=self.write_record(task/"record.json",row)
         with patch.object(boundary.subprocess,"run",side_effect=AssertionError("manager called")):
-            with boundary.held_owner_boundary(self.root,root):
+            with self.owner_context(root):
                 pass
             self.write_record(path,{**row,"compute_receipt_sha256":"c"*64})
             self.background_deferred(root,"compute_receipt_invalid")
@@ -615,7 +724,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
             self.assertEqual(row["launch_attempts"],0)
             self.assertIs(row["worker_started"],False)
             self.assertIs(row["terminal_before_launch"],True)
-            with boundary.held_owner_boundary(self.root,root):
+            with self.owner_context(root):
                 pass
 
     def test_worker_entry_is_recorded_before_any_payload_effect(self):
@@ -641,7 +750,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
             path=root/tid/"record.json"
             before=path.read_bytes()
             with patch.object(boundary.subprocess,"run",side_effect=AssertionError("manager called")):
-                with boundary.held_owner_boundary(self.root,root):
+                with self.owner_context(root):
                     pass
                 self.assertEqual(path.read_bytes(),before)
                 # The scheduler can also write a failure; without the exact
@@ -670,7 +779,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
             self.assertEqual(row["state"],"succeeded")
             self.assertEqual((data/"output"/"fixture.txt").read_text(),"fixture")
             with patch.object(boundary.subprocess,"run",side_effect=AssertionError("manager called")):
-                with boundary.held_owner_boundary(self.root,root):
+                with self.owner_context(root):
                     pass
                 self.assertEqual(path.read_bytes(),before)
                 tampered={**row,"archive_completion":{**row["archive_completion"],"request_digest":"b"*64}}
@@ -682,7 +791,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
                         ("archive_completion","archive_completion_sha256","worker_started","launch_attempts")}
                 self.write_record(path,legacy)
                 before=path.read_bytes()
-                with boundary.held_owner_boundary(self.root,root):
+                with self.owner_context(root):
                     pass
                 self.assertEqual(path.read_bytes(),before)
                 legacy.pop("archive_sha256")
@@ -706,7 +815,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
         with patch("gway_agent_ops.background.systemd_user_environment",return_value={}), patch.object(
                 boundary,"_empty_unit_cgroup",side_effect=AssertionError("collected cgroup inspected")), patch.object(
                 boundary.subprocess,"run",side_effect=[missing,manager,missing]) as run:
-            with boundary.held_owner_boundary(self.root,root):
+            with self.owner_context(root):
                 pass
             self.assertEqual(run.call_count,3)
             self.assertEqual(path.read_bytes(),before)
@@ -730,7 +839,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
         writers.mkdir(mode=0o700)
         (writers/"orphan.json").write_text("{}")
         with self.assertRaises(ValueError):
-            with boundary.held_owner_boundary(self.root,root):
+            with self.owner_context(root):
                 self.fail("orphan writer admitted")
 
     def test_terminal_compute_receipt_and_unit_cleanup_reconciled(self):
@@ -749,14 +858,14 @@ class MaintenanceBoundaryTests(unittest.TestCase):
                 "gway_agent_ops.background.systemd_user_environment",return_value={}), patch.object(
                 boundary,"_empty_unit_cgroup") as empty:
             before=record.read_bytes()
-            with boundary.held_owner_boundary(self.root,root) as proof:
+            with self.owner_context(root) as proof:
                 self.assertTrue(proof["known_background_unit_cleanup_verified"])
                 self.assertFalse(proof["backup_admitted"])
             self.assertEqual(empty.call_count,2)
             self.assertEqual(record.read_bytes(),before)
             empty.side_effect=ValueError("populated")
             with self.assertRaises(ValueError):
-                with boundary.held_owner_boundary(self.root,root):
+                with self.owner_context(root):
                     self.fail("populated unit admitted")
 
     def test_empty_unit_cgroup_requires_recursive_populated_zero(self):

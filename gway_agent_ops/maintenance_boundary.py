@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import pwd
 import stat
 import sqlite3
 import subprocess
@@ -105,6 +106,138 @@ class _ObservationBudget:
         return result
 
 
+def _require_owner_uid(expected_uid):
+    if (type(expected_uid) is not int or expected_uid < 0
+            or os.getuid() != expected_uid or os.geteuid() != expected_uid):
+        raise ValueError("exact maintenance owner UID required")
+
+
+def _canonical_roots(expected_uid, dispatch_root, background_root):
+    """Derive the installed roots from the actual account, not caller HOME."""
+    from . import dispatch, background
+    _require_owner_uid(expected_uid)
+    if expected_uid == 0:
+        raise ValueError("root is not an installed AgentOps owner")
+    try:
+        account = pwd.getpwuid(expected_uid)
+    except KeyError as exc:
+        raise ValueError("maintenance owner account unavailable") from exc
+    home = Path(account.pw_dir)
+    if (account.pw_uid != expected_uid or not home.is_absolute()
+            or home.resolve(strict=True) != home or Path.home() != home
+            or not home.is_dir() or home.stat().st_uid != expected_uid):
+        raise ValueError("canonical maintenance owner home unavailable")
+    state = home / ".local/share/gway-agent-ops"
+    expected = state/"dispatch", state/"background"
+    if ((dispatch_root, background_root) != expected
+            or (dispatch.DEFAULT_STATE, background.STATE) != expected):
+        raise ValueError("canonical AgentOps state roots required")
+
+
+def _directory_identity(path, uid):
+    if not path.is_absolute() or path.resolve(strict=True) != path:
+        raise ValueError("canonical maintenance directory required")
+    _private_directory(path, create=False)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:
+        raise ValueError("unsafe maintenance directory")
+    return info.st_dev, info.st_ino
+
+
+def _file_identity(info, uid):
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid
+            or info.st_mode & 0o077 or info.st_nlink != 1):
+        raise ValueError("unsafe maintenance evidence inode")
+    return info.st_dev, info.st_ino
+
+
+class _OwnerIdentity:
+    """Live, local witness of exact named directories and held descriptors.
+
+    Identity checks are not a new lock or release authority. Never reuse
+    a saved projection after the originating context has exited.
+    """
+    def __init__(self, uid, dispatch_root, background_root, *, canonical):
+        _require_owner_uid(uid)
+        if (dispatch_root == background_root or dispatch_root.is_relative_to(background_root)
+                or background_root.is_relative_to(dispatch_root)):
+            raise ValueError("maintenance state roots overlap")
+        if canonical:
+            _canonical_roots(uid, dispatch_root, background_root)
+        self.uid = uid
+        self.canonical = canonical
+        self.dispatch_root = dispatch_root
+        self.background_root = background_root
+        self.directories = {
+            path: _directory_identity(path, uid) for path in (dispatch_root, background_root)
+        }
+        if self.directories[dispatch_root] == self.directories[background_root]:
+            raise ValueError("maintenance state roots share an inode")
+        self.files = {}
+        self.fds = {}
+        self.absent = set()
+        self.active = True
+
+    def track_lock(self, path, fd):
+        parent = _directory_identity(path.parent, self.uid)
+        if self.directories.setdefault(path.parent, parent) != parent:
+            raise ValueError("maintenance directory replaced")
+        identity = _file_identity(os.fstat(fd), self.uid)
+        if _file_identity(path.lstat(),self.uid) != identity or path in self.files:
+            raise ValueError("maintenance lock replaced")
+        self.files[path] = identity
+        self.fds[path] = fd
+
+    def track_mailbox(self, path, identity):
+        if identity is None:
+            self.absent.add(path)
+        else:
+            if _file_identity(path.lstat(),self.uid) != identity:
+                raise ValueError("maintenance mailbox replaced")
+            self.files[path] = identity
+
+    def recheck(self, budget=None):
+        if not self.active:
+            raise ValueError("maintenance owner context is no longer held")
+        _require_owner_uid(self.uid)
+        if self.canonical:
+            _canonical_roots(self.uid,self.dispatch_root,self.background_root)
+        for path,identity in self.directories.items():
+            if budget is not None:
+                budget.check()
+            if _directory_identity(path,self.uid) != identity:
+                raise ValueError("maintenance directory replaced")
+        for path,identity in self.files.items():
+            if budget is not None:
+                budget.check()
+            if _file_identity(path.lstat(),self.uid) != identity:
+                raise ValueError("maintenance evidence inode replaced")
+            if path in self.fds and _file_identity(os.fstat(self.fds[path]),self.uid) != identity:
+                raise ValueError("maintenance lock descriptor replaced")
+        for path in self.absent:
+            if os.path.lexists(path):
+                raise ValueError("maintenance mailbox appeared")
+        def named(path, identity):
+            return {"path":str(path),"device":identity[0],"inode":identity[1]}
+        fixed = (self.dispatch_root/"requests/submission.lock",
+                 self.background_root/"registry.lock",self.background_root/"worker.lock")
+        return {"schema":1,"uid":self.uid,"canonical_roots":self.canonical,
+                "dispatch_root":named(self.dispatch_root,self.directories[self.dispatch_root]),
+                "background_root":named(self.background_root,self.directories[self.background_root]),
+                "fixed_locks":[named(path,self.files[path]) for path in fixed],
+                "held_lock_count":len(self.fds)}
+
+
+class _OwnerProof(dict):
+    def __init__(self, fields, identity):
+        super().__init__(fields)
+        self._identity = identity
+
+    def recheck(self):
+        """Only valid inside its original held context; not a standalone admission."""
+        return self._identity.recheck()
+
+
 @contextmanager
 def _existing_lock(path, *, initialize=False):
     flags = os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC
@@ -123,9 +256,15 @@ def _existing_lock(path, *, initialize=False):
         named = path.lstat()
         if (st.st_dev,st.st_ino) != (named.st_dev,named.st_ino):
             raise ValueError("maintenance lock replaced")
-        yield
+        yield fd
     finally:
         os.close(fd)
+
+
+def _hold_lock(locks, path, *, identity=None, initialize=False):
+    fd = locks.enter_context(_existing_lock(path,initialize=initialize))
+    if identity is not None:
+        identity.track_lock(path,fd)
 
 
 # Autonomous dispatch-state producers do not all enter admission. Their
@@ -151,7 +290,7 @@ _PRODUCER_LOCKS = (
 )
 
 
-def _hold_producer_locks(root, locks, budget):
+def _hold_producer_locks(root, locks, budget, identity=None):
     for relative in _PRODUCER_LOCKS:
         budget.entry()
         path = root/relative
@@ -159,7 +298,7 @@ def _hold_producer_locks(root, locks, budget):
         # created by that producer at any time. Materialize the same private
         # directory/lock before yielding; never unlink or replace a lock.
         _private_directory(path.parent)
-        locks.enter_context(_existing_lock(path, initialize=True))
+        _hold_lock(locks,path,identity=identity,initialize=True)
 
 
 @contextmanager
@@ -184,7 +323,7 @@ def _held_coordination_mailbox(root, budget):
     if not os.path.lexists(path):
         if config is not None:
             raise ValueError("configured coordination mailbox unavailable")
-        yield False
+        yield None
         return
 
     if config is None:
@@ -222,7 +361,7 @@ def _held_coordination_mailbox(root, budget):
             budget.check()
             raise ValueError("coordination mailbox writer busy or unavailable") from exc
         budget.check()
-        yield True
+        yield (before.st_dev,before.st_ino)
     finally:
         db.close()  # No writes, schema changes or commit in this context.
 
@@ -414,23 +553,26 @@ def _check_orphan_writers(root,budget):
 
 
 @contextmanager
-def held_dispatch_boundary(root,*,_budget=None):
+def held_dispatch_boundary(root,*,_budget=None,_identity=None):
     """Existing owner-held gate; no real caller or backup operation exposed."""
     budget = _budget if _budget is not None else _ObservationBudget()
     budget.check()
     root = Path(root)
     if not root.is_absolute() or os.geteuid() != os.getuid():
         raise ValueError("exact local owner required")
-    _private_directory(root,create=False)
-    _private_directory(root/"requests",create=False)
+    _directory_identity(root,os.getuid())
+    _directory_identity(root/"requests",os.getuid())
     with ExitStack() as locks:
-        locks.enter_context(_existing_lock(root/"requests/submission.lock"))
+        _hold_lock(locks,root/"requests/submission.lock",identity=_identity)
         candidates = budget.paths(root,1024,predicate=lambda p:p.match("execution*.lock"))
         for path in candidates:
             budget.check()
-            locks.enter_context(_existing_lock(path))
-        _hold_producer_locks(root, locks, budget)
+            _hold_lock(locks,path,identity=_identity)
+        _hold_producer_locks(root, locks, budget, _identity)
         mailbox = locks.enter_context(_held_coordination_mailbox(root,budget))
+        if _identity is not None:
+            from .coordination import DB
+            _identity.track_mailbox(root/DB,mailbox)
         _check_records(root,budget)
         _check_orphan_writers(root,budget)
         _check_quota_probe(root,budget)
@@ -439,7 +581,7 @@ def held_dispatch_boundary(root,*,_budget=None):
         yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
                "dispatch_producer_locks_held":True,
                "coordination_mailbox_writer_fenced":True,
-               "coordination_mailbox_present":mailbox,
+               "coordination_mailbox_present":mailbox is not None,
                "dispatch_records_terminal":True,"dispatch_exit_evidence_verified":True,
                "background_covered":False,
                "external_writers_covered":False,"backup_admitted":False}
@@ -592,37 +734,54 @@ def _check_background_record(directory,budget):
 
 
 @contextmanager
-def held_owner_boundary(root, background_root):
-    """Compose existing dispatch and background locks, not a new authority.
-
-    The caller must be the installed owner and independently prove the
-    canonical roots. A scheduled but not yet launched task is not idle.
-    Uninstrumented shell writers and detached descendants remain outside proof.
-Defer if they affect a required protected resource without a verified capture
-contract; no global writer-exclusion requirement is imposed.
-    """
+def _held_owner_boundary(root, background_root, *, expected_uid, canonical):
+    """Shared implementation; noncanonical mode is disposable-test only."""
     from .background import ID
     budget = _ObservationBudget()
-    background_root = Path(background_root)
-    if not background_root.is_absolute():
-        raise ValueError("absolute background root required")
-    _private_directory(background_root,create=False)
-    with held_dispatch_boundary(root,_budget=budget) as dispatch, ExitStack() as locks:
-        # Existing scheduler ordering: registry -> worker -> task record.
-        locks.enter_context(_existing_lock(background_root/"registry.lock"))
-        locks.enter_context(_existing_lock(background_root/"worker.lock"))
-        paths = budget.paths(background_root,1024)
-        for path in paths:
+    root, background_root = Path(root), Path(background_root)
+    identity = _OwnerIdentity(expected_uid,root,background_root,canonical=canonical)
+    try:
+        with held_dispatch_boundary(root,_budget=budget,_identity=identity) as dispatch, ExitStack() as locks:
+            # Never acquire the submission gate from a background lock.
+            # Existing scheduler ordering: registry -> worker -> task record.
+            _hold_lock(locks,background_root/"registry.lock",identity=identity)
+            _hold_lock(locks,background_root/"worker.lock",identity=identity)
+            paths = budget.paths(background_root,1024)
+            for path in paths:
+                budget.check()
+                if path.name in ("registry.lock","worker.lock"):
+                    continue
+                if not ID.fullmatch(path.name):
+                    raise ValueError("unknown background state")
+                _private_directory(path,create=False)
+                _hold_lock(locks,path/"record.lock",identity=identity)
+                _check_background_record(path,budget)
+            binding = identity.recheck(budget)
             budget.check()
-            if path.name in ("registry.lock","worker.lock"):
-                continue
-            if not ID.fullmatch(path.name):
-                raise ValueError("unknown background state")
-            _private_directory(path,create=False)
-            locks.enter_context(_existing_lock(path/"record.lock"))
-            _check_background_record(path,budget)
-        budget.check()
-        yield {**dispatch,"background_covered":True,
-               "cooperating_workspace_writers_covered":True,
-               "known_background_unit_cleanup_verified":True,
-               "external_writers_covered":False,"backup_admitted":False}
+            try:
+                yield _OwnerProof({**dispatch,"background_covered":True,
+                           "cooperating_workspace_writers_covered":True,
+                           "known_background_unit_cleanup_verified":True,
+                           "owner_identity":binding,
+                           "external_writers_covered":False,"backup_admitted":False},identity)
+            finally:
+                # Invalidate the witness before any of its locks are released.
+                identity.active = False
+    finally:
+        identity.active = False
+
+
+@contextmanager
+def held_owner_boundary(root, background_root, *, expected_uid):
+    """Compose existing owner locks for the exact installed account and roots.
+
+    The outer supervisor must independently bind expected_uid to the trusted
+    installation identity and retain its own gates. No alternate roots,
+    privilege transfer, new lock, backup admission or real caller is exposed.
+    A scheduled but not yet launched task is not idle. Uninstrumented writers
+    remain outside proof; defer if they affect required protected resources.
+    Recheck the live proof immediately before publishing any candidate; the
+    proof is invalid once this context is left.
+    """
+    with _held_owner_boundary(root,background_root,expected_uid=expected_uid,canonical=True) as proof:
+        yield proof
