@@ -9,7 +9,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from .dispatch import Busy, Duplicate, admission, timestamp
+from .dispatch import Busy, Duplicate, admission, preparation_gate, timestamp
 from .github_issues import IssueRejected, resolve
 from .runtime import runtime_context, resolve_codex_binary
 from .reporting import enqueue, recover
@@ -86,6 +86,23 @@ def preview(ref: str, *, allowed_repositories: tuple[str, ...] | None = None, re
             "prompt": build_issue_prompt(issue), "title": issue["title"]}
 
 
+def _prepare_workspace(workspace_root, repository, key, state_dir):
+    from .capacity import issue_mode
+    from .workspace import provision, provision_issue, WorkspaceError
+    from .workspace_parking import snapshot
+    with preparation_gate(state_dir) as fd:
+        try:
+            resolved = (provision_issue(workspace_root, repository, key, gate_fd=fd) if issue_mode()
+                        else provision(workspace_root, repository, gate_fd=fd))
+        except WorkspaceError as exc:
+            raise ExecutionError(str(exc)) from None
+        try:
+            initial = snapshot(resolved, repository)
+        except (OSError, ValueError):
+            raise ExecutionError("workspace_identity_unavailable") from None
+    return resolved, initial
+
+
 def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
             workspace_root: Path, allowed_repositories: tuple[str, ...] | None = None,
             timeout_seconds: int = 1800, resolver=resolve, runner=subprocess.run,
@@ -95,18 +112,8 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
         raise ValueError("timeout must be 1..3600 seconds")
     issue = resolver(ref, repo=repo)
     key = f'{issue["repository"]}#{issue["number"]}'
-    from .capacity import issue_mode
-    from .workspace import provision, provision_issue, WorkspaceError
-    try:
-        resolved = (provision_issue(workspace_root, issue["repository"], key) if issue_mode()
-                    else provision(workspace_root, issue["repository"]))
-    except WorkspaceError as exc:
-        raise ExecutionError(str(exc)) from None
-    from .workspace_parking import snapshot, bind
-    try:
-        initial_workspace = snapshot(resolved, issue["repository"])
-    except (OSError, ValueError):
-        raise ExecutionError("workspace_identity_unavailable") from None
+    resolved, initial_workspace = _prepare_workspace(workspace_root, issue["repository"], key, state_dir)
+    from .workspace_parking import bind
     context = runtime()
     if not context["authentication_available"]:
         raise ExecutionError("agent_auth_unavailable")

@@ -1,6 +1,8 @@
 """Only disposable lock/receipt fixtures; never dispatch work."""
 import fcntl
 import json
+import os
+import sqlite3
 from pathlib import Path
 import tempfile
 import unittest
@@ -8,7 +10,10 @@ from subprocess import CompletedProcess
 from gway_agent_ops import background_compute as compute
 from unittest.mock import patch
 
-from gway_agent_ops import maintenance_boundary as boundary
+from gway_agent_ops import maintenance_boundary as boundary, coordination, reporting, capacity, workspace
+from gway_agent_ops.dispatch import preparation_gate
+from gway_agent_ops.executor import _prepare_workspace
+from gway_agent_ops.progress import ProgressRecorder
 from gway_agent_ops.direct_recovery import direct_unit
 from gway_agent_ops.reporting import _key
 
@@ -17,6 +22,9 @@ class MaintenanceBoundaryTests(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
+        config = patch.object(coordination, "load_config", return_value=None)
+        config.start()
+        self.addCleanup(config.stop)
         self.root = Path(t.name)
         (self.root/"requests").mkdir(mode=0o700)
         self.gate = self.root/"requests/submission.lock"
@@ -158,6 +166,163 @@ class MaintenanceBoundaryTests(unittest.TestCase):
         ledger.write_text(row+row)
         self.report("finished",0)
         self.deferred("duplicate dispatch acceptance evidence")
+
+    def test_all_autonomous_producer_locks_are_held_and_initialized(self):
+        # These names are the existing public implementation locks, not a
+        # test-generated list derived from the maintenance implementation.
+        paths = (
+            "report.lock", "continuations/wake.lock", "continuations/continuation.lock",
+            "initial-await-intents/sweep.lock", "quota-resume-recovery.lock",
+            "quota-resume-scheduler.lock", "quota-probe.lock",
+            "quota-suspensions/suspension.lock", "external-watches/sweep.lock",
+            "external-watches/registry.lock", "scoped-continuations/scope.lock",
+            "external-lease-sweep.lock", "distributed-lease-sweep.lock",
+            "workspace-session-sweep.lock", "workspace-sessions/registry.lock",
+        )
+        self.assertFalse((self.root/"report.lock").exists())
+        with boundary.held_dispatch_boundary(self.root) as proof:
+            self.assertTrue(proof["dispatch_producer_locks_held"])
+            for relative in paths:
+                with self.subTest(relative=relative), (self.root/relative).open("r+") as fd:
+                    self.assertEqual(os.fstat(fd.fileno()).st_mode & 0o777,0o600)
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        # No lock is left held, or removed after the context.
+        for relative in paths:
+            with (self.root/relative).open("r+") as fd:
+                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+
+    def test_any_independent_producer_blocks_without_leaking_submission_gate(self):
+        for relative in boundary._PRODUCER_LOCKS:
+            path = self.root/relative
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            path.touch(mode=0o600)
+            with self.subTest(relative=relative), path.open("r+") as fd:
+                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError):
+                    with boundary.held_dispatch_boundary(self.root):
+                        self.fail("active producer admitted")
+                with self.gate.open("r+") as gate:
+                    fcntl.flock(gate,fcntl.LOCK_EX|fcntl.LOCK_NB)
+
+    def test_report_delivery_cannot_move_outbox_or_cursor_during_capture(self):
+        self.accepted()
+        receipt = self.report("finished",0)
+        original = receipt.read_bytes()
+        with patch.object(reporting,"deliver") as deliver:
+            with boundary.held_dispatch_boundary(self.root):
+                result = reporting.flush(state_dir=self.root)
+                self.assertEqual(result,{"sent":0,"pending":1})
+                self.assertEqual(receipt.read_bytes(),original)
+                self.assertFalse((self.root/"report-cursor.json").exists())
+                self.assertFalse((self.root/"delivered").exists())
+                deliver.assert_not_called()
+            self.assertEqual(reporting.flush(state_dir=self.root),{"sent":1,"pending":0})
+            deliver.assert_called_once()
+            self.assertFalse(receipt.exists())
+
+    def test_optional_producer_directory_cannot_be_a_symlink(self):
+        (self.root/"external-watches").symlink_to(self.root/"requests",target_is_directory=True)
+        self.deferred("dispatch path is not a regular directory")
+        self.assertFalse((self.root/"requests/registry.lock").exists())
+
+    def mailbox(self):
+        config={"epoch":"a"*32,"members":["gway-001"]}
+        active=patch.object(coordination,"load_config",return_value=config)
+        host=patch.object(coordination.socket,"gethostname",return_value="gway-001")
+        active.start()
+        host.start()
+        self.addCleanup(active.stop)
+        self.addCleanup(host.stop)
+        box = coordination.Mailbox(self.root,config,node="gway-001")
+        with box.tx():
+            pass
+        return box.path
+
+    def test_mailbox_native_writer_transaction_is_held_without_modification(self):
+        path = self.mailbox()
+        before = path.read_bytes()
+        with boundary.held_dispatch_boundary(self.root) as proof:
+            self.assertTrue(proof["coordination_mailbox_writer_fenced"])
+            self.assertTrue(proof["coordination_mailbox_present"])
+            with sqlite3.connect(path,timeout=0) as db:
+                with self.assertRaisesRegex(sqlite3.OperationalError,"locked"):
+                    db.execute("BEGIN IMMEDIATE")
+            self.assertEqual(path.read_bytes(),before)
+        self.assertEqual(path.read_bytes(),before)
+        with sqlite3.connect(path,timeout=0) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.rollback()
+
+    def test_mailbox_busy_missing_or_unreleased_defers_without_mutating(self):
+        with patch.object(coordination,"load_config",return_value={"epoch":"a"*32}):
+            self.deferred("configured coordination mailbox unavailable")
+        self.assertFalse((self.root/coordination.DB).exists())
+        path = self.mailbox()
+        with sqlite3.connect(path,timeout=0) as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.deferred("coordination mailbox writer busy")
+            db.rollback()
+            db.execute("INSERT INTO quota_intents VALUES (?,?,?,?,?,?)",
+                       ("fixture","fixture","fixture","gway-001","pending",None))
+        before=path.read_bytes()
+        self.deferred("unresolved coordination mailbox evidence")
+        self.assertEqual(path.read_bytes(),before)
+
+    def test_historical_unresolved_probe_or_session_blocks_even_with_free_locks(self):
+        path = self.write_record(self.root/"quota-probe.json",
+                                 {"schema":1,"account":"a"*64,"nonce":"b"*64,
+                                  "epoch":"c"*32,"phase":"requested"})
+        self.deferred("unresolved quota probe evidence")
+        path.unlink()
+        sid="d"*32
+        session=self.write_record(self.root/"workspace-sessions"/(sid+".json"),
+                                  {"schema":1,"id":sid,"repository":"arthexis/fixture",
+                                   "epoch":"e"*32,"token":"f"*64,"ttl":1800,"phase":"opening"})
+        self.deferred("unresolved workspace session evidence")
+        row=json.loads(session.read_text())
+        self.write_record(session,{**row,"phase":"closed"})
+        with boundary.held_dispatch_boundary(self.root) as proof:
+            self.assertTrue(proof["dispatch_producer_locks_held"])
+
+    def test_preacceptance_checkout_preparation_holds_original_gate_and_inherits_it(self):
+        inherited = None
+        def provision(root,repo,*,gate_fd):
+            nonlocal inherited
+            self.assertTrue(capacity.locked(self.gate))
+            self.assertEqual(os.fstat(gate_fd).st_ino,self.gate.stat().st_ino)
+            inherited=os.dup(gate_fd)
+            return root
+        try:
+            with patch.object(capacity,"issue_mode",return_value=False), patch.object(
+                    workspace,"provision",side_effect=provision), patch(
+                    "gway_agent_ops.workspace_parking.snapshot",return_value={}):
+                self.assertEqual(_prepare_workspace(self.root,"arthexis/fixture",self.ref,self.root),(self.root,{}))
+            self.assertFalse((self.root/"accepted.jsonl").exists())
+            self.assertTrue(capacity.locked(self.gate))
+            with self.assertRaises(BlockingIOError):
+                with boundary.held_dispatch_boundary(self.root):
+                    self.fail("inherited preparation lock did not defer")
+            os.close(inherited)
+            inherited=None
+            with boundary.held_dispatch_boundary(self.root):
+                self.assertTrue(capacity.locked(self.gate))
+        finally:
+            if inherited is not None:
+                os.close(inherited)
+
+    def test_mutating_git_invocation_passes_preparation_descriptor(self):
+        with preparation_gate(self.root) as fd, patch.object(
+                workspace.subprocess,"run",return_value=CompletedProcess([],0,"","")) as run:
+            workspace._git(["clone","fixture"],pass_fds=(fd,))
+            self.assertEqual(run.call_args.kwargs["pass_fds"],(fd,))
+
+    def test_progress_shutdown_must_wait_for_its_writer_before_dispatch_unlock(self):
+        from unittest.mock import Mock
+        recorder=ProgressRecorder(self.ref,self.at,state_dir=self.root)
+        recorder._thread=Mock()
+        recorder.__exit__(None,None,None)
+        recorder._thread.join.assert_called_once_with()
 
     def test_lease_record_and_missing_gate_fail_closed(self):
         folder = self.root/"distributed-leases"

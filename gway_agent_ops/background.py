@@ -79,7 +79,7 @@ def _lock(path, *, nonblocking=False):
     try:
         _private_file(path)
         fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
-        yield
+        yield fd
     finally:
         os.close(fd)
 

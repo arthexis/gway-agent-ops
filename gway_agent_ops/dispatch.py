@@ -49,6 +49,24 @@ class Duplicate(Exception):
 
 
 @contextlib.contextmanager
+def preparation_gate(state_dir=None):
+    """Fence cooperating workspace preparation before dispatch acceptance.
+
+    A direct CLI invocation has no request record yet. Keep its clone/index
+    changes inside the existing submission gate; do not accept the work early
+    or introduce a second lock namespace. Actual execution still uses the
+    normal per-repository admission lock.
+    """
+    from .background import _lock
+    root = Path(state_dir or DEFAULT_STATE)
+    _private_directory(root)
+    requests = root/"requests"
+    _private_directory(requests)
+    with _lock(requests/"submission.lock") as fd:
+        yield fd
+
+
+@contextlib.contextmanager
 def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_baseline: int | None = None, allow_local: bool = True):
     """Atomically deduplicate and accept under an exclusive one-shot lock.
 

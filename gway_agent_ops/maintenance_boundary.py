@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import sqlite3
 import subprocess
 
 from .dispatch import ISSUE, _private_directory, timestamp
@@ -21,8 +22,12 @@ from .observation import observe
 
 
 @contextmanager
-def _existing_lock(path):
-    fd = os.open(path,os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+def _existing_lock(path, *, initialize=False):
+    flags = os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC
+    # Only fixed, already-defined producer lock paths may be initialized.
+    if initialize:
+        flags |= os.O_CREAT
+    fd = os.open(path,flags,0o600)
     try:
         st = os.fstat(fd)
         named = path.lstat()
@@ -37,6 +42,118 @@ def _existing_lock(path):
         yield
     finally:
         os.close(fd)
+
+
+# Autonomous dispatch-state producers do not all enter admission. Their
+# existing outer locks protect report/cursor/receipt transitions themselves.
+# Sweep/wake locks precede their nested record locks; acquisitions here are
+# always nonblocking, including when a producer is waiting on submission.
+_PRODUCER_LOCKS = (
+    "report.lock",                         # reporting.flush
+    "continuations/wake.lock",             # continuation.tick
+    "continuations/continuation.lock",     # continuation.persist
+    "initial-await-intents/sweep.lock",    # initial_await.sweep
+    "quota-resume-recovery.lock",          # quota_resume.sweep
+    "quota-resume-scheduler.lock",         # quota_resume.tick
+    "quota-probe.lock",                    # quota_probe.tick
+    "quota-suspensions/suspension.lock",   # quota_suspension.persist/publish
+    "external-watches/sweep.lock",         # external_receipts.sweep
+    "external-watches/registry.lock",      # external_receipts.observe/register
+    "scoped-continuations/scope.lock",     # scoped_continuation.bind
+    "external-lease-sweep.lock",           # external_lease_recovery.sweep
+    "distributed-lease-sweep.lock",        # distributed_leases.sweep
+    "workspace-session-sweep.lock",        # workspace_sessions.sweep
+    "workspace-sessions/registry.lock",   # workspace_sessions transitions
+)
+
+
+def _hold_producer_locks(root, locks):
+    for relative in _PRODUCER_LOCKS:
+        path = root/relative
+        # If an optional producer has never run, its canonical lock can be
+        # created by that producer at any time. Materialize the same private
+        # directory/lock before yielding; never unlink or replace a lock.
+        _private_directory(path.parent)
+        locks.enter_context(_existing_lock(path, initialize=True))
+
+
+@contextmanager
+def _held_coordination_mailbox(root):
+    """Reuse SQLite's native write transaction, not a new lease/fence.
+
+    The existing mailbox contract uses BEGIN IMMEDIATE even for snapshots,
+    and Watchtower exchange can enter it without the submission flock.
+    Refuse an uninitialized configured mailbox or unsafe journal state rather
+    than creating/migrating a database or performing any reconciliation.
+    A database backup still needs its own SQLite capture contract.
+    """
+    from .coordination import DB, load_config
+    import socket
+    config = load_config()
+    path = root/DB
+    sidecars = tuple(path.with_name(path.name + suffix)
+                     for suffix in ("-journal", "-wal", "-shm"))
+    if any(os.path.lexists(p) for p in sidecars):
+        raise ValueError("coordination mailbox journal requires reconciliation")
+    if not os.path.lexists(path):
+        if config is not None:
+            raise ValueError("configured coordination mailbox unavailable")
+        yield False
+        return
+
+    if config is None:
+        raise ValueError("coordination mailbox configuration unavailable")
+    before = path.lstat()
+    if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
+            or before.st_mode & 0o077 or before.st_nlink != 1):
+        raise ValueError("unsafe coordination mailbox")
+    try:
+        db = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0)
+    except sqlite3.Error as exc:
+        raise ValueError("coordination mailbox unavailable") from exc
+    try:
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            mode = db.execute("PRAGMA journal_mode").fetchone()
+            after = path.lstat()
+            if (mode != ("delete",) or any(os.path.lexists(p) for p in sidecars)
+                    or (before.st_dev,before.st_ino)!=(after.st_dev,after.st_ino)):
+                raise ValueError("coordination mailbox capture unconfirmed")
+            expected = (config["epoch"],socket.gethostname(),json.dumps(sorted(config["members"])))
+            rows = db.execute("SELECT epoch,node,members FROM meta LIMIT 2").fetchall()
+            if rows != [expected]:
+                raise ValueError("coordination mailbox identity changed")
+            # Pending/reserved/terminal-but-unreleased intents remain owner
+            # evidence, even when a local request or lease file is missing.
+            # Unknown legacy schemas fail closed; do not migrate them here.
+            for table in ("intents", "external_intents", "quota_intents"):
+                if db.execute("SELECT 1 FROM " + table +
+                              " WHERE state IS NULL OR state NOT IN ('released','replayed') LIMIT 1").fetchone():
+                    raise ValueError("unresolved coordination mailbox evidence")
+        except sqlite3.Error as exc:
+            raise ValueError("coordination mailbox writer busy or unavailable") from exc
+        yield True
+    finally:
+        db.close()  # No writes, schema changes or commit in this context.
+
+
+def _check_workspace_sessions(root):
+    paths = sorted((root/"workspace-sessions").glob("*.json"))
+    if len(paths)>4096:
+        raise ValueError("workspace session evidence bound exceeded")
+    if paths:
+        from .workspace_sessions import _read as read_session
+        for path in paths:
+            if read_session(path)["phase"]!="closed":
+                raise ValueError("unresolved workspace session evidence")
+
+
+def _check_quota_probe(root):
+    if os.path.lexists(root/"quota-probe.json"):
+        from .quota_probe import _load
+        row = _load(root)
+        if row is None or row["phase"]!="released":
+            raise ValueError("unresolved quota probe evidence")
 
 
 def _read(path):
@@ -179,9 +296,16 @@ def held_dispatch_boundary(root):
             raise ValueError("writer lock bound exceeded")
         for path in candidates:
             locks.enter_context(_existing_lock(path))
+        _hold_producer_locks(root, locks)
+        mailbox = locks.enter_context(_held_coordination_mailbox(root))
         _check_records(root)
         _check_orphan_writers(root)
+        _check_quota_probe(root)
+        _check_workspace_sessions(root)
         yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
+               "dispatch_producer_locks_held":True,
+               "coordination_mailbox_writer_fenced":True,
+               "coordination_mailbox_present":mailbox,
                "dispatch_records_terminal":True,"dispatch_exit_evidence_verified":True,
                "background_covered":False,
                "external_writers_covered":False,"backup_admitted":False}

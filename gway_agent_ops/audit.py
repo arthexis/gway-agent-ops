@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from .audit_receipt import parse
-from .dispatch import admission, timestamp
+from .dispatch import admission, preparation_gate, timestamp
 from .executor import ExecutionError
 from .github_issues import resolve
 from .reporting import enqueue, recover
@@ -38,11 +38,12 @@ def _network_policy(scope: str) -> str:
     )
 
 
-def _git_clean(checkout: Path, runner) -> bool:
+def _git_clean(checkout: Path, runner, *, gate_fd=None) -> bool:
     try:
         process = runner(["git", "status", "--porcelain=v1", "--untracked-files=all"],
                          cwd=checkout, text=True, capture_output=True,
-                         timeout=20, check=False)
+                         timeout=20, check=False,
+                         **({"pass_fds":(gate_fd,)} if gate_fd is not None else {}))
     except (OSError, subprocess.TimeoutExpired):
         return False
     return process.returncode == 0 and process.stdout == ""
@@ -71,8 +72,10 @@ def audit(ref: str, *, scope: str, at: str | None = None,
         raise ExecutionError("agent_auth_unavailable")
     if not (Path(context["codex_home"]) / "config.toml").is_file():
         raise ExecutionError("agent_config_unavailable")
-    if not _git_clean(resolved, git_runner):
-        raise ExecutionError("audit_workspace_dirty")
+    # git status may refresh the index; it is not a pure file read.
+    with preparation_gate(state_dir) as fd:
+        if not _git_clean(resolved, git_runner, gate_fd=fd):
+            raise ExecutionError("audit_workspace_dirty")
     try:
         noninteractive.validate(context)
         executable = resolve_codex_binary(environment=context["environment"])

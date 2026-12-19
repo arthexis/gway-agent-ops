@@ -52,10 +52,10 @@ def writer(repository, *, actor, root=None, token=None, checkout=None):
     _private_directory(requests)
     lock = capacity.repo_lock(root, repository)
     records = root / "workspace-writers"
-    _private_directory(records)
     record = records / (lock.stem + ".json")
     # Same ordering as admission/parking. No waiting on a busy repository.
     with background._lock(requests / "submission.lock", nonblocking=True):
+        _private_directory(records)
         fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             import fcntl
