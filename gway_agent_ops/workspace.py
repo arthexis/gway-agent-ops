@@ -51,7 +51,7 @@ def _origin_matches(value: str, repository: str) -> bool:
     return path.casefold() == repository.casefold()
 
 
-def _git(args: list[str], *, cwd: Path | None = None, timeout: int = 120):
+def _git(args: list[str], *, cwd: Path | None = None, timeout: int = 120, pass_fds=()):
     # Do not allow ambient Git configuration, URL rewrites, hooks or injected
     # GIT_CONFIG_* values to change the destination or execute a helper. Use
     # the existing GitHub CLI credential store explicitly for HTTPS only.
@@ -66,7 +66,8 @@ def _git(args: list[str], *, cwd: Path | None = None, timeout: int = 120):
                                  "-c", "credential.helper=",
                                  "-c", "credential.helper=!gh auth git-credential", *args],
                                 cwd=cwd, env=env, capture_output=True, text=True,
-                                timeout=timeout, check=False)
+                                timeout=timeout, check=False,
+                                **({"pass_fds":pass_fds} if pass_fds else {}))
     except (OSError, subprocess.TimeoutExpired):
         raise WorkspaceError("workspace_git_unavailable") from None
     if result.returncode:
@@ -74,10 +75,13 @@ def _git(args: list[str], *, cwd: Path | None = None, timeout: int = 120):
     return result.stdout.strip()
 
 
-def provision(root: Path, repository: str, *, branch: str | None = None) -> Path:
+def provision(root: Path, repository: str, *, branch: str | None = None, gate_fd=None) -> Path:
     if not REPOSITORY.fullmatch(repository) or any(x in (".", "..") for x in repository.split("/")):
         raise WorkspaceError("workspace_identity_invalid")
     root = Path(root)
+    # Retain the existing submission flock in mutating Git children, so
+    # wrapper failure alone cannot release the cooperating writer fence.
+    inherit = {"pass_fds":(gate_fd,)} if gate_fd is not None else {}
     try:
         _directory(root)
         root = root.resolve(strict=True)
@@ -103,10 +107,10 @@ def provision(root: Path, repository: str, *, branch: str | None = None) -> Path
                 checkout = parent / name.casefold()
                 tmp = Path(tempfile.mkdtemp(prefix=".clone-", dir=parent))
                 try:
-                    _git(["clone", "--no-recurse-submodules", "--", f"https://github.com/{repository}.git", str(tmp)])
+                    _git(["clone", "--no-recurse-submodules", "--", f"https://github.com/{repository}.git", str(tmp)], **inherit)
                     _validate(tmp, repository)
                     if branch is not None:
-                        _git(["switch", "-c", branch], cwd=tmp)
+                        _git(["switch", "-c", branch], cwd=tmp, **inherit)
                     from .workspace_parking import mark_created
                     mark_created(tmp, repository)
                     # Lock protects AgentOps writers; never replace another path.
@@ -134,7 +138,7 @@ def provision(root: Path, repository: str, *, branch: str | None = None) -> Path
         raise WorkspaceError("workspace_unavailable") from None
 
 
-def provision_issue(root: Path, repository: str, ref: str) -> Path:
+def provision_issue(root: Path, repository: str, ref: str, *, gate_fd=None) -> Path:
     from .coordination import issue_key
     from .dispatch import _private_directory
     if ref.split("#", 1)[0].casefold() != repository.casefold():
@@ -145,7 +149,8 @@ def provision_issue(root: Path, repository: str, ref: str) -> Path:
     _private_directory(isolated)
     path = isolated / key
     _private_directory(path)
-    return provision(path, repository, branch="agentops/issue-" + ref.rsplit("#", 1)[1])
+    return provision(path, repository, branch="agentops/issue-" + ref.rsplit("#", 1)[1],
+                     **({"gate_fd":gate_fd} if gate_fd is not None else {}))
 
 
 def _validate(checkout: Path, repository: str) -> None:

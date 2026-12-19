@@ -53,8 +53,8 @@ def _gate(root, session_id):
         yield folder/(session_id+".json")
 
 
-def _read(path):
-    row=background._read(path)
+def _read(path,*,reader=None):
+    row=(reader or background._read)(path)
     if (type(row) is not dict or row.get("schema")!=1
             or row.get("id")!=path.stem or _repo(row.get("repository"))!=row["repository"]
             or type(row.get("epoch")) is not str or not ID.fullmatch(row["epoch"])

@@ -135,7 +135,10 @@ class ProgressRecorder:
     def __exit__(self, exc_type, exc, tb) -> None:
         self._stop.set()
         if self._thread is not None:
-            self._thread.join(timeout=2)
+            # The enclosing dispatch keeps its original writer lock until
+            # the heartbeat finishes. A timed-out join would let a stuck
+            # state writer continue after that lock was released.
+            self._thread.join()
         if self._report_persisted:
             discard_progress(self.ref, self.at, state_dir=self.root)
 

@@ -79,7 +79,7 @@ def _lock(path, *, nonblocking=False):
     try:
         _private_file(path)
         fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
-        yield
+        yield fd
     finally:
         os.close(fd)
 
@@ -362,6 +362,188 @@ def _save(directory, record, **changes):
     _atomic(directory / "record.json", record)
 
 
+_REQUEST_FIELDS = ("operation","source","target","policy","sha256","extract")
+
+
+def _request_digest(record):
+    return hashlib.sha256(json.dumps({k: record[k] for k in _REQUEST_FIELDS},
+                                    sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def _mark_prelaunch_terminal(record):
+    # Only a record from the instrumented producer can establish that neither
+    # the scheduler nor a directly invoked worker has started. Never upgrade
+    # historical omissions to negative evidence.
+    if (type(record.get("launch_attempts")) is int and record["launch_attempts"] == 0
+            and record.get("worker_started") is False
+            and record.get("compute_started",False) is False):
+        record["terminal_before_launch"] = True
+
+
+def _archive_completion(record):
+    """Exact owner-worker terminal evidence; never emitted by the scheduler.
+
+    Archive operations execute reviewed readers and finish their synchronous
+    work before recording terminal state. They do not launch recipe payloads.
+    Bind the receipt to the immutable request and the exact terminal outcome.
+    """
+    return {"schema": 1, "task_id": record["task_id"],
+            "request_digest": record["digest"], "operation": record["operation"],
+            "state": record["state"], "stage": record["stage"],
+            "error": record["error"], "launch_attempts": record.get("launch_attempts"),
+            "archive_sha256": record.get("archive_sha256")}
+
+
+def _archive_terminal(directory, record, state, error, **changes):
+    # Called exclusively at the normal end of the archive worker, after its
+    # I/O contexts unwind. Scheduler cancellations/retry limits must not use it.
+    record.update(state=state, error=error, **changes)
+    proof = _archive_completion(record)
+    _save(directory, record, archive_completion=proof,
+          archive_completion_sha256=hashlib.sha256(
+              json.dumps(proof, sort_keys=True, allow_nan=False).encode()).hexdigest())
+
+
+def _archive_completed(record):
+    if "archive_completion" in record or "archive_completion_sha256" in record:
+        proof = record.get("archive_completion")
+        if (type(proof) is not dict or type(proof.get("schema")) is not int
+                or record.get("worker_started") is not True
+                or record.get("terminal_before_launch") is True
+                or json.dumps(proof, sort_keys=True, allow_nan=False) !=
+                   json.dumps(_archive_completion(record), sort_keys=True, allow_nan=False)
+                or type(record.get("archive_completion_sha256")) is not str
+                or hashlib.sha256(json.dumps(proof, sort_keys=True,
+                    allow_nan=False).encode()).hexdigest() != record["archive_completion_sha256"]):
+            fail("invalid_background_task_record: archive completion")
+        # Success also needs the publication's verified archive hash.
+        if record["state"] != "succeeded":
+            return True
+    if record["state"] != "succeeded":
+        return False
+    # Historical archive workers only wrote succeeded after _publish and
+    # after validating the archive hash. This is positive worker-return
+    # evidence even before launch counters/retirement receipts existed.
+    digest = record.get("archive_sha256")
+    if (type(digest) is not str or not SHA.fullmatch(digest)
+            or (record["sha256"] is not None and record["sha256"] != digest)):
+        fail("invalid_background_task_record: archive completion")
+    return True
+
+
+def maintenance_evidence(record, task_id):
+    """Validate owner record and classify launch evidence without reauthorizing.
+
+    This is a historical read of durable state, not a live path/policy check
+    or cleanup authority. Missing launch history is not a negative observation.
+    """
+    def invalid():
+        fail("invalid_background_task_record")
+
+    def valid_path(value):
+        if type(value) is not str or not value or len(value)>4096 or "\x00" in value:
+            return False
+        path = Path(value)
+        return (path.is_absolute() and str(path)==value and ".." not in path.parts
+                and not any(p==".git" or p.startswith(".agent-task-") for p in path.parts))
+
+    def instant(value):
+        return type(value) in (int,float) and 0<=value<=sys.float_info.max
+
+    if type(record) is not dict or type(task_id) is not str or not ID.fullmatch(task_id):
+        invalid()
+    if record.get("task_id")!=task_id:
+        invalid()
+    state, operation = record.get("state"), record.get("operation")
+    if type(state) is not str or state not in TERMINAL:
+        fail("unresolved background task")
+    if operation not in ("download","extract","compute"):
+        invalid()
+    source, target = record.get("source"), record.get("target")
+    policy, stage = record.get("policy"), record.get("stage")
+    sha, extract = record.get("sha256"), record.get("extract")
+    if (type(policy) is not dict or set(policy)!=set(DEFAULTS)
+            or any(not _valid_number(k,v) for k,v in policy.items())
+            or type(extract) is not bool or (operation!="download" and not extract)
+            or "sha256" not in record or (sha is not None and (type(sha) is not str or not SHA.fullmatch(sha)))
+            or type(record.get("digest")) is not str or not SHA.fullmatch(record["digest"])
+            or not valid_path(target) or not instant(record.get("created_at"))
+            or not instant(record.get("updated_at")) or record["updated_at"]<record["created_at"]):
+        invalid()
+    for key in ("bytes_done","files_done"):
+        if type(record.get(key)) is not int or record[key]<0:
+            invalid()
+    error = record.get("error")
+    if ("error" not in record or
+            (state=="succeeded" and error is not None) or
+            (state=="cancelled" and error!="cancelled") or
+            (state=="failed" and (type(error) is not str or not error or len(error)>128))):
+        invalid()
+    if (type(stage) is not str or
+            (operation=="compute" and stage!=state) or
+            (state=="succeeded" and stage!="succeeded") or
+            (operation!="compute" and state!="succeeded" and stage not in
+                ("queued","downloading","verifying","extracting","publishing","failed","cancelled"))):
+        invalid()
+
+    if "launch_attempts" in record and (type(record["launch_attempts"]) is not int
+                                        or not 0<=record["launch_attempts"]<=8):
+        invalid()
+    for key in ("worker_started","compute_started","terminal_before_launch"):
+        if key in record and type(record[key]) is not bool:
+            invalid()
+    if record.get("worker_started") is False and record.get("compute_started") is True:
+        invalid()
+    if state=="succeeded" and record.get("worker_started") is False:
+        invalid()
+
+    if operation=="compute":
+        if "archive_completion" in record or "archive_completion_sha256" in record:
+            invalid()
+        from .background_compute import RECIPE, verify_receipt
+        if (type(source) is not str or not RECIPE.fullmatch(source) or sha is None
+                or (state=="succeeded" and record.get("compute_started") is not True)):
+            invalid()
+        try:
+            verify_receipt(record, task_id)
+        except (KeyError,TypeError,OverflowError):
+            invalid()
+    else:
+        if any(k in record for k in ("compute_started","compute_repository","compute_workspace",
+                                     "compute_receipt","compute_receipt_sha256")):
+            invalid()
+        if operation=="extract":
+            if not valid_path(source):
+                invalid()
+        else:
+            _url(source,None)  # Pure syntax/address policy, no DNS or network.
+        if _request_digest(record)!=record["digest"]:
+            invalid()
+
+    if operation!="compute" and _archive_completed(record):
+        if record.get("terminal_before_launch") is True:
+            invalid()
+        return "archive_completed"
+
+    if record.get("terminal_before_launch") is True:
+        # All negative evidence must be explicit, coherent and written by the
+        # scheduler. Old/missing counters or success cannot supply this proof.
+        if (record.get("launch_attempts")!=0 or record.get("worker_started") is not False
+                or (operation=="compute" and record.get("compute_started") is not False)
+                or state=="succeeded" or record["bytes_done"]!=0 or record["files_done"]!=0
+                or (operation!="compute" and (stage!="queued" or
+                    (state=="failed" and error!="deadline_exceeded")))
+                or any(k in record for k in ("archive_sha256","archive_format","download_complete",
+                                            "bytes_total","files_total","expanded_bytes","pressure",
+                                            "retry_at","transfer_attempts"))):
+            invalid()
+        return "never_launched"
+    if (record.get("launch_attempts",0)>0 or record.get("worker_started") is True
+            or record.get("compute_started") is True):
+        return "cleanup_required"
+    fail("background launch evidence unavailable")
+
+
 def start(operation, source, target, *, task_id=None, policy=None, sha256=None, extract=True):
     if operation not in ("download", "extract", "compute") or type(extract) is not bool:
         fail("invalid_task_operation")
@@ -388,7 +570,7 @@ def start(operation, source, target, *, task_id=None, policy=None, sha256=None, 
         source = str(Path(source).expanduser().absolute())
     request = {"operation": operation, "source": source, "target": target,
                "policy": limits, "sha256": sha256, "extract": extract}
-    digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+    digest = _request_digest(request)
     root = _root()
     with _lock(root / "registry.lock"):
         directory = root / task_id
@@ -425,10 +607,12 @@ def start(operation, source, target, *, task_id=None, policy=None, sha256=None, 
         pending = root / ("." + task_id + "-" + uuid.uuid4().hex)
         _private_directory(pending)
         record = dict(request, task_id=task_id, digest=digest, state="queued",
-                      stage="queued", bytes_done=0, files_done=0, created_at=time.time())
+                      stage="queued", bytes_done=0, files_done=0, created_at=time.time(),
+                      launch_attempts=0, worker_started=False)
         if operation == "compute":
             from .background_compute import digest as compute_digest, request_digest
-            record.update(compute_repository=recipe["repository"], compute_workspace=compute_digest(recipe["workspace"]))
+            record.update(compute_repository=recipe["repository"], compute_workspace=compute_digest(recipe["workspace"]),
+                          compute_started=False)
             record["digest"] = request_digest(record)
         _save(pending, record)
         os.rename(pending, directory)
@@ -833,6 +1017,14 @@ def worker(task_id):
         record = _read(directory / "record.json")
         if record["state"] in TERMINAL:
             return
+        # Direct workers need the same durable start evidence as scheduler
+        # launches. Persist before any operation can affect protected files.
+        # Do not change malformed compute identity/receipt evidence.
+        if record["operation"] == "compute":
+            from .background_compute import verify_receipt
+            verify_receipt(record, task_id)
+        with _lock(directory / "record.lock"):
+            _save(directory, record, worker_started=True)
         if record["operation"] == "compute":
             from .background_compute import worker as compute_worker
             compute_worker(directory, record)
@@ -909,10 +1101,11 @@ def worker(task_id):
                 if (directory / "cancel.json").exists():
                     fail("cancelled")
                 _publish(source, target)
-                _save(directory, record, state="succeeded", stage="succeeded", error=None)
+                _archive_terminal(directory, record, "succeeded", None, stage="succeeded")
         except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, http.client.HTTPException) as exc:
             code = str(exc) if type(exc) is TaskError else "background_operation_failed"
-            _save(directory, record, state="cancelled" if code == "cancelled" else "failed", error=code)
+            with _lock(directory / "record.lock"):
+                _archive_terminal(directory, record, "cancelled" if code == "cancelled" else "failed", code)
 
 
 def tick():
@@ -936,8 +1129,10 @@ def tick():
                     if compute:
                         from .background_compute import verify_receipt
                         verify_receipt(record, task_id)
-                    launched = compute and (record.get("launch_attempts", 0) > 0 or record.get("compute_started"))
+                    launched = compute and (record.get("launch_attempts", 0) > 0 or record.get("compute_started")
+                                            or record.get("worker_started"))
                     if (directory / "cancel.json").exists() and not launched:
+                        _mark_prelaunch_terminal(record)
                         if compute:
                             from .background_compute import receipt
                             receipt(directory, record, "cancelled", "cancelled")
@@ -945,6 +1140,7 @@ def tick():
                             _save(directory, record, state="cancelled", error="cancelled")
                         return {"enabled": True, "task_id": task_id, "dispatched": False}
                     if time.time() >= record["created_at"] + record["policy"]["deadline_seconds"] and not launched:
+                        _mark_prelaunch_terminal(record)
                         if compute:
                             from .background_compute import receipt
                             receipt(directory, record, "failed", "deadline_exceeded")
@@ -970,7 +1166,8 @@ def tick():
                 if record["operation"] == "compute":
                     from .background_compute import verify_receipt
                     verify_receipt(record, task_id)
-                    if live.returncode != 0 and not (record.get("launch_attempts") or record.get("compute_started")):
+                    if live.returncode != 0 and not (record.get("launch_attempts") or record.get("compute_started")
+                                                          or record.get("worker_started")):
                         # An unavailable bus is not proof that no unit exists.
                         # systemctl returns nonzero for a missing unit as well; require a
                         # successful manager query before attempting a new dispatch.
@@ -979,7 +1176,8 @@ def tick():
                         if manager.returncode or not manager.stdout.strip():
                             return {"enabled": True, "task_id": task_id, "dispatched": False,
                                     "reason": "compute_manager_unavailable"}
-                if record["operation"] == "compute" and (record.get("launch_attempts", 0) or record.get("compute_started")):
+                if record["operation"] == "compute" and (record.get("launch_attempts", 0) or record.get("compute_started")
+                                                         or record.get("worker_started")):
                     from .background_compute import unknown
                     unknown(directory, record)
                     return {"enabled": True, "task_id": task_id, "dispatched": False,
@@ -989,6 +1187,7 @@ def tick():
                     try:
                         authorize_record(record)
                     except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+                        _mark_prelaunch_terminal(record)
                         receipt(directory, record, "failed",
                                 str(exc) if type(exc) is TaskError else "compute_preflight_failed")
                         return {"enabled": True, "task_id": task_id, "dispatched": False,

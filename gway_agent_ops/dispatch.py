@@ -49,6 +49,24 @@ class Duplicate(Exception):
 
 
 @contextlib.contextmanager
+def preparation_gate(state_dir=None):
+    """Fence cooperating workspace preparation before dispatch acceptance.
+
+    A direct CLI invocation has no request record yet. Keep its clone/index
+    changes inside the existing submission gate; do not accept the work early
+    or introduce a second lock namespace. Actual execution still uses the
+    normal per-repository admission lock.
+    """
+    from .background import _lock
+    root = Path(state_dir or DEFAULT_STATE)
+    _private_directory(root)
+    requests = root/"requests"
+    _private_directory(requests)
+    with _lock(requests/"submission.lock") as fd:
+        yield fd
+
+
+@contextlib.contextmanager
 def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_baseline: int | None = None, allow_local: bool = True):
     """Atomically deduplicate and accept under an exclusive one-shot lock.
 
@@ -67,7 +85,7 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
     gate_path = requests / "submission.lock"
     if gate_path.is_symlink():
         raise ValueError("unsafe submission lock")
-    from .capacity import capacity, issue_mode, locked, repo_lock, same_scope, task_lock, unresolved
+    from .capacity import capacity, issue_mode, locked, repo_lock, same_scope, task_lock, unresolved, writer_record_present
     scoped = issue_mode()
     lock_path = task_lock(directory, issue)
     if lock_path.is_symlink():
@@ -91,6 +109,8 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
             raise Busy("another invocation is using this repository") from exc
         if scoped and locked(repo_lock(directory, issue)):
             raise Busy("repository-wide writer is active")
+        if writer_record_present(directory, issue):
+            raise Busy("repository writer reconciliation required")
         from .repository_leases import present as repository_lease_present
         if repository_lease_present(directory, issue):
             raise Busy("repository has an external durable lease")

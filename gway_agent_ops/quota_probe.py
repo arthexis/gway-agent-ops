@@ -43,9 +43,9 @@ def classify(diagnostic, *, now):
     return {"eligible":"eligible","budget_exhausted":"denied"}.get(decision,"unknown")
 
 
-def _load(root):
+def _load(root,*,reader=None):
     try:
-        row=background._read(root/FILE)
+        row=(reader or background._read)(root/FILE)
     except FileNotFoundError:
         return None
     if (type(row) is not dict or row.get("schema")!=1

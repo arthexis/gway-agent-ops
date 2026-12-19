@@ -190,7 +190,13 @@ class ExecutionTests(unittest.TestCase):
         shutil.rmtree(self.checkout / ".git")
         with self.assertRaisesRegex(ExecutionError, "workspace_unavailable"):
             self.call()
-        self.assertFalse(self.state.exists())
+        # Preparation is now fenced before a checkout can be mutated. Only
+        # the existing submission lock may have been initialized; never
+        # accept a failed preflight or create a durable request.
+        requests = self.state / "requests"
+        self.assertEqual(list(requests.iterdir()), [requests / "submission.lock"])
+        self.assertFalse((self.state / "accepted.jsonl").exists())
+        self.assertFalse((self.state / "outbox").exists())
 
     def test_timeout_validation(self):
         with self.assertRaises(ValueError):
