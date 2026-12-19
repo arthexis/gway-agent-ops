@@ -371,6 +371,41 @@ def _empty_unit_cgroup(group):
         raise ValueError("unit cgroup replaced")
 
 
+def _background_json(path):
+    def unique(pairs):
+        row = {}
+        for key,value in pairs:
+            if key in row:
+                raise ValueError("duplicate background record field")
+            row[key]=value
+        return row
+    def invalid_constant(value):
+        raise ValueError("invalid background record number")
+    return json.loads(_read(path),object_pairs_hook=unique,parse_constant=invalid_constant)
+
+
+def _check_background_record(directory):
+    from .background import maintenance_evidence
+    row = _background_json(directory/"record.json")
+    launch = maintenance_evidence(row, directory.name)
+    if launch=="never_launched":
+        # A scheduler-only terminal record cannot have worker output, staging
+        # or transfer evidence. Preserve and defer on any unknown artifact.
+        has_cancel = False
+        for path in directory.iterdir():
+            if path.name not in {"record.json","record.lock","cancel.json"}:
+                raise ValueError("unexpected background prelaunch evidence")
+            has_cancel |= path.name == "cancel.json"
+        if has_cancel:
+            cancel = _background_json(directory/"cancel.json")
+            if type(cancel) is not dict or set(cancel)!={"cancelled"} or cancel["cancelled"] is not True:
+                raise ValueError("invalid background cancellation evidence")
+    elif launch=="cleanup_required":
+        _terminal_compute_cleanup(row,directory.name)
+    else:
+        raise ValueError("unknown background launch evidence")
+
+
 @contextmanager
 def held_owner_boundary(root, background_root):
     """Compose existing dispatch and background locks, not a new authority.
@@ -381,7 +416,7 @@ def held_owner_boundary(root, background_root):
 Defer if they affect a required protected resource without a verified capture
 contract; no global writer-exclusion requirement is imposed.
     """
-    from .background import ID, TERMINAL
+    from .background import ID
     background_root = Path(background_root)
     if not background_root.is_absolute():
         raise ValueError("absolute background root required")
@@ -400,14 +435,7 @@ contract; no global writer-exclusion requirement is imposed.
                 raise ValueError("unknown background state")
             _private_directory(path,create=False)
             locks.enter_context(_existing_lock(path/"record.lock"))
-            row = json.loads(_read(path/"record.json"))
-            if (type(row) is not dict or row.get("task_id") != path.name
-                    or row.get("state") not in TERMINAL):
-                raise ValueError("unresolved background task")
-            # A historical launch requires independently verified cleanup.
-            # Current owner receipts do not universally provide that evidence.
-            if row.get("launch_attempts",0) != 0 or row.get("compute_started"):
-                _terminal_compute_cleanup(row,path.name)
+            _check_background_record(path)
         yield {**dispatch,"background_covered":True,
                "cooperating_workspace_writers_covered":True,
                "known_background_unit_cleanup_verified":True,

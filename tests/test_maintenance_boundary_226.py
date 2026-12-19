@@ -5,9 +5,11 @@ import os
 import sqlite3
 from pathlib import Path
 import tempfile
+import threading
 import unittest
+from contextlib import contextmanager
 from subprocess import CompletedProcess
-from gway_agent_ops import background_compute as compute
+from gway_agent_ops import background, background_compute as compute, workspace_access
 from unittest.mock import patch
 
 from gway_agent_ops import maintenance_boundary as boundary, coordination, reporting, capacity, workspace
@@ -317,6 +319,61 @@ class MaintenanceBoundaryTests(unittest.TestCase):
             workspace._git(["clone","fixture"],pass_fds=(fd,))
             self.assertEqual(run.call_args.kwargs["pass_fds"],(fd,))
 
+    def test_normal_writer_retirement_waits_for_submission_then_preserves_return_code(self):
+        entered, finish, retiring = threading.Event(), threading.Event(), threading.Event()
+        errors, results = [], []
+        original_lock=background._lock
+        repo="arthexis/fixture"
+        lock=capacity.repo_lock(self.root,repo)
+        record=self.root/"workspace-writers"/(lock.stem+".json")
+
+        @contextmanager
+        def tracked_lock(path, *, nonblocking=False):
+            if path==self.gate and not nonblocking:
+                retiring.set()
+            with original_lock(path,nonblocking=nonblocking) as fd:
+                yield fd
+
+        def runner(argv, **kwargs):
+            self.assertTrue(capacity.locked(lock))
+            self.assertEqual(os.fstat(kwargs["pass_fds"][0]).st_ino,lock.stat().st_ino)
+            entered.set()
+            if not finish.wait(3):
+                raise AssertionError("fixture retirement not released")
+            return CompletedProcess(argv,7)
+
+        def run():
+            try:
+                results.append(workspace_access.run(repo,["fixture"],actor="remote",
+                                cwd=self.root,root=self.root,runner=runner))
+            except BaseException as exc:
+                errors.append(exc)
+
+        with patch.object(background,"_lock",side_effect=tracked_lock), patch.object(workspace,"_validate"):
+            thread=threading.Thread(target=run,daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                with self.gate.open("r+") as gate:
+                    fcntl.flock(gate,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    original=record.read_bytes()
+                    finish.set()
+                    self.assertTrue(retiring.wait(3))
+                    self.assertTrue(capacity.locked(lock))
+                    self.assertEqual(record.read_bytes(),original)
+                    self.assertEqual(results,[])
+                thread.join(3)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(errors,[])
+                self.assertEqual(results,[7])
+                self.assertFalse(record.exists())
+                self.assertFalse(capacity.locked(lock))
+                with boundary.held_dispatch_boundary(self.root):
+                    pass
+            finally:
+                finish.set()
+                thread.join(3)
+
     def test_progress_shutdown_must_wait_for_its_writer_before_dispatch_unlock(self):
         from unittest.mock import Mock
         recorder=ProgressRecorder(self.ref,self.at,state_dir=self.root)
@@ -362,24 +419,150 @@ class MaintenanceBoundaryTests(unittest.TestCase):
                     with self.assertRaises(BlockingIOError):
                         fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
 
-    def test_background_pending_or_historical_launch_blocks(self):
-        root = self.background_fixture()
-        task = root/("a"*32)
+    def background_task(self,root,task_id="a"*32):
+        task=root/task_id
         task.mkdir(mode=0o700)
         (task/"record.lock").touch(mode=0o600)
-        record = task/"record.json"
-        for state,attempts in (("queued",0),("uncertain",0),("succeeded",1)):
-            record.write_text(json.dumps({"task_id":task.name,"state":state,
-                                          "launch_attempts":attempts}))
-            record.chmod(0o600)
-            with self.assertRaises(ValueError):
-                with boundary.held_owner_boundary(self.root,root):
-                    self.fail("unproved background state admitted")
-        record.write_text(json.dumps({"task_id":task.name,"state":"cancelled","launch_attempts":0}))
+        return task
+
+    def prelaunch_row(self,task_id,**changes):
+        row = {"task_id":task_id,"operation":"extract","source":"/fixture/input",
+               "target":"/fixture/output","policy":dict(background.DEFAULTS),
+               "sha256":None,"extract":True,"created_at":1,"updated_at":2,
+               "state":"cancelled","stage":"queued","error":"cancelled",
+               "bytes_done":0,"files_done":0,"launch_attempts":0,
+               "worker_started":False,"terminal_before_launch":True,**changes}
+        row["digest"]=background._request_digest(row)
+        return row
+
+    def compute_row(self,task_id,**changes):
+        row=self.prelaunch_row(task_id,operation="compute",source="fixture",
+                             sha256="0"*64,compute_repository="arthexis/fixture",
+                             compute_workspace="b"*64,state="failed",stage="failed",
+                             **{"error":"fixture_failure","compute_started":False,**changes})
+        row["digest"]=compute.request_digest(row)
+        proof={"task_id":task_id,"repository":row["compute_repository"],
+               "workspace_digest":row["compute_workspace"],"request_digest":row["digest"],
+               "state":row["state"],"error":row["error"],"cleanup_verified":True}
+        row["compute_receipt"]=proof
+        row["compute_receipt_sha256"]=compute.digest(proof)
+        return row
+
+    def background_deferred(self,root,message):
+        with self.assertRaisesRegex(ValueError,message):
+            with boundary.held_owner_boundary(self.root,root):
+                self.fail("unproved background state admitted")
+
+    def test_background_pending_or_historical_launch_blocks(self):
+        root=self.background_fixture()
+        task=self.background_task(root)
+        path=task/"record.json"
+        for state in ("queued","uncertain"):
+            self.write_record(path,self.prelaunch_row(task.name,state=state))
+            self.background_deferred(root,"unresolved background task")
+        row=self.prelaunch_row(task.name,state="succeeded",stage="succeeded",error=None,
+                               worker_started=True,launch_attempts=1,terminal_before_launch=False)
+        self.write_record(path,row)
+        self.background_deferred(root,"noncompute launch cleanup not proven")
+        self.write_record(path,self.prelaunch_row(task.name))
         with boundary.held_owner_boundary(self.root,root):
             with (task/"record.lock").open("r+") as f:
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+
+    def test_background_malformed_records_never_supply_cleanup_evidence(self):
+        root=self.background_fixture()
+        task=self.background_task(root)
+        path=task/"record.json"
+        row=self.prelaunch_row(task.name)
+        variants=(
+            {"operation":"unknown"},{"policy":{}},{"digest":"a"*64},
+            {"launch_attempts":False},{"launch_attempts":-1},{"launch_attempts":"0"},
+            {"worker_started":0},{"compute_started":"false"},{"terminal_before_launch":1},
+            {"state":"succeeded","stage":"succeeded","error":None},
+            {"created_at":True},{"stage":"unknown"},{"bytes_done":1},
+        )
+        with patch.object(boundary.subprocess,"run",side_effect=AssertionError("manager called")):
+            for updates in variants:
+                with self.subTest(updates=updates):
+                    self.write_record(path,{**row,**updates})
+                    self.background_deferred(root,"invalid_background_task_record")
+            for missing in ("launch_attempts","worker_started","terminal_before_launch"):
+                with self.subTest(missing=missing):
+                    current={k:v for k,v in row.items() if k!=missing}
+                    self.write_record(path,current)
+                    self.background_deferred(root,"invalid_background_task_record|background launch evidence unavailable")
+            # A bare historical cancellation is not a launch receipt.
+            self.write_record(path,{"task_id":task.name,"state":"cancelled","launch_attempts":0})
+            self.background_deferred(root,"invalid_background_task_record")
+            path.write_text(json.dumps(row).replace('"launch_attempts": 0','"launch_attempts": 1, "launch_attempts": 0'))
+            self.background_deferred(root,"duplicate background record field")
+
+    def test_prelaunch_record_cannot_hide_worker_artifacts(self):
+        root=self.background_fixture()
+        task=self.background_task(root)
+        self.write_record(task/"record.json",self.prelaunch_row(task.name))
+        artifact=task/"archive.part"
+        artifact.touch(mode=0o600)
+        self.background_deferred(root,"unexpected background prelaunch evidence")
+        artifact.unlink()
+        cancel=self.write_record(task/"cancel.json",{"cancelled":1})
+        self.background_deferred(root,"invalid background cancellation evidence")
+        self.write_record(cancel,{"cancelled":True})
+        with boundary.held_owner_boundary(self.root,root):
+            pass
+
+    def test_prelaunch_compute_requires_valid_receipt_even_when_never_started(self):
+        root=self.background_fixture()
+        task=self.background_task(root)
+        row=self.compute_row(task.name)
+        path=self.write_record(task/"record.json",row)
+        with patch.object(boundary.subprocess,"run",side_effect=AssertionError("manager called")):
+            with boundary.held_owner_boundary(self.root,root):
+                pass
+            self.write_record(path,{**row,"compute_receipt_sha256":"c"*64})
+            self.background_deferred(root,"compute_receipt_invalid")
+
+    def test_real_scheduler_prelaunch_cancel_writes_positive_evidence(self):
+        root=self.background_fixture()
+        data=self.root/"data"
+        data.mkdir(mode=0o700)
+        source=data/"archive.zip"
+        source.write_bytes(b"fixture")
+        with patch.object(background,"STATE",root), patch.object(background,"DOWNLOAD_ROOT",data), patch.object(
+                background,"CONFIG",self.root/"absent-config"), patch.object(
+                background.subprocess,"run",side_effect=AssertionError("launch or manager query")):
+            row=background.start("extract",str(source),str(data/"output"))
+            tid=row["task_id"]
+            background.cancel(tid)
+            self.assertFalse(background.tick()["dispatched"])
+            row=json.loads((root/tid/"record.json").read_text())
+            self.assertEqual(row["launch_attempts"],0)
+            self.assertIs(row["worker_started"],False)
+            self.assertIs(row["terminal_before_launch"],True)
+            with boundary.held_owner_boundary(self.root,root):
+                pass
+
+    def test_worker_entry_is_recorded_before_any_payload_effect(self):
+        root=self.background_fixture()
+        data=self.root/"data"
+        data.mkdir(mode=0o700)
+        source=data/"archive.zip"
+        source.write_bytes(b"fixture")
+        with patch.object(background,"STATE",root), patch.object(background,"DOWNLOAD_ROOT",data), patch.object(
+                background,"CONFIG",self.root/"absent-config"):
+            row=background.start("extract",str(source),str(data/"output"))
+            tid=row["task_id"]
+            # Force the worker to stop before any payload, I/O outside the
+            # record, network or executable call. Even this path is no
+            # longer a scheduler-only termination.
+            with patch.object(background,"_policy",side_effect=background.TaskError("fixture_failure")):
+                background.worker(tid)
+            row=json.loads((root/tid/"record.json").read_text())
+            self.assertIs(row["worker_started"],True)
+            self.assertEqual(row["state"],"failed")
+            self.assertNotIn("terminal_before_launch",row)
+            self.background_deferred(root,"noncompute launch cleanup not proven")
 
     def test_orphan_external_writer_record_blocks(self):
         root = self.background_fixture()
@@ -395,16 +578,8 @@ class MaintenanceBoundaryTests(unittest.TestCase):
         task = root/("a"*32)
         task.mkdir(mode=0o700)
         (task/"record.lock").touch(mode=0o600)
-        row = {"task_id":task.name,"operation":"compute","source":"fixture","target":"/fixture",
-               "policy":{},"sha256":"0"*64,"extract":False,"created_at":1,
-               "compute_repository":"arthexis/fixture","compute_workspace":"b"*64,
-               "state":"failed","error":"fixture_failure","launch_attempts":1,"compute_started":True}
-        row["digest"] = compute.request_digest(row)
-        receipt = {"task_id":task.name,"repository":row["compute_repository"],
-                   "workspace_digest":row["compute_workspace"],"request_digest":row["digest"],
-                   "state":row["state"],"error":row["error"],"cleanup_verified":True}
-        row["compute_receipt"]=receipt
-        row["compute_receipt_sha256"]=compute.digest(receipt)
+        row=self.compute_row(task.name,launch_attempts=1,worker_started=True,
+                             terminal_before_launch=False,compute_started=True)
         record=task/"record.json"
         record.write_text(json.dumps(row))
         record.chmod(0o600)

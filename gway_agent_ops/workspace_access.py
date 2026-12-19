@@ -79,11 +79,14 @@ def writer(repository, *, actor, root=None, token=None, checkout=None):
         # Preserve the original identity record for owner reconciliation.
         raise
     else:
-        # Re-enter the original submission gate without waiting. Release
-        # our description, then acquire the exact same inode independently.
-        # A descendant retaining the inherited description keeps it locked.
-        # A raw writer that discarded the descriptor is still outside proof.
-        with background._lock(requests / "submission.lock", nonblocking=True):
+        # The body has returned; retirement is not a new admission. Wait
+        # for the existing gate while retaining our original repository
+        # description and durable evidence. Gate holders only *try* the
+        # repository flock (nonblocking), so this cannot create a circular
+        # wait with cooperating admission/lease/maintenance callers.
+        # Then independently lock the same inode after closing our
+        # description. An inherited descriptor still blocks retirement.
+        with background._lock(requests / "submission.lock"):
             check = os.open(lock, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
             try:
                 original, candidate, named = os.fstat(fd), os.fstat(check), lock.lstat()
