@@ -10,15 +10,99 @@ system-wide write fence or production backup admission.
 """
 from contextlib import contextmanager, ExitStack
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
 import stat
 import sqlite3
 import subprocess
+import time
 
 from .dispatch import ISSUE, _private_directory, timestamp
-from .observation import observe
+
+
+# One bounded observation across dispatch, mailbox and background evidence.
+# These are inspection limits, not authorization or a capture lifetime limit.
+_OBSERVATION_SECONDS = 30
+_EVIDENCE_BYTES = 64 * 1024 * 1024
+_EVIDENCE_ENTRIES = 20000
+_FILE_BYTES = 16 * 1024 * 1024
+
+
+class _ObservationBudget:
+    def __init__(self):
+        self.deadline = time.monotonic() + _OBSERVATION_SECONDS
+        self.bytes_left = _EVIDENCE_BYTES
+        self.entries_left = _EVIDENCE_ENTRIES
+
+    def expired(self):
+        return time.monotonic() >= self.deadline
+
+    def check(self):
+        if self.expired():
+            raise ValueError("maintenance observation deadline exceeded")
+
+    def entry(self):
+        self.check()
+        self.entries_left -= 1
+        if self.entries_left < 0:
+            raise ValueError("maintenance aggregate evidence entry bound exceeded")
+
+    def charge(self, size):
+        self.check()
+        self.bytes_left -= size
+        if self.bytes_left < 0:
+            raise ValueError("maintenance aggregate evidence byte bound exceeded")
+
+    def paths(self, folder, limit, *, predicate=lambda path: True):
+        """Bound traversal before sorting; count even nonmatching entries."""
+        self.check()
+        if not os.path.lexists(folder):
+            return []
+        _private_directory(folder, create=False)
+        found = []
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                self.entry()
+                path = folder / entry.name
+                if predicate(path):
+                    if len(found) >= limit:
+                        raise ValueError("maintenance evidence directory bound exceeded")
+                    found.append(path)
+        return sorted(found)
+
+    def read(self, path):
+        self.entry()
+        _private_directory(path.parent, create=False)
+        data = _read(path, self)
+        self.check()
+        return data
+
+    def json(self, path):
+        row = json.loads(self.read(path))
+        self.check()
+        return row
+
+    def run(self, *args, **kwargs):
+        self.entry()
+        timeout = min(kwargs.pop("timeout", 5), self.deadline-time.monotonic())
+        if timeout <= 0:
+            self.check()
+            raise ValueError("maintenance observation deadline exceeded")
+        try:
+            result = subprocess.run(*args, timeout=timeout, **kwargs)
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError("maintenance supervisor observation timed out") from exc
+        # All calls request a fixed property projection, never logs.
+        for stream in (result.stdout, result.stderr):
+            if stream is not None:
+                size = len(stream.encode("utf-8") if isinstance(stream,str) else stream)
+                if size > 16384:
+                    raise ValueError("maintenance supervisor evidence bound exceeded")
+                self.charge(size)
+        self.check()
+        return result
 
 
 @contextmanager
@@ -67,8 +151,9 @@ _PRODUCER_LOCKS = (
 )
 
 
-def _hold_producer_locks(root, locks):
+def _hold_producer_locks(root, locks, budget):
     for relative in _PRODUCER_LOCKS:
+        budget.entry()
         path = root/relative
         # If an optional producer has never run, its canonical lock can be
         # created by that producer at any time. Materialize the same private
@@ -78,7 +163,7 @@ def _hold_producer_locks(root, locks):
 
 
 @contextmanager
-def _held_coordination_mailbox(root):
+def _held_coordination_mailbox(root, budget):
     """Reuse SQLite's native write transaction, not a new lease/fence.
 
     The existing mailbox contract uses BEGIN IMMEDIATE even for snapshots,
@@ -89,6 +174,7 @@ def _held_coordination_mailbox(root):
     """
     from .coordination import DB, load_config
     import socket
+    budget.check()
     config = load_config()
     path = root/DB
     sidecars = tuple(path.with_name(path.name + suffix)
@@ -107,12 +193,14 @@ def _held_coordination_mailbox(root):
     if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
             or before.st_mode & 0o077 or before.st_nlink != 1):
         raise ValueError("unsafe coordination mailbox")
+    budget.charge(before.st_size)
     try:
         db = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0)
     except sqlite3.Error as exc:
         raise ValueError("coordination mailbox unavailable") from exc
     try:
         try:
+            db.set_progress_handler(lambda: int(budget.expired()), 1000)
             db.execute("BEGIN IMMEDIATE")
             mode = db.execute("PRAGMA journal_mode").fetchone()
             after = path.lstat()
@@ -131,39 +219,47 @@ def _held_coordination_mailbox(root):
                               " WHERE state IS NULL OR state NOT IN ('released','replayed') LIMIT 1").fetchone():
                     raise ValueError("unresolved coordination mailbox evidence")
         except sqlite3.Error as exc:
+            budget.check()
             raise ValueError("coordination mailbox writer busy or unavailable") from exc
+        budget.check()
         yield True
     finally:
         db.close()  # No writes, schema changes or commit in this context.
 
 
-def _check_workspace_sessions(root):
-    paths = sorted((root/"workspace-sessions").glob("*.json"))
-    if len(paths)>4096:
-        raise ValueError("workspace session evidence bound exceeded")
+def _check_workspace_sessions(root, budget):
+    paths = budget.paths(root/"workspace-sessions",4096,predicate=lambda p:p.suffix==".json")
     if paths:
         from .workspace_sessions import _read as read_session
         for path in paths:
-            if read_session(path)["phase"]!="closed":
+            if read_session(path,reader=budget.json)["phase"]!="closed":
                 raise ValueError("unresolved workspace session evidence")
 
 
-def _check_quota_probe(root):
+def _check_quota_probe(root,budget):
     if os.path.lexists(root/"quota-probe.json"):
         from .quota_probe import _load
-        row = _load(root)
+        row = _load(root,reader=budget.json)
         if row is None or row["phase"]!="released":
             raise ValueError("unresolved quota probe evidence")
 
 
-def _read(path):
+def _read(path,budget):
     fd = os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     with os.fdopen(fd,"rb") as stream:
         st = os.fstat(stream.fileno())
         if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
-                or st.st_mode & 0o077 or st.st_nlink != 1 or st.st_size > 16*1024*1024):
+                or st.st_mode & 0o077 or st.st_nlink != 1 or st.st_size > _FILE_BYTES):
             raise ValueError("unsafe dispatch evidence")
-        return stream.read(16*1024*1024+1)
+        budget.charge(st.st_size)
+        data = stream.read(st.st_size+1)
+        after = os.fstat(stream.fileno())
+        named = path.lstat()
+        if (len(data)!=st.st_size or (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+                != (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns)
+                or (st.st_dev,st.st_ino)!=(named.st_dev,named.st_ino)):
+            raise ValueError("maintenance evidence changed")
+        return data
 
 
 def _dispatch_identity(record):
@@ -177,7 +273,7 @@ def _dispatch_identity(record):
     return ref, at
 
 
-def _check_dispatch_exit(root, ref, at, accepted, result):
+def _check_dispatch_exit(root, ref, at, accepted, result, budget):
     """Require positive exit evidence, not merely a terminal reporting state.
 
     A normal observed return code proves the cooperating invocation's Codex
@@ -199,7 +295,7 @@ def _check_dispatch_exit(root, ref, at, accepted, result):
                 or direct_supervision(ref, at, invocation=supervisor["invocation_id"],
                     cgroup_text="0::" + supervisor["cgroup"]) != supervisor):
             raise ValueError("invalid dispatch supervisor evidence")
-        _systemd_inactive(supervisor, runner=subprocess.run)
+        _systemd_inactive(supervisor, runner=budget.run)
         supervised = True
 
     # A resume is another process generation under the same acceptance.
@@ -207,11 +303,11 @@ def _check_dispatch_exit(root, ref, at, accepted, result):
     resume_path = root/"quota-resumes"/(_key(ref, at)+".json")
     if os.path.lexists(resume_path):
         from .quota_resume import record_for, _inactive
-        row = record_for(ref, at, root)
+        row = record_for(ref, at, root, reader=budget.json)
         if (row is None or row["phase"] not in ("terminal", "settled", "retired", "released")
                 or type(row.get("generation")) is not int or row["generation"] <= 0):
             raise ValueError("dispatch resume cleanup unverified")
-        _inactive(row, subprocess.run)
+        _inactive(row, budget.run)
         supervised = True
 
     code = result.get("exit_code")
@@ -223,44 +319,82 @@ def _check_dispatch_exit(root, ref, at, accepted, result):
         raise ValueError("dispatch process termination unverified")
 
 
-def _check_records(root):
+def _terminal_observation(root, ref, at, accepted, budget):
+    """Project only maintenance-relevant terminal evidence under held locks.
+
+    The acceptance index is read once and strict; do not call the public
+    display observer (which may reread a journal, provenance or live progress).
+    Reuse the same reporting/retirement validators and precedence.
+    """
+    from .reporting import _key, _validate_report, validate_retirement
+    key = _key(ref, at)+".json"
+    release = root/"released"/key
+    released = os.path.lexists(release)
+    if released:
+        record = budget.json(release)
+        if (type(record) is not dict or record.get("issue")!=ref
+                or record.get("at")!=at or record.get("state")!="released"):
+            raise ValueError("invalid release journal")
+    elif accepted is None:
+        return {"execution_terminal":False}
+    folders = ("delivered","retired-report-archives","outbox")
+    if not released:
+        folders += ("local-reports",)
+    for folder in folders:
+        budget.check()
+        parent = root/folder
+        if not os.path.lexists(parent):
+            continue
+        _private_directory(parent,create=False)
+        path = parent/key
+        if not os.path.lexists(path):
+            continue
+        row = budget.json(path)
+        report = (validate_retirement(row,ref,at)[0] if folder=="retired-report-archives"
+                  else _validate_report(row,ref,at,delivered=folder=="delivered"))
+        # Preserve public observation's administrative-release semantics:
+        # a report is terminal but a release supplies no observed exit.
+        return ({"execution_terminal":True,"state":"released"} if released else
+                {"execution_terminal":True,"state":report["status"],"exit_code":report.get("exit_code")})
+    return {"execution_terminal":False}
+
+
+def _check_records(root,budget):
     identities = set()
     accepted = {}
-    records = []
-    for path in sorted((root/"requests").glob("*.json")):
-        records.append(json.loads(_read(path)))
+    requests = budget.paths(root/"requests",10000,predicate=lambda p:p.suffix==".json")
+    for path in requests:
+        identities.add(_dispatch_identity(budget.json(path)))
     ledger = root/"accepted.jsonl"
     if os.path.lexists(ledger):
-        for line in _read(ledger).splitlines():
+        for line in io.BytesIO(budget.read(ledger)):
+            budget.entry()
             row = json.loads(line)
             identity = _dispatch_identity(row)
-            # A second acceptance cannot be silently selected as authority.
             if identity in accepted:
                 raise ValueError("duplicate dispatch acceptance evidence")
             accepted[identity] = row
-    if len(records)+len(accepted)>10000:
-        raise ValueError("dispatch evidence bound exceeded")
-    for record in records:
-        identities.add(_dispatch_identity(record))
+            if len(requests)+len(accepted)>10000:
+                raise ValueError("dispatch evidence bound exceeded")
     identities.update(accepted)
     for ref, at in sorted(identities):
-        result = observe(ref, at, state_dir=root)
-        # Capacity release, suspension and elapsed leases do not prove exit.
-        # A terminal report is not sufficient either (e.g. audit timeout).
+        budget.check()
+        evidence = accepted.get((ref,at))
+        result = _terminal_observation(root,ref,at,evidence,budget)
         if result.get("execution_terminal") is not True:
             raise ValueError("unresolved dispatch evidence")
-        _check_dispatch_exit(root, ref, at, accepted.get((ref, at)), result)
-    # Presence of a lease record is conservative even if expired. A trusted
-    # owner must reconcile through existing APIs before a maintenance attempt.
+        _check_dispatch_exit(root,ref,at,evidence,result,budget)
     for name in ("repository-leases","distributed-leases","reservation-adapter"):
+        budget.check()
         folder = root/name
         if os.path.lexists(folder):
             _private_directory(folder,create=False)
-            if any(folder.iterdir()):
-                raise ValueError("lease evidence requires owner reconciliation")
+            with os.scandir(folder) as entries:
+                if next(entries,None) is not None:
+                    raise ValueError("lease evidence requires owner reconciliation")
 
 
-def _check_orphan_writers(root):
+def _check_orphan_writers(root,budget):
     from .writer_reconciliation import classify
     from .workspace_access import _repo, ACTORS
     from .capacity import repo_lock
@@ -268,11 +402,9 @@ def _check_orphan_writers(root):
     if not os.path.lexists(folder):
         return
     _private_directory(folder,create=False)
-    entries=sorted(folder.iterdir())
-    if len(entries)>1024:
-        raise ValueError("writer evidence bound exceeded")
+    entries=budget.paths(folder,1024)
     for path in entries:
-        row=json.loads(_read(path))
+        row=budget.json(path)
         if (type(row) is not dict or row.get("schema")!=1 or row.get("actor") not in ACTORS
                 or path.name!=repo_lock(root,_repo(row["repository"])).stem+".json"):
             raise ValueError("invalid orphan writer evidence")
@@ -282,8 +414,10 @@ def _check_orphan_writers(root):
 
 
 @contextmanager
-def held_dispatch_boundary(root):
+def held_dispatch_boundary(root,*,_budget=None):
     """Existing owner-held gate; no real caller or backup operation exposed."""
+    budget = _budget if _budget is not None else _ObservationBudget()
+    budget.check()
     root = Path(root)
     if not root.is_absolute() or os.geteuid() != os.getuid():
         raise ValueError("exact local owner required")
@@ -291,17 +425,17 @@ def held_dispatch_boundary(root):
     _private_directory(root/"requests",create=False)
     with ExitStack() as locks:
         locks.enter_context(_existing_lock(root/"requests/submission.lock"))
-        candidates = sorted(set(root.glob("execution*.lock")))
-        if len(candidates)>1024:
-            raise ValueError("writer lock bound exceeded")
+        candidates = budget.paths(root,1024,predicate=lambda p:p.match("execution*.lock"))
         for path in candidates:
+            budget.check()
             locks.enter_context(_existing_lock(path))
-        _hold_producer_locks(root, locks)
-        mailbox = locks.enter_context(_held_coordination_mailbox(root))
-        _check_records(root)
-        _check_orphan_writers(root)
-        _check_quota_probe(root)
-        _check_workspace_sessions(root)
+        _hold_producer_locks(root, locks, budget)
+        mailbox = locks.enter_context(_held_coordination_mailbox(root,budget))
+        _check_records(root,budget)
+        _check_orphan_writers(root,budget)
+        _check_quota_probe(root,budget)
+        _check_workspace_sessions(root,budget)
+        budget.check()
         yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
                "dispatch_producer_locks_held":True,
                "coordination_mailbox_writer_fenced":True,
@@ -311,7 +445,7 @@ def held_dispatch_boundary(root):
                "external_writers_covered":False,"backup_admitted":False}
 
 
-def _terminal_background_cleanup(row, task_id):
+def _terminal_background_cleanup(row, task_id, budget):
     """Reconcile the exact existing unit, with positive producer evidence.
 
     Loaded units require the same independently empty cgroup as before.
@@ -336,7 +470,7 @@ def _terminal_background_cleanup(row, task_id):
     env = systemd_user_environment()
 
     def observation():
-        result = subprocess.run(args,env=env,capture_output=True,
+        result = budget.run(args,env=env,capture_output=True,
                                 text=True,timeout=5,check=False)
         if not isinstance(result.stdout,str) or len(result.stdout)>16384:
             raise ValueError("unit observation exceeds bound")
@@ -385,7 +519,7 @@ def _terminal_background_cleanup(row, task_id):
                 or type(proof.get("exit_code")) is not int
                 or proof.get("cleanup_verified") is not True):
             raise ValueError("collected unit retirement evidence unavailable")
-        manager = subprocess.run(["systemctl","--user","show","--property=Version","--value"],
+        manager = budget.run(["systemctl","--user","show","--property=Version","--value"],
                                  env=env,capture_output=True,text=True,timeout=5,check=False)
         if (manager.returncode or not isinstance(manager.stdout,str)
                 or not manager.stdout.strip() or len(manager.stdout)>1024):
@@ -404,7 +538,11 @@ def _empty_unit_cgroup(group):
     if group.resolve(strict=True)!=group:
         raise ValueError("unsafe cgroup path")
     before=group.stat()
-    events=(group/"cgroup.events").read_text().splitlines()
+    with (group/"cgroup.events").open() as stream:
+        raw = stream.read(4097)
+    if len(raw)>4096:
+        raise ValueError("unit cgroup event evidence exceeds bound")
+    events=raw.splitlines()
     fields=[line.split() for line in events]
     values=dict(fields)
     if len(fields)!=len(values) or values.get("populated")!="0":
@@ -414,7 +552,7 @@ def _empty_unit_cgroup(group):
         raise ValueError("unit cgroup replaced")
 
 
-def _background_json(path):
+def _background_json(path,budget):
     def unique(pairs):
         row = {}
         for key,value in pairs:
@@ -424,23 +562,23 @@ def _background_json(path):
         return row
     def invalid_constant(value):
         raise ValueError("invalid background record number")
-    return json.loads(_read(path),object_pairs_hook=unique,parse_constant=invalid_constant)
+    return json.loads(budget.read(path),object_pairs_hook=unique,parse_constant=invalid_constant)
 
 
-def _check_background_record(directory):
+def _check_background_record(directory,budget):
     from .background import maintenance_evidence
-    row = _background_json(directory/"record.json")
+    row = _background_json(directory/"record.json",budget)
     launch = maintenance_evidence(row, directory.name)
     if launch=="never_launched":
         # A scheduler-only terminal record cannot have worker output, staging
         # or transfer evidence. Preserve and defer on any unknown artifact.
         has_cancel = False
-        for path in directory.iterdir():
+        for path in budget.paths(directory,3):
             if path.name not in {"record.json","record.lock","cancel.json"}:
                 raise ValueError("unexpected background prelaunch evidence")
             has_cancel |= path.name == "cancel.json"
         if has_cancel:
-            cancel = _background_json(directory/"cancel.json")
+            cancel = _background_json(directory/"cancel.json",budget)
             if type(cancel) is not dict or set(cancel)!={"cancelled"} or cancel["cancelled"] is not True:
                 raise ValueError("invalid background cancellation evidence")
     elif launch=="archive_completed":
@@ -448,7 +586,7 @@ def _check_background_record(directory):
         # No recipe payload can be spawned by this operation.
         pass
     elif launch=="cleanup_required":
-        _terminal_background_cleanup(row,directory.name)
+        _terminal_background_cleanup(row,directory.name,budget)
     else:
         raise ValueError("unknown background launch evidence")
 
@@ -464,25 +602,26 @@ Defer if they affect a required protected resource without a verified capture
 contract; no global writer-exclusion requirement is imposed.
     """
     from .background import ID
+    budget = _ObservationBudget()
     background_root = Path(background_root)
     if not background_root.is_absolute():
         raise ValueError("absolute background root required")
     _private_directory(background_root,create=False)
-    with held_dispatch_boundary(root) as dispatch, ExitStack() as locks:
+    with held_dispatch_boundary(root,_budget=budget) as dispatch, ExitStack() as locks:
         # Existing scheduler ordering: registry -> worker -> task record.
         locks.enter_context(_existing_lock(background_root/"registry.lock"))
         locks.enter_context(_existing_lock(background_root/"worker.lock"))
-        paths = sorted(background_root.iterdir())
-        if len(paths)>1024:
-            raise ValueError("background evidence bound exceeded")
+        paths = budget.paths(background_root,1024)
         for path in paths:
+            budget.check()
             if path.name in ("registry.lock","worker.lock"):
                 continue
             if not ID.fullmatch(path.name):
                 raise ValueError("unknown background state")
             _private_directory(path,create=False)
             locks.enter_context(_existing_lock(path/"record.lock"))
-            _check_background_record(path)
+            _check_background_record(path,budget)
+        budget.check()
         yield {**dispatch,"background_covered":True,
                "cooperating_workspace_writers_covered":True,
                "known_background_unit_cleanup_verified":True,

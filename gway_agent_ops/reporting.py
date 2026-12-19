@@ -81,6 +81,11 @@ def read_retirement(path: Path, issue: str, at: str) -> tuple[dict, str]:
     if path.parent.is_symlink() or path.is_symlink():
         raise ValueError("unsafe report retirement receipt")
     receipt = json.loads(path.read_text(encoding="utf-8"))
+    return validate_retirement(receipt, issue, at)
+
+
+def validate_retirement(receipt, issue, at):
+    """Validate already-read historical retirement evidence."""
     if (type(receipt) is not dict or receipt.get("schema") != 1
             or receipt.get("reason") != "confirmed_repository_deleted"
             or receipt.get("repository") != issue.rsplit("#", 1)[0].lower()

@@ -10,6 +10,7 @@ import unittest
 import zipfile
 from contextlib import contextmanager
 from subprocess import CompletedProcess
+from types import SimpleNamespace
 from gway_agent_ops import background, background_compute as compute, workspace_access
 from unittest.mock import patch
 
@@ -19,6 +20,7 @@ from gway_agent_ops.executor import _prepare_workspace
 from gway_agent_ops.progress import ProgressRecorder
 from gway_agent_ops.direct_recovery import direct_unit
 from gway_agent_ops.reporting import _key
+from gway_agent_ops.observation import observe
 
 
 class MaintenanceBoundaryTests(unittest.TestCase):
@@ -80,8 +82,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
     def test_capacity_release_is_not_terminal(self):
         record = self.write_record(self.root/"requests/fixture.json",
                                    {"issue":self.ref,"at":self.at})
-        with patch.object(boundary,"observe",return_value={"capacity_state":"released","execution_terminal":False}):
-            self.deferred("unresolved dispatch")
+        self.deferred("unresolved dispatch")
         self.accepted()
         self.report("finished",0)
         with boundary.held_dispatch_boundary(self.root) as proof:
@@ -91,7 +92,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
     def test_terminal_timeout_does_not_prove_exit(self):
         self.accepted()
         path = self.report("codex_failed",None)
-        observed = boundary.observe(self.ref,self.at,state_dir=self.root)
+        observed = observe(self.ref,self.at,state_dir=self.root)
         self.assertTrue(observed["execution_terminal"])
         before = path.read_bytes()
         self.deferred("dispatch process termination unverified")
@@ -169,6 +170,79 @@ class MaintenanceBoundaryTests(unittest.TestCase):
         ledger.write_text(row+row)
         self.report("finished",0)
         self.deferred("duplicate dispatch acceptance evidence")
+
+    def test_maintenance_reads_acceptance_journal_once_for_all_identities(self):
+        first=self.accepted()
+        second_ref="arthexis/fixture#2"
+        second_at=self.at
+        with first.open("a") as stream:
+            stream.write(json.dumps({"issue":second_ref,"at":second_at,"accepted_at":second_at})+"\n")
+        self.report("finished",0)
+        key=_key(second_ref,second_at)
+        self.write_record(self.root/"outbox"/(key+".json"),
+                          {"issue":second_ref,"at":second_at,"marker":"agent-dispatch:"+key,
+                           "status":"finished","exit_code":0})
+        with patch.object(boundary,"_read",wraps=boundary._read) as read:
+            with boundary.held_dispatch_boundary(self.root):
+                pass
+            self.assertEqual(sum(call.args[0]==first for call in read.call_args_list),1)
+
+    def test_aggregate_byte_limit_shared_across_dispatch_and_background(self):
+        ledger=self.accepted()
+        report=self.report("finished",0)
+        root=self.background_fixture()
+        task=self.background_task(root)
+        record=self.write_record(task/"record.json",self.prelaunch_row(task.name))
+        limit=ledger.stat().st_size+report.stat().st_size+record.stat().st_size-1
+        with patch.object(boundary,"_EVIDENCE_BYTES",limit):
+            with boundary.held_dispatch_boundary(self.root):
+                pass
+            self.background_deferred(root,"aggregate evidence byte bound")
+        # Failed observation released all original locks, did not edit evidence.
+        with boundary.held_owner_boundary(self.root,root):
+            pass
+
+    def test_directory_iteration_obeys_aggregate_entry_bound(self):
+        for index in range(20):
+            (self.root/("unrelated-"+str(index))).touch(mode=0o600)
+        with patch.object(boundary,"_EVIDENCE_ENTRIES",10):
+            self.deferred("aggregate evidence entry bound")
+        with boundary.held_dispatch_boundary(self.root):
+            pass
+
+    def test_shared_deadline_limits_supervisor_calls_and_unwinds_all_locks(self):
+        self.accepted()
+        self.report("finished",0)
+        root=self.background_fixture()
+        task=self.background_task(root)
+        row=self.compute_row(task.name,launch_attempts=1,worker_started=True,
+                             terminal_before_launch=False,compute_started=True)
+        self.write_record(task/"record.json",row)
+        now=[0.0]
+        real=boundary._terminal_observation
+        def terminal(*args):
+            result=real(*args)
+            now[0]=26.0  # dispatch consumed most of the one observation budget
+            return result
+        unit="gway-background-"+task.name+".service"
+        props=(f"Id={unit}\nLoadState=loaded\nActiveState=failed\nSubState=failed\n"
+               f"MainPID=0\nControlPID=0\nControlGroup=/fixture/{unit}\n"
+               "KillMode=control-group\nRestart=no\nNoNewPrivileges=yes\n")
+        timeouts=[]
+        def manager(*args,**kwargs):
+            timeouts.append(kwargs["timeout"])
+            now[0]+=3
+            return CompletedProcess([],0,props,"")
+        with patch.object(boundary,"time",SimpleNamespace(monotonic=lambda: now[0])), patch.object(
+                boundary,"_terminal_observation",side_effect=terminal), patch.object(
+                boundary.subprocess,"run",side_effect=manager), patch.object(
+                boundary,"_empty_unit_cgroup"), patch(
+                "gway_agent_ops.background.systemd_user_environment",return_value={}):
+            self.background_deferred(root,"maintenance observation deadline exceeded")
+        self.assertEqual(timeouts,[4.0,1.0])
+        for path in (self.gate,self.writer,root/"registry.lock",root/"worker.lock",task/"record.lock"):
+            with path.open("r+") as fd:
+                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
 
     def test_all_autonomous_producer_locks_are_held_and_initialized(self):
         # These names are the existing public implementation locks, not a

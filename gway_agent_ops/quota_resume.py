@@ -133,12 +133,12 @@ def _path(root,ref,at):
     return Path(root)/"quota-resumes"/(_key(ref,at)+".json")
 
 
-def record_for(ref,at,root):
+def record_for(ref,at,root,*,reader=None):
     path=_path(root,ref,at)
     if not path.exists() and not path.is_symlink():
         return None
     _private_directory(path.parent)
-    row=background._read(path)
+    row=(reader or background._read)(path)
     if (type(row) is not dict or row.get("schema")!=1 or row.get("issue")!=ref
             or row.get("at")!=at or row.get("phase") not in ("queued","preflight","running","suspended","retryable","terminal","settled","retiring","retired","released")
             or not coordination.matches(coordination.TOKEN,row.get("epoch"))
