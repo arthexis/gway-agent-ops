@@ -530,7 +530,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
         source=data/"archive.zip"
         source.write_bytes(b"fixture")
         with patch.object(background,"STATE",root), patch.object(background,"DOWNLOAD_ROOT",data), patch.object(
-                background,"CONFIG",self.root/"absent-config"), patch.object(
+                background,"CONFIG",self.root/"config"/"absent-config"), patch.object(
                 background.subprocess,"run",side_effect=AssertionError("launch or manager query")):
             row=background.start("extract",str(source),str(data/"output"))
             tid=row["task_id"]
@@ -550,7 +550,7 @@ class MaintenanceBoundaryTests(unittest.TestCase):
         source=data/"archive.zip"
         source.write_bytes(b"fixture")
         with patch.object(background,"STATE",root), patch.object(background,"DOWNLOAD_ROOT",data), patch.object(
-                background,"CONFIG",self.root/"absent-config"):
+                background,"CONFIG",self.root/"config"/"absent-config"):
             row=background.start("extract",str(source),str(data/"output"))
             tid=row["task_id"]
             # Force the worker to stop before any payload, I/O outside the
