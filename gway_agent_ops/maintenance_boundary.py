@@ -16,7 +16,7 @@ from pathlib import Path
 import stat
 import subprocess
 
-from .dispatch import _private_directory
+from .dispatch import ISSUE, _private_directory, timestamp
 from .observation import observe
 
 
@@ -49,24 +49,90 @@ def _read(path):
         return stream.read(16*1024*1024+1)
 
 
+def _dispatch_identity(record):
+    if type(record) is not dict:
+        raise ValueError("invalid dispatch evidence")
+    ref, at = record["issue"], record["at"]
+    if type(ref) is not str or type(at) is not str or timestamp(at) != at:
+        raise ValueError("invalid dispatch evidence")
+    if not ISSUE.fullmatch(ref):
+        raise ValueError("invalid dispatch evidence")
+    return ref, at
+
+
+def _check_dispatch_exit(root, ref, at, accepted, result):
+    """Require positive exit evidence, not merely a terminal reporting state.
+
+    A normal observed return code proves the cooperating invocation's Codex
+    process returned. It does not attest detached descendants or external
+    effects. Where an exact supervisor is recorded, require its independent
+    cleanup evidence as well, even for a report with an integer exit code.
+    """
+    from .direct_recovery import direct_supervision, _systemd_inactive
+    from .reporting import _key
+
+    if accepted is None:
+        raise ValueError("dispatch acceptance evidence unavailable")
+    supervised = False
+    if "direct_supervisor" in accepted:
+        supervisor = accepted["direct_supervisor"]
+        if (type(supervisor) is not dict
+                or type(supervisor.get("invocation_id")) is not str
+                or type(supervisor.get("cgroup")) is not str
+                or direct_supervision(ref, at, invocation=supervisor["invocation_id"],
+                    cgroup_text="0::" + supervisor["cgroup"]) != supervisor):
+            raise ValueError("invalid dispatch supervisor evidence")
+        _systemd_inactive(supervisor, runner=subprocess.run)
+        supervised = True
+
+    # A resume is another process generation under the same acceptance.
+    # Never substitute the original supervisor or an old report for it.
+    resume_path = root/"quota-resumes"/(_key(ref, at)+".json")
+    if os.path.lexists(resume_path):
+        from .quota_resume import record_for, _inactive
+        row = record_for(ref, at, root)
+        if (row is None or row["phase"] not in ("terminal", "settled", "retired", "released")
+                or type(row.get("generation")) is not int or row["generation"] <= 0):
+            raise ValueError("dispatch resume cleanup unverified")
+        _inactive(row, subprocess.run)
+        supervised = True
+
+    code = result.get("exit_code")
+    state = result.get("state")
+    observed_exit = type(code) is int and (
+        (state == "finished" and code == 0)
+        or (state == "codex_failed" and code != 0))
+    if not observed_exit and not supervised:
+        raise ValueError("dispatch process termination unverified")
+
+
 def _check_records(root):
+    identities = set()
+    accepted = {}
     records = []
     for path in sorted((root/"requests").glob("*.json")):
         records.append(json.loads(_read(path)))
     ledger = root/"accepted.jsonl"
     if os.path.lexists(ledger):
-        records.extend(json.loads(line) for line in _read(ledger).splitlines())
-    if len(records)>10000:
+        for line in _read(ledger).splitlines():
+            row = json.loads(line)
+            identity = _dispatch_identity(row)
+            # A second acceptance cannot be silently selected as authority.
+            if identity in accepted:
+                raise ValueError("duplicate dispatch acceptance evidence")
+            accepted[identity] = row
+    if len(records)+len(accepted)>10000:
         raise ValueError("dispatch evidence bound exceeded")
     for record in records:
-        ref, at = record["issue"],record["at"]
-        if type(ref) is not str or type(at) is not str:
-            raise ValueError("invalid dispatch evidence")
-        result = observe(ref,at,state_dir=root)
-        # Capacity released, suspended or elapsed lease does not prove that
-        # execution is terminal. Do not reconcile or clear any record.
+        identities.add(_dispatch_identity(record))
+    identities.update(accepted)
+    for ref, at in sorted(identities):
+        result = observe(ref, at, state_dir=root)
+        # Capacity release, suspension and elapsed leases do not prove exit.
+        # A terminal report is not sufficient either (e.g. audit timeout).
         if result.get("execution_terminal") is not True:
             raise ValueError("unresolved dispatch evidence")
+        _check_dispatch_exit(root, ref, at, accepted.get((ref, at)), result)
     # Presence of a lease record is conservative even if expired. A trusted
     # owner must reconcile through existing APIs before a maintenance attempt.
     for name in ("repository-leases","distributed-leases","reservation-adapter"):
@@ -116,7 +182,8 @@ def held_dispatch_boundary(root):
         _check_records(root)
         _check_orphan_writers(root)
         yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
-               "dispatch_records_terminal":True,"background_covered":False,
+               "dispatch_records_terminal":True,"dispatch_exit_evidence_verified":True,
+               "background_covered":False,
                "external_writers_covered":False,"backup_admitted":False}
 
 
