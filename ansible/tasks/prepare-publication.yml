@@ -1,0 +1,33 @@
+---
+- name: Allocate private rollback snapshot
+  ansible.builtin.tempfile:
+    state: file
+    path: "{{ agentops_manifest_dir }}"
+    prefix: .agentops-rollback-
+  register: rollback_snapshot
+  when: existing_manifest.stat.exists | default(false)
+  changed_when: false
+- name: Preserve exact previous bytes
+  ansible.builtin.copy:
+    src: "{{ agentops_manifest_path }}"
+    dest: "{{ rollback_snapshot.path }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0600'
+  when: existing_manifest.stat.exists | default(false)
+  changed_when: false
+- name: Recheck exact manifest before guarded declaration publication
+  ansible.builtin.stat:
+    path: "{{ agentops_manifest_path }}"
+    follow: false
+    checksum_algorithm: sha256
+  register: declaration_cas
+  when: agentops_expected_manifest_sha256 is defined
+- name: Reject changed manifest before publication
+  ansible.builtin.assert:
+    that:
+      - declaration_cas.stat.isreg | default(false)
+      - declaration_cas.stat.uid == 0
+      - declaration_cas.stat.checksum == agentops_expected_manifest_sha256
+  when: agentops_expected_manifest_sha256 is defined

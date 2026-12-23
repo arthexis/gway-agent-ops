@@ -1,0 +1,59 @@
+---
+- name: Inspect existing provider registry without following symlinks
+  ansible.builtin.stat:
+    path: "{{ agentops_manifest_dir }}"
+    follow: false
+  register: registry
+- name: Reject symlinked or non-directory registry
+  ansible.builtin.assert:
+    that:
+      - not (registry.stat.islnk | default(false))
+      - not (registry.stat.exists | default(false)) or (registry.stat.isdir | default(false))
+- name: Ensure root-owned provider registry exists
+  ansible.builtin.file:
+    path: "{{ agentops_manifest_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+- name: Inspect existing manifest without following symlinks
+  ansible.builtin.stat:
+    path: "{{ agentops_manifest_path }}"
+    follow: false
+  register: existing_manifest
+- name: Reject symlinked or nonregular manifest
+  ansible.builtin.assert:
+    that:
+      - not (existing_manifest.stat.islnk | default(false))
+      - not (existing_manifest.stat.exists | default(false)) or (existing_manifest.stat.isreg | default(false))
+- name: Require trusted existing manifest
+  ansible.builtin.assert:
+    that:
+      - existing_manifest.stat.uid == 0
+      - existing_manifest.stat.mode == '0644'
+  when: existing_manifest.stat.exists | default(false)
+- name: Snapshot existing manifest for declaration preservation
+  ansible.builtin.slurp:
+    src: "{{ agentops_manifest_path }}"
+  register: previous_manifest
+  when: existing_manifest.stat.exists | default(false)
+- name: Require exact current manifest for declaration-only refresh
+  ansible.builtin.assert:
+    that:
+      - agentops_expected_manifest_sha256 is match('^[a-f0-9]{64}$')
+      - existing_manifest.stat.exists | default(false)
+      - agentops_deployment_checkout is defined
+      - agentops_verify_live_mcp | default(false) | bool
+      - (previous_manifest.content | b64decode | hash('sha256')) == agentops_expected_manifest_sha256
+      - (previous_manifest.content | b64decode | from_json).revision == agentops_revision
+      - (previous_manifest.content | b64decode | from_json).source_id == 'agentops'
+      - (previous_manifest.content | b64decode | from_json).executable == agentops_active_root ~ '/bin/agent-mcp'
+      - (previous_manifest.content | b64decode | from_json).argv == [agentops_active_root ~ '/bin/agent-mcp']
+  when: agentops_expected_manifest_sha256 is defined
+- name: Preserve existing broker pin unless explicitly refreshed
+  ansible.builtin.set_fact:
+    broker_declaration: "{{ (previous_manifest.content | b64decode | from_json).get('deployment', {}) if existing_manifest.stat.exists | default(false) else {} }}"
+- name: Bind explicitly authorized target
+  ansible.builtin.set_fact:
+    broker_declaration: "{{ {'schema': 1, 'checkout': agentops_deployment_checkout, 'runner': agentops_deployment_checkout ~ '/broker-deploy.sh', 'revision': agentops_deployment_revision} }}"
+  when: agentops_deployment_checkout is defined

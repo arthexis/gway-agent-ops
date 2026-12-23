@@ -135,7 +135,8 @@ class ReconcileTests(unittest.TestCase):
         self.reconcile(commit_digest=self.reconcile()["evidence_sha256"])
         runner = self.root/"checkouts"/self.target/"broker-deploy.sh"
         runner.parent.mkdir(parents=True)
-        (runner.parent / "ansible").mkdir()
+        (runner.parent / "ansible/tasks").mkdir(parents=True)
+        (runner.parent / "ansible/tasks/verify.yml").write_text("fixture")
         (runner.parent / "ansible/publish-mcp.yml").write_text("fixture")
         runner.write_text("fixture")
         runner.chmod(0o700)
@@ -148,6 +149,8 @@ class ReconcileTests(unittest.TestCase):
     def target_runner(self, argv, **kwargs):
         if argv[0] == "git":
             self.calls.append(argv)
+            if "ls-tree" in argv:
+                return subprocess.CompletedProcess(argv, 0, b"ansible/tasks/verify.yml\0")
             if "cat-file" in argv:
                 return subprocess.CompletedProcess(argv, 0, b"fixture")
             out = self.target if "rev-parse" in argv else ""
@@ -158,6 +161,13 @@ class ReconcileTests(unittest.TestCase):
             self.save_manifest()
             return subprocess.CompletedProcess(argv, 0)
         return self.runner(argv, **kwargs)
+
+    def test_changed_import_blocks_declaration_refresh(self):
+        broker = self.prepare_target()
+        (broker.parent / "ansible/tasks/verify.yml").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "differs from approved"):
+            self.refresh(self.reconcile()["manifest_sha256"], self.target_runner)
+        self.assertFalse(any(argv[0] == "sudo" for argv in self.calls))
 
     def test_guarded_declaration_only(self):
         self.prepare_target()

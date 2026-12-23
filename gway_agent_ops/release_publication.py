@@ -5,11 +5,32 @@ import re
 import subprocess
 import sys
 
-from .release_policy import SHA
+from .release_policy import SHA, approved_input
 
 PLAYBOOK = "ansible/publish-mcp.yml"
 PROTOCOL = "2025-03-26"
 MANIFEST_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def verify_playbook(source, sha, *, run=subprocess.run):
+    """Verify the entry point and its flat task directory against the approved tree."""
+    approved_input(source, sha, PLAYBOOK, run=run)
+    directory = source / "ansible/tasks"
+    result = run(["git", "-C", str(source), "ls-tree", "-r", "--name-only", "-z",
+                  sha, "--", "ansible/tasks"], check=True, capture_output=True, timeout=20)
+    tracked = {name.decode() for name in result.stdout.split(b"\0") if name}
+    if directory.is_symlink():
+        raise ValueError("unsafe publication task directory")
+    # Older approved broker checkouts have only the standalone playbook.
+    if not tracked and not directory.exists():
+        return
+    if not directory.is_dir() or directory.resolve(strict=True) != directory:
+        raise ValueError("missing or unsafe publication task directory")
+    actual = {str(path.relative_to(source)) for path in directory.iterdir()}
+    if actual != tracked:
+        raise ValueError("publication task inventory differs from approved revision")
+    for relative in sorted(tracked):
+        approved_input(source, sha, relative, run=run)
 
 
 def provider_fields(launcher_root, revision):

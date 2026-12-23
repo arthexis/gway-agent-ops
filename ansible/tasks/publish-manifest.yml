@@ -1,0 +1,31 @@
+---
+- name: Publish active-release manifest atomically and idempotently
+  ansible.builtin.copy:
+    dest: "{{ agentops_manifest_path }}"
+    owner: root
+    group: root
+    mode: '0644'
+    content: "{{ ((previous_manifest.content | b64decode | from_json) if agentops_expected_manifest_sha256 is defined else {'source_id': 'agentops', 'revision': agentops_revision, 'executable': agentops_active_root ~ '/bin/agent-mcp', 'argv': [agentops_active_root ~ '/bin/agent-mcp']}) | combine({'deployment': broker_declaration} if broker_declaration else {}) | to_json }}\n"
+
+- name: Read back published manifest
+  ansible.builtin.slurp:
+    src: "{{ agentops_manifest_path }}"
+  register: published_manifest
+- name: Inject offline publication verification failure when explicitly requested
+  ansible.builtin.assert:
+    that:
+      - not (agentops_test_inject_verify_failure | default(false) | bool)
+    fail_msg: Offline manifest verification fault injection
+- name: Verify deployed revision evidence and stable active executable
+  ansible.builtin.assert:
+    that:
+      - (published_manifest.content | b64decode | from_json).revision == agentops_revision
+      - (published_manifest.content | b64decode | from_json).executable == agentops_active_root ~ '/bin/agent-mcp'
+      - (published_manifest.content | b64decode | from_json).argv == [agentops_active_root ~ '/bin/agent-mcp']
+      - (published_manifest.content | b64decode | from_json).source_id == 'agentops'
+      - (published_manifest.content | b64decode | from_json).get('deployment', {}) == broker_declaration
+- name: Verify declaration refresh preserved all other manifest fields
+  ansible.builtin.assert:
+    that:
+      - (published_manifest.content | b64decode | from_json) == ((previous_manifest.content | b64decode | from_json) | combine({'deployment': broker_declaration}))
+  when: agentops_expected_manifest_sha256 is defined

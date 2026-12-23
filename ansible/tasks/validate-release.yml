@@ -1,0 +1,21 @@
+---
+- name: Verify installed MCP binary
+  ansible.builtin.stat:
+    path: "{{ agentops_release_root }}/{{ agentops_revision }}/bin/agent-mcp"
+    follow: false
+  register: agentops_binary
+
+- name: Require regular executable in pinned release
+  ansible.builtin.assert:
+    that:
+      - agentops_binary.stat.exists
+      - agentops_binary.stat.isreg
+      - agentops_binary.stat.executable
+      - not agentops_binary.stat.islnk
+
+- name: Verify active release pointer resolves to requested installation
+  ansible.builtin.command:
+    argv: [readlink, -f, "{{ agentops_active_root }}"]
+  register: agentops_active_target
+  changed_when: false
+  failed_when: agentops_active_target.rc != 0 or agentops_active_target.stdout != agentops_release_root ~ '/' ~ agentops_revision
