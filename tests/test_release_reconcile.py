@@ -176,6 +176,19 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(self.refresh(self.reconcile()["manifest_sha256"], self.target_runner)["deployment_started"], False)
         self.assertEqual(sum(argv[0] == "sudo" for argv in self.calls), 1)
 
+    def test_runner_permissions_rechecked_after_ancestry_probe(self):
+        broker = self.prepare_target()
+        digest = self.reconcile()["manifest_sha256"]
+
+        def change_mode(argv, **kwargs):
+            if "merge-base" in argv:
+                broker.chmod(0o775)
+            return self.target_runner(argv, **kwargs)
+
+        with self.assertRaisesRegex(ValueError, "untrusted owner executable"):
+            self.refresh(digest, change_mode)
+        self.assertFalse(any(argv[0] == "sudo" for argv in self.calls))
+
     def test_unsafe_runner_refused(self):
         runner = self.prepare_target()
         runner.unlink()

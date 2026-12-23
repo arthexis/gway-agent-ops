@@ -207,18 +207,19 @@ def maintenance_state(path):
 
 def verified_installation(home):
     """Compare actual activation pointers and inode against installer history."""
-    from .release_deploy import _read_history, _release_for, _directory
+    from .release_deploy import _read_history
+    from .release_policy import directory_identity, release_for
     root = home/'.local/share/gway-agent-ops'
     releases = root/'releases'
     if maintenance_state(root/'.deploy.lock') == 'held':
         raise ValueError('deployment_in_progress')
-    current = _release_for(root/'current', releases)
-    entry = _release_for(home/'.local/bin/agent', releases)
+    current = release_for(root/'current', releases)
+    entry = release_for(home/'.local/bin/agent', releases)
     if current is None or entry != current:
         return False
-    info = _directory(current)
+    identity = directory_identity(current)
     history = _read_history(root)
-    result = any(r['sha']==current.name and r['identity']==[info.st_dev,info.st_ino] for r in history)
-    if maintenance_state(root/'.deploy.lock') == 'held' or _release_for(root/'current',releases)!=current:
+    result = any(r['sha'] == current.name and r['identity'] == identity for r in history)
+    if maintenance_state(root/'.deploy.lock') == 'held' or release_for(root/'current',releases)!=current:
         raise ValueError('deployment_in_progress')
     return result
