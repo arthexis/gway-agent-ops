@@ -369,7 +369,18 @@ Dry-run is the default; `--apply` is an explicit destructive operation. Only own
 immutable release directories are candidates; `current`, the available `previous` rollback
 pointer, and installed CLI references are preserved. Unknown names, unsafe symlinks,
 lock contention and excessive candidate counts block cleanup. Apply uses the same
-deployment lock and rechecks each candidate before removal. No database, credentials,
+deployment lock and rechecks each candidate before removal.
+
+The installation receipt reports `prune_enabled` using the same persisted evidence as
+the retention preview. A failed history write leaves the accepted installation active
+and reports false. Missing or ambiguous history, a latest verification that does not
+match the active CLI and release, or an unverified rollback directory blocks cleanup.
+Only inactive releases matching a recorded SHA, device and inode are eligible.
+Replaced directories and releases outside the last 32 verification records appear
+as protected (`unverified`). Review them separately. An enabled receipt does not
+imply there are candidates or authorize automatic deletion.
+
+No database, credentials,
 shared dependencies or system services are removed, and deployment never prunes automatically.
 
 ## Node-owned MCP provider discovery

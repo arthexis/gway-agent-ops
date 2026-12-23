@@ -108,6 +108,23 @@ class CanonicalDeployTests(unittest.TestCase):
         self.assertFalse(list(self.root.glob(".build-*")))
         self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
 
+    def test_appliance_install_requires_live_publication(self):
+        with patch.object(deployment, "install", return_value={}) as install, patch("builtins.print"):
+            deployment.main(["--appliance", "--expected-sha", self.sha])
+        self.assertTrue(install.call_args.kwargs["publish_mcp"])
+        self.assertTrue(install.call_args.kwargs["verify_live"])
+
+    def test_receipt_and_prune_follow_persisted_history(self):
+        old = (self.releases / self.old_sha).stat()
+        deployment._write_history(self.root, [
+            {"sha": self.old_sha, "identity": [old.st_dev, old.st_ino]}])
+        with patch.object(deployment, "_write_history", side_effect=OSError("full")):
+            receipt = self.install()
+        self.assertFalse(receipt["prune_enabled"])
+        self.assertEqual(deployment.prune(home=self.home, apply=True)["status"], "blocked")
+        self.assertTrue(self.install()["prune_enabled"])
+        self.assertEqual(deployment.prune(home=self.home)["status"], "candidates_ready")
+
     def test_success_creates_current_previous_and_history_without_deleting(self):
         # Release directories already exist, so no real venv or pip is invoked.
         self.install()
