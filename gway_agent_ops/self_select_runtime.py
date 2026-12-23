@@ -27,7 +27,7 @@ def profile(path=PROFILE):
     if path.stat().st_size > 4096:
         raise ValueError("profile_too_large")
     value = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(value, dict) or set(value) != FIELDS:
+    if not isinstance(value, dict) or set(value) not in (FIELDS, FIELDS - {"task_five_hour_percent", "five_hour_reserve"}):
         raise ValueError("invalid_profile")
     return value
 
@@ -44,6 +44,8 @@ def budget(*, now=None, reader=read_live_budgets, profile_reader=profile):
     fixed = estimate(observed, now=evaluated, **calibration)
     try:
         after_context = adaptive.context_id()
+        if before_context is not None and before_context != after_context:
+            fixed.update(spare=False, reason="budget_unknown")
         if before_context is None or before_context != after_context:
             raise ValueError("auth_context_changed")
         history = adaptive.samples(context=after_context)

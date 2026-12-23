@@ -341,7 +341,7 @@ def main(argv=None):
                     raise ValueError("profile_too_large")
                 profile = json.loads(args.profile.read_text(encoding="utf-8"))
                 required = {"normal_weekly_per_hour", "task_weekly_percent", "task_five_hour_percent", "task_minutes", "weekly_reserve", "five_hour_reserve"}
-                if not isinstance(profile, dict) or set(profile) != required:
+                if not isinstance(profile, dict) or set(profile) not in (required, required - {"task_five_hour_percent", "five_hour_reserve"}):
                     raise ValueError("invalid_profile")
                 if any(value is not None for value in (args.normal_weekly_per_hour, args.task_weekly_percent, args.task_five_hour_percent, args.task_minutes)) or args.weekly_reserve != 10 or args.five_hour_reserve != 20:
                     raise ValueError("ambiguous_calibration")

@@ -10,7 +10,7 @@ NOW = datetime(2026, 11, 27, 8, 0, tzinfo=timezone.utc)
 
 
 def response():
-    return {"rateLimits": {
+    return {"rateLimits": {"planType": "plus",
         "primary": {"usedPercent": 100, "windowDurationMins": 300,
                     "resetsAt": NOW.timestamp() + 60},
         "secondary": {"usedPercent": 32, "windowDurationMins": 10080,

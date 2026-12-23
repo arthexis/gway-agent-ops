@@ -36,7 +36,7 @@ def select_codex_bucket(reply):
         # The backward-compatible mirror must agree when it claims the same
         # bucket; never combine windows from different observations.
         if type(default) is dict and default.get("limitId") == "codex":
-            fields = ("primary", "secondary", "spendControlReached", "rateLimitReachedType")
+            fields = ("planType", "primary", "secondary", "spendControlReached", "rateLimitReachedType")
             if any(default.get(k) != selected.get(k) for k in fields):
                 return None, "quota_bucket_conflict"
         return selected, None
@@ -58,7 +58,21 @@ def assess(reply, *, account_match):
     selected, reason = select_codex_bucket(reply)
     spend = selected.get("spendControlReached") if selected is not None else None
     reached = selected.get("rateLimitReachedType") if selected is not None else None
+    plan = selected.get("planType") if selected and match is True else None
+    if plan not in ("plus", "pro") or reply.get("planType", plan) != plan:
+        plan = None
+    durations = []
+    if selected and match is True:
+        for key in ("primary", "secondary"):
+            raw = selected.get(key)
+            minutes = raw.get("windowDurationMins") if isinstance(raw, dict) else None
+            if type(minutes) is int and 0 < minutes <= 525600:
+                durations.append(minutes)
     authority = {
+        "observed_window_minutes": sorted(durations),
+        "plan": plan,
+        "applicable_windows": (["weekly"] if plan == "pro" else
+                               ["five_hour", "weekly"] if plan == "plus" else None),
         "ordinary_usage_allowed": allowed,
         "account_match": match,
         "bucket": "codex" if selected is not None else None,
@@ -75,4 +89,6 @@ def assess(reply, *, account_match):
         return selected, "spend_control_reached", authority
     if reached is not None:
         return selected, "rate_limit_reached", authority
+    if plan is None:
+        return None, "plan_unverified", authority
     return selected, None, authority

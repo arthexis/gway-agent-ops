@@ -22,6 +22,12 @@ jobs:
           python -m pip install build pytest
           python -m build --wheel
           python -m pip install dist/*.whl
+      - name: Check installed quota policy outside the source tree
+        run: |
+          fixture=$(mktemp -d)
+          cp tests/test_plan_quota.py "$fixture/"
+          cd "$fixture"
+          HOME="$fixture" python -I -m pytest -q test_plan_quota.py
       - name: Validate CLI
         run: |
           python -I -m gway_agent_ops.reservation_bundle

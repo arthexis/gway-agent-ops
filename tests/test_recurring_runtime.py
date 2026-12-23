@@ -43,8 +43,10 @@ def fixed(path, *, every="1h", max_runs=100, no_progress_limit=3):
 
 
 def budget():
-    return {"five_hour": {"available": True, "remaining_percent": 50},
-            "weekly": {"available": True, "remaining_percent": 50}}
+    now = datetime.now(timezone.utc)
+    return {k: {"available": True, "remaining_percent": 50, "plan": "plus", "applicable": True, "source": "codex_app_server_rate_limits",
+                "observed_at": now.isoformat(), "resets_at": (now + timedelta(hours=1)).isoformat()}
+            for k in ("five_hour", "weekly")}
 
 
 def run(path, *, now=NOW, resolver=None, submitter=None, observer=None,
@@ -389,3 +391,15 @@ def test_workspace_failure_pauses_recurring_without_retry(path):
     assert row["state"] == "paused"
     assert row["last_invocation_at"] is None
     assert row["last_error"] == "execution_preacceptance_failed"
+
+
+def test_recurring_requires_live_quota_and_accepts_weekly_only(path):
+    from gway_agent_ops.contracts import unavailable_budget
+    approve(path)
+    fixed(path)
+    data = budget()
+    data["weekly"]["source"] = "codex_session_rate_limits"
+    assert run(path, budget_reader=lambda: data, submitter=lambda *a, **kw: pytest.fail())["processed"] == 0
+    data["five_hour"] = dict(unavailable_budget(), plan="pro", applicable=False)
+    data["weekly"].update(plan="pro", source="codex_app_server_rate_limits")
+    assert run(path, now=NOW + timedelta(hours=1), budget_reader=lambda: data)["processed"] == 1

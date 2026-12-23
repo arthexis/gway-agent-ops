@@ -151,6 +151,28 @@ Unavailable usage is represented as `null`, not zero. Issue rows include
 (`open`, `sent`, or `attended`), cumulative `comments`, and `sent_at`.
 Agent Ops will own actual providers and issue retrieval in later chunks.
 
+### Codex plan and quota evidence
+
+CLI and MCP status show one informational session event. The additive
+`quota` object leaves plan and applicability unknown. The display index
+binds to the private account digest and Codex bucket. Sparse observations
+never fill in an older window or authorize work.
+
+Use `agent quota-diagnostic --json` for a bounded, read-only full RPC.
+Inspect the sanitized server version (null when unavailable), account match,
+bucket, plan, observed durations, applicable windows and ordinary usage
+controls. The supported fixture contract requires explicit `planType` on
+the Codex bucket. Plus requires 300 and 10080 minutes in either order.
+Pro requires a single 10080-minute window. A non-applicable window has
+`applicable=false`, `available=false` and null percentage and reset.
+Missing entitlement, conflicting evidence and unknown durations defer work.
+An exhausted or expired window needs fresh positive evidence. Credit balances
+never grant permission. No command here enables metered usage.
+
+Before rollout, verify the installed version and this contract in the
+AgentOps runtime during an authorized read-only window. Keep only sanitized
+diagnostics. Do not start a turn, sign in or copy raw provider data.
+
 ## A2.1: read-only adoption inspection
 
 Run `agent adopt --check` (or `agent adopt --check --json`) to inspect
@@ -489,7 +511,7 @@ dispatch identity `--at`. Actual start may be later if unavailable.
 At due time, a scheduler tick records a durable `claimed` state **before**
 any external call, revalidates live issue trust, and submits through the
 existing one-shot nonblocking dispatcher only after a fresh, positive
-observation of both Codex quota windows. Interrupted claims, revoked trust
+observation of every applicable Codex quota window. Interrupted claims, revoked trust
 and uncertain launches are **not automatically retried**; inspect receipts
 before scheduling a new invocation. Definitive busy and quota deferrals
 are retried as described below. Cancellation only applies
@@ -561,7 +583,7 @@ not a dispatch failure: the native scheduler uses the existing app-server
 rate-limit probe, preserves the approved identity in SQLite and rechecks
 no sooner than five minutes, for up to 24 hours after the due instant.
 The ledger exposes the reason, first deferral, retry count and next attempt;
-expiry blocks the schedule. Both windows must be freshly observed and
+expiry blocks the schedule. All applicable windows must be freshly observed and
 positive, including after a reset. It never retries unknown/ambiguous
 launches or claims left unresolved by a crash. Operator reconciliation
 remains necessary.
@@ -819,6 +841,9 @@ fields (`normal_weekly_per_hour`, `task_weekly_percent`,
 `task_five_hour_percent`, `task_minutes`, `weekly_reserve`, and
 `five_hour_reserve`). Supply it with `agent spare-budget --profile PATH --json`.
 Do not combine a profile with individual estimate flags.
+Weekly-only profiles can omit both five-hour fields. A verified Pro read
+uses only the weekly reserve and reset and skips the short-window scenario.
+Plus still requires both task costs.
 
 Calibrate normal weekly percentage points per hour from representative account
 history, and use conservative per-task cost and duration estimates measured in

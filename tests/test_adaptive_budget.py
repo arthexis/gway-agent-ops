@@ -12,7 +12,7 @@ CALIBRATION = {"normal_weekly_per_hour": .5, "task_weekly_percent": 5,
 
 def budget(now=NOW, weekly=80):
     def window(remaining, hours):
-        return {"available": True, "source": "test", "remaining_percent": remaining,
+        return {"available": True, "plan": "plus", "applicable": True, "source": "codex_app_server_rate_limits", "remaining_percent": remaining,
                 "observed_at": now.isoformat(), "resets_at": (NOW + timedelta(hours=hours)).isoformat()}
     return {"five_hour": window(90, 4), "weekly": window(weekly, 48)}
 
@@ -116,7 +116,7 @@ def test_scheduler_sampler_collects_once_without_creating_agent_work(tmp_path, m
         calls.append(1)
         observed = datetime.now(timezone.utc)
         def window(hours):
-            return {"available": True, "source": "test", "remaining_percent": 80,
+            return {"available": True, "plan": "plus", "applicable": True, "source": "codex_app_server_rate_limits", "remaining_percent": 80,
                     "observed_at": observed.isoformat(), "resets_at": (observed + timedelta(hours=hours)).isoformat()}
         return {"five_hour": window(4), "weekly": window(48)}
     assert runtime.sample_hourly(path=path, now=now, reader=reader)
@@ -164,7 +164,7 @@ def test_changed_context_during_live_read_discards_observation_and_shadow(tmp_pa
     def reader():
         observed = datetime.now(timezone.utc)
         def window(hours):
-            return {"available": True, "source": "test", "remaining_percent": 80,
+            return {"available": True, "plan": "plus", "applicable": True, "source": "codex_app_server_rate_limits", "remaining_percent": 80,
                     "observed_at": observed.isoformat(), "resets_at": (observed + timedelta(hours=hours)).isoformat()}
         return {"five_hour": window(4), "weekly": window(48)}
     assert not runtime.sample_hourly(path=path, now=now, reader=reader)
@@ -172,7 +172,8 @@ def test_changed_context_during_live_read_discards_observation_and_shadow(tmp_pa
     values = iter([CONTEXT, "b" * 64])
     result = runtime.budget(reader=reader, profile_reader=lambda: CALIBRATION)
     assert result["adaptive_shadow"]["history"] == "unavailable"
-    assert result["spare"] is True
+    assert result["spare"] is False
+    assert result["reason"] == "budget_unknown"
 
 
 def test_adaptive_disagreement_does_not_change_fixed_dispatch(monkeypatch):

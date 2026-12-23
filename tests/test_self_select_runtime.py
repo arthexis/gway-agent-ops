@@ -22,7 +22,7 @@ def isolate_telemetry(monkeypatch):
 def test_budget_checks_time_after_live_observation():
     def reader():
         observed = datetime.now(timezone.utc)
-        return {name: {"available": True, "source": "test", "remaining_percent": 90,
+        return {name: {"available": True, "plan": "plus", "applicable": True, "source": "codex_app_server_rate_limits", "remaining_percent": 90,
                 "observed_at": observed.isoformat(), "resets_at": (observed + timedelta(hours=hours)).isoformat()}
                 for name, hours in (("five_hour", 4), ("weekly", 24))}
     calibration = {"normal_weekly_per_hour": 0.5, "task_weekly_percent": 5,
@@ -113,7 +113,7 @@ def test_task_endpoints_are_retained_without_claiming_task_only_cost(tmp_path, m
     def snapshot(weekly):
         observed = datetime.now(timezone.utc)
         def window(remaining, hours):
-            return {"available": True, "source": "test", "remaining_percent": remaining,
+            return {"available": True, "plan": "plus", "applicable": True, "source": "codex_app_server_rate_limits", "remaining_percent": remaining,
                     "observed_at": observed.isoformat(), "resets_at": (now + timedelta(hours=hours)).isoformat()}
         return {"five_hour": window(80, 4), "weekly": window(weekly, 48)}
     before = snapshot(80)

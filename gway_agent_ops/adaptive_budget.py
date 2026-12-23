@@ -56,9 +56,9 @@ def context_id(runtime=None):
 
 
 def schema(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS adaptive_quota_samples (
+    db.execute("""CREATE TABLE IF NOT EXISTS adaptive_quota_samples_v2 (
         observed_at TEXT NOT NULL, context TEXT NOT NULL, kind TEXT NOT NULL,
-        task_id TEXT, short_remaining REAL NOT NULL, short_reset TEXT NOT NULL,
+        task_id TEXT, short_remaining REAL, short_reset TEXT,
         weekly_remaining REAL NOT NULL, weekly_reset TEXT NOT NULL, duration_seconds REAL,
         PRIMARY KEY(observed_at,context,kind))""")
     db.execute("""CREATE TABLE IF NOT EXISTS adaptive_quota_attempts (
@@ -105,8 +105,10 @@ def record(snapshot, context, *, kind="hourly", task_id=None, duration_seconds=N
     if budget_decision(snapshot, now=now) not in ("eligible", "budget_exhausted"):
         return False
     short, weekly = snapshot["five_hour"], snapshot["weekly"]
-    observed = max(_instant(short["observed_at"]), _instant(weekly["observed_at"]))
-    if abs((_instant(short["observed_at"]) - _instant(weekly["observed_at"])).total_seconds()) > 5:
+    observed = _instant(weekly["observed_at"])
+    if short["available"]:
+        observed = max(observed, _instant(short["observed_at"]))
+    if short["available"] and abs((_instant(short["observed_at"]) - _instant(weekly["observed_at"])).total_seconds()) > 5:
         return False
     with TaskLedger(ledger_path(path)) as ledger:
         db = ledger.db
@@ -114,14 +116,14 @@ def record(snapshot, context, *, kind="hourly", task_id=None, duration_seconds=N
         db.execute("BEGIN IMMEDIATE")
         try:
             if kind == "hourly":
-                last = db.execute("SELECT observed_at FROM adaptive_quota_samples WHERE kind='hourly' AND context=? ORDER BY observed_at DESC LIMIT 1", (context,)).fetchone()
+                last = db.execute("SELECT observed_at FROM adaptive_quota_samples_v2 WHERE kind='hourly' AND context=? ORDER BY observed_at DESC LIMIT 1", (context,)).fetchone()
                 if last and observed - _instant(last[0]) < SAMPLE_INTERVAL:
                     db.execute("COMMIT")
                     return False
-            db.execute("INSERT OR IGNORE INTO adaptive_quota_samples VALUES (?,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT OR IGNORE INTO adaptive_quota_samples_v2 VALUES (?,?,?,?,?,?,?,?,?)",
                 (observed.isoformat(), context, kind, task_id, short["remaining_percent"],
                  short["resets_at"], weekly["remaining_percent"], weekly["resets_at"], duration_seconds))
-            db.execute("DELETE FROM adaptive_quota_samples WHERE observed_at < ?", ((now - RETENTION).isoformat(),))
+            db.execute("DELETE FROM adaptive_quota_samples_v2 WHERE observed_at < ?", ((now - RETENTION).isoformat(),))
             db.execute("COMMIT")
         except BaseException:
             db.execute("ROLLBACK")
@@ -142,9 +144,9 @@ def samples(*, path=None, context=None):
     inspect(path=path)
     with closing(sqlite3.connect("file:" + quote(str(target.absolute()), safe="/") + "?mode=ro", uri=True, timeout=5)) as db:
         db.row_factory = sqlite3.Row
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='adaptive_quota_samples'").fetchone():
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='adaptive_quota_samples_v2'").fetchone():
             return []
-        rows = db.execute("SELECT * FROM adaptive_quota_samples WHERE context=? ORDER BY observed_at DESC LIMIT 1200", (context,)).fetchall()
+        rows = db.execute("SELECT * FROM adaptive_quota_samples_v2 WHERE context=? ORDER BY observed_at DESC LIMIT 1200", (context,)).fetchall()
         return [dict(row) for row in reversed(rows)]
 
 
@@ -169,6 +171,10 @@ def summary(history):
         end = next(r for r in reversed(history) if r.get("kind") == "task_end" and r.get("task_id") in pairs)
         start = next(r for r in history if r.get("kind") == "task_start" and r.get("task_id") == end["task_id"])
         def delta(name):
+            if (start["short_reset"] is None) != (end["short_reset"] is None):
+                return None
+            if not start[name + "_reset"] or not end[name + "_reset"]:
+                return None
             if not _same_window(_instant(start["observed_at"]), _instant(end["observed_at"]),
                                 start[name + "_reset"], end[name + "_reset"]):
                 return None
@@ -199,7 +205,15 @@ def shadow(snapshot, history, *, now, calibration):
     if budget_decision(snapshot, now=now) != "eligible":
         result["history"] = "budget_unavailable"
         return result
-    hourly = [row for row in history if row.get("kind") == "hourly"]
+    # Only the Codex bucket is admitted. A nullable short window distinguishes
+    # weekly-only samples from two-window samples in this account partition.
+    has_short = snapshot["five_hour"]["available"]
+    hourly = []
+    for row in history:
+        if ("short_remaining" in row and (row["short_remaining"] is not None) != has_short):
+            hourly.clear()
+        elif row.get("kind") == "hourly":
+            hourly.append(row)
     hourly.sort(key=lambda row: row["observed_at"])
     buckets = {}
     intervals = []

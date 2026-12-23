@@ -9,7 +9,7 @@ from pathlib import Path
 
 MAX_BYTES = 65536
 MAX_FILES = 20
-VERSION = 1
+VERSION = 2
 
 
 def _stamp(path):
@@ -43,7 +43,8 @@ def _decode_windows(value):
 
 class QuotaIndex:
     """Store only validated window projections, scoped to the source directory."""
-    def __init__(self, root, directory):
+    def __init__(self, root, directory, account=None):
+        self.account = account
         self.root = root
         self.directory = directory
         self.previous = {}
@@ -52,7 +53,7 @@ class QuotaIndex:
     def __enter__(self):
         resolved = self.root.resolve(strict=True)
         s = resolved.stat()
-        binding = [str(resolved), s.st_dev, s.st_ino, os.getuid()]
+        binding = [str(resolved), s.st_dev, s.st_ino, os.getuid(), self.account, "codex"]
         self.binding = hashlib.sha256(_encode(binding)).hexdigest()
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         st = self.directory.lstat()

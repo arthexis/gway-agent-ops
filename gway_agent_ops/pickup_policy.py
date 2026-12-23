@@ -85,8 +85,26 @@ def assignment(issue, node, events, *, approved_actors=(OWNER,)):
     return "eligible", str(event_id)
 
 
+def applicable_windows(budget):
+    """Only an explicit, coherent Pro read may omit the short window."""
+    short, weekly = budget["five_hour"], budget["weekly"]
+    plan = weekly.get("plan")
+    if plan != short.get("plan"):
+        return ()
+    if (weekly.get("applicable") is not True
+            or weekly.get("source") != "codex_app_server_rate_limits"):
+        return ()
+    if plan == "pro" and short.get("applicable") is False and short.get("available") is False:
+        if all(short.get(k) is None for k in ("remaining_percent", "resets_at", "observed_at", "source")):
+            return ("weekly",)
+    if (plan == "plus" and short.get("applicable") is True
+            and short.get("source") == weekly["source"]):
+        return ("five_hour", "weekly")
+    return ()
+
+
 def budget_decision(budget, *, now, max_age=timedelta(minutes=5)):
-    """Both windows must have fresh, positive authoritative observations.
+    """All applicable windows must have fresh, positive authoritative observations.
 
     A reported reset time is a hint, not evidence of replenishment.
     """
@@ -96,10 +114,16 @@ def budget_decision(budget, *, now, max_age=timedelta(minutes=5)):
     if not isinstance(budget, dict):
         return "budget_unknown"
     exhausted = False
-    for window in ("five_hour", "weekly"):
+    try:
+        windows = applicable_windows(budget)
+    except (KeyError, TypeError, AttributeError):
+        return "budget_unknown"
+    if not windows:
+        return "budget_unknown"
+    for window in windows:
         try:
             item = budget[window]
-            if item["available"] is not True or not item.get("source"):
+            if item["available"] is not True:
                 return "budget_unknown"
             observed = _instant(item["observed_at"])
             percent = item["remaining_percent"]
@@ -113,4 +137,6 @@ def budget_decision(budget, *, now, max_age=timedelta(minutes=5)):
             exhausted = exhausted or percent == 0
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
             return "budget_unknown"
+    if len(windows) == 2 and budget["five_hour"]["observed_at"] != budget["weekly"]["observed_at"]:
+        return "budget_unknown"
     return "budget_exhausted" if exhausted else "eligible"

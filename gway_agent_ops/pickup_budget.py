@@ -5,6 +5,7 @@ Use the same protected runtime context as AgentOps execution. Failure is
 unavailable quota, never an estimate of replenishment.
 """
 from datetime import datetime, timezone
+import re
 import subprocess
 import time
 
@@ -22,28 +23,38 @@ def _unavailable():
 
 
 def parse_limits(result, *, observed):
-    """Normalize only the two established quota windows; discard all else."""
+    """Decode a full read only. Never fill gaps from notifications or logs."""
+    limits = result.get("rateLimits") if isinstance(result, dict) else None
+    if not isinstance(limits, dict) or limits.get("planType") not in ("plus", "pro"):
+        return _unavailable()
+    plan = limits["planType"]
     values = _unavailable()
-    if not isinstance(result, dict) or not isinstance(result.get("rateLimits"), dict):
-        return values
-    limits = result["rateLimits"]
-    for key, name, minutes in (("primary", "five_hour", 300),
-                               ("secondary", "weekly", 10080)):
+    seen = set()
+    for key in ("primary", "secondary"):
+        raw = limits.get(key)
+        if raw is None:
+            continue
         try:
-            raw = limits[key]
-            used = raw["usedPercent"]
-            reset = raw["resetsAt"]
+            minutes = raw["windowDurationMins"]
+            if type(minutes) is not int or minutes in seen:
+                return _unavailable()
+            seen.add(minutes)
+            name = {300: "five_hour", 10080: "weekly"}[minutes]
+            if plan == "pro" and name == "five_hour":
+                return _unavailable()
+            used, reset = raw["usedPercent"], raw["resetsAt"]
             if (type(used) not in (int, float) or not 0 <= used <= 100
-                    or raw["windowDurationMins"] != minutes
                     or type(reset) not in (int, float)):
-                continue
+                return _unavailable()
             values[name] = budget_window(
                 remaining_percent=100 - used,
                 resets_at=datetime.fromtimestamp(reset, timezone.utc).isoformat(),
                 source="codex_app_server_rate_limits",
                 observed_at=observed.astimezone(timezone.utc).isoformat())
-        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
-            continue
+        except (ValueError, TypeError, KeyError, OverflowError, OSError):
+            return _unavailable()
+    for name, item in values.items():
+        item.update(plan=plan, applicable=name == "weekly" or plan == "plus")
     return values
 
 
@@ -72,6 +83,7 @@ def read_live_budgets_diagnostic(*, context=None):
     """
     process = None
     result = _unavailable()
+    version = None
     stage = "runtime_context"
     reason = None
     authority = None
@@ -88,7 +100,11 @@ def read_live_budgets_diagnostic(*, context=None):
         stage = "transport"
         wire = Wire(process, time.monotonic() + TIMEOUT_SECONDS, max_total=MAX_BYTES)
         stage = "initialize"
-        initialize(wire, version="0.1")
+        hello = initialize(wire, version="0.1")
+        agent = hello.get("userAgent") if isinstance(hello, dict) else None
+        if isinstance(agent, str):
+            match = re.search(r"\bcodex(?:-cli|_cli_rs)?/(\d{1,4}\.\d{1,4}\.\d{1,4})\b", agent)
+            version = match.group(1) if match else None
         stage = "rate_limits_rpc"
         reply = _rpc(wire, 2, "account/rateLimits/read")
         stage = "normalize"
@@ -99,7 +115,8 @@ def read_live_budgets_diagnostic(*, context=None):
             stage = "quota_authority"
         else:
             result = observed_budgets
-            stage = "ok" if all(window["available"] for window in result.values()) else "incomplete_windows"
+            complete = all(result[name]["available"] for name in authority["applicable_windows"])
+            stage = "ok" if complete else "incomplete_windows"
     except (OSError, ValueError, TypeError, RuntimeError, KeyError, RecursionError,
             subprocess.SubprocessError) as exc:
         reason = diagnostic_reason(exc)
@@ -117,7 +134,7 @@ def read_live_budgets_diagnostic(*, context=None):
                     stream.close()
                 except (OSError, ValueError):
                     pass
-    return {"budgets": result, "stage": stage, "reason": reason,
+    return {"app_server_version": version, "budgets": result, "stage": stage, "reason": reason,
             "observed_budgets": observed_budgets, "authority": authority}
 
 

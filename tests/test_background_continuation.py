@@ -82,7 +82,7 @@ def _yield(fixture, monkeypatch, *, complete=False, fabricate=False):
 def budgets():
     now = datetime.now(timezone.utc).isoformat()
     return {w: {"remaining_percent": 100, "observed_at": now,
-                "available": True, "source": "test",
+                "available": True, "plan": "plus", "applicable": True, "source": "codex_app_server_rate_limits",
                 "resets_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()} for w in ("five_hour", "weekly")}
 
 

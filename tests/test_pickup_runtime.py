@@ -17,7 +17,7 @@ def make_fixture(tmp_path):
                "actor":{"login":"arthexis","id":780437},"created_at":(NOW-timedelta(minutes=1)).isoformat()}]
     def resolve(ref):
         return {"state":"open","creator":"arthexis","creator_id":780437,"labels":labels[:]}
-    quota = {"rateLimits": {
+    quota = {"rateLimits": {"planType": "plus",
         "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":NOW.timestamp()+3600},
         "secondary":{"usedPercent":30,"windowDurationMins":10080,"resetsAt":NOW.timestamp()+86400}}}
     calls = []
@@ -102,3 +102,13 @@ def test_fair_scan_cursor(tmp_path):
     refs = ["arthexis/a#1","arthexis/b#2","arthexis/c#3"]
     assert [store.next_candidate("gway-001",refs,path=args["path"]) for _ in range(4)] == [
         refs[0],refs[1],refs[2],refs[0]]
+
+
+def test_partial_plus_defers_until_verified_pro(tmp_path):
+    args, _, _, quota, calls = make_fixture(tmp_path)
+    quota["rateLimits"]["primary"] = None
+    assert runtime.tick(**args)["state"] == "budget_unknown"
+    assert not calls
+    quota["rateLimits"]["planType"] = "pro"
+    assert runtime.tick(**args)["state"] == "requested"
+    assert len(calls) == 1
