@@ -8,6 +8,10 @@ import stat
 import subprocess
 import tempfile
 from . import release_deploy as deploy
+from .release_policy import (
+    SHA, approved_input, directory_identity as identity, git_text, owner_directory,
+    owner_executable, private_file, release_for, require_checkout, require_idle,
+)
 
 
 def trusted_manifest(path):
@@ -17,14 +21,6 @@ def trusted_manifest(path):
             or info.st_mode & 0o022 or info.st_nlink != 1 or info.st_size > 65536):
         raise ValueError("untrusted provider manifest")
     return path.read_bytes()
-
-
-require_idle = deploy.require_idle
-
-
-def identity(path):
-    info = deploy._directory(path)
-    return [info.st_dev, info.st_ino]
 
 
 def live_probe(executable, sha, *, run):
@@ -49,14 +45,14 @@ def live_probe(executable, sha, *, run):
 
 def evidence(root, home, sha, previous_sha, manifest_path):
     releases = root / "releases"
-    deploy._directory(releases)
+    owner_directory(releases)
     current, previous = releases / sha, releases / previous_sha
     entry = home / ".local/bin/agent"
-    if (current == previous or deploy._release_for(root / "current", releases) != current
-            or deploy._release_for(root / "previous", releases) != previous
+    if (current == previous or release_for(root / "current", releases) != current
+            or release_for(root / "previous", releases) != previous
             or (root / "current").resolve(strict=True) != current
             or (root / "previous").resolve(strict=True) != previous
-            or deploy._release_for(entry, releases) != current
+            or release_for(entry, releases) != current
             or entry.resolve(strict=True) != current / "bin/agent"):
         raise ValueError("inconsistent activation or rollback links")
     active_id, prior_id = identity(current), identity(previous)
@@ -76,11 +72,7 @@ def evidence(root, home, sha, previous_sha, manifest_path):
         raise ValueError("active provider manifest mismatch")
     binaries = {}
     for binary in (current / "bin/agent", current / "bin/agent-mcp", previous / "bin/agent"):
-        deploy._directory(binary.parent)
-        info = binary.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o022 or not info.st_mode & 0o100):
-            raise ValueError("untrusted release executable")
+        info = owner_executable(binary)
         binaries[str(binary)] = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
     return {"sha": sha, "identity": active_id, "previous_sha": previous_sha,
             "previous_identity": prior_id, "manifest_sha256": hashlib.sha256(raw).hexdigest(),
@@ -96,7 +88,7 @@ def archive_history(root, expected_digest):
         raise ValueError("history bytes changed")
     target = root / ("reconciliation-history-" + expected_digest + ".json")
     if target.exists() or target.is_symlink():
-        deploy._owned_file(target)
+        private_file(target)
         if target.read_bytes() != raw:
             raise ValueError("conflicting history archive")
         return
@@ -122,11 +114,11 @@ def archive_history(root, expected_digest):
 def reconcile(sha, previous_sha, *, commit_digest=None, home=None,
               manifest_path=Path("/etc/gway-mcp-providers/agentops.json"), run=subprocess.run):
     """Preview, or explicitly record independently verified active release evidence."""
-    if os.geteuid() == 0 or not all(deploy.SHA.fullmatch(x or "") for x in (sha, previous_sha)):
+    if os.geteuid() == 0 or not all(SHA.fullmatch(x or "") for x in (sha, previous_sha)):
         raise ValueError("owner and exact approved revisions required")
     home = Path(home) if home is not None else Path.home()
     root = home / ".local/share/gway-agent-ops"
-    deploy._owned_file(root / deploy.LOCK)
+    private_file(root / deploy.LOCK)
     with deploy.locked(home) as root:
         require_idle()
         facts, verified, executable = evidence(root, home, sha, previous_sha, manifest_path)
@@ -167,14 +159,14 @@ def refresh_declaration(source, sha, previous_sha, target_sha, expected_manifest
                         home=None, manifest_path=Path("/etc/gway-mcp-providers/agentops.json"),
                         run=subprocess.run):
     """Refresh only the explicitly approved broker target via the existing publisher."""
-    if (os.geteuid() == 0 or not all(deploy.SHA.fullmatch(x or "") for x in
+    if (os.geteuid() == 0 or not all(SHA.fullmatch(x or "") for x in
             (sha, previous_sha, target_sha))
             or not isinstance(expected_manifest_sha256, str)
             or not re.fullmatch(r"[0-9a-f]{64}", expected_manifest_sha256)):
         raise ValueError("owner and exact declaration approval required")
     home = Path(home) if home is not None else Path.home()
     root = home / ".local/share/gway-agent-ops"
-    deploy._owned_file(root / deploy.LOCK)
+    private_file(root / deploy.LOCK)
     with deploy.locked(home) as root:
         require_idle()
         facts, verified, executable = evidence(root, home, sha, previous_sha, manifest_path)
@@ -185,36 +177,32 @@ def refresh_declaration(source, sha, previous_sha, target_sha, expected_manifest
             raise ValueError("manifest changed")
         old_declaration = manifest.get("deployment", {})
         old = old_declaration.get("revision")
-        if not deploy.SHA.fullmatch(old or ""):
+        if not SHA.fullmatch(old or ""):
             raise ValueError("missing existing declaration")
         old_checkout = root / "checkouts" / old
         if old_declaration != {"schema": 1, "revision": old, "checkout": str(old_checkout),
                                "runner": str(old_checkout / "broker-deploy.sh")}:
             raise ValueError("unsafe existing declaration")
         checkout = root / "checkouts" / target_sha
-        deploy._directory(checkout.parent)
-        deploy._directory(checkout)
+        owner_directory(checkout.parent)
         runner = checkout / "broker-deploy.sh"
-        info = runner.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o022 or not info.st_mode & 0o100):
-            raise ValueError("unsafe broker runner")
-        def git(*args):
-            return run(["git", "-C", str(checkout), *args], capture_output=True,
-                       text=True, check=True, timeout=20).stdout.strip()
+
         def runner_identity():
-            current = runner.lstat()
+            current = owner_executable(runner)
             return (current.st_dev, current.st_ino, current.st_mode, current.st_uid,
                     current.st_size, current.st_mtime_ns)
-        runner_id, checkout_id = runner_identity(), identity(checkout)
+
+        checkout_id, runner_id = identity(checkout), runner_identity()
+
         def check_target():
             if identity(checkout) != checkout_id or runner_identity() != runner_id:
                 raise ValueError("broker checkout identity changed")
-            deploy.require_checkout(checkout, target_sha, run=run)
-            deploy.approved_input(checkout, target_sha, "broker-deploy.sh", run=run)
+            require_checkout(checkout, target_sha, run=run)
+            approved_input(checkout, target_sha, "broker-deploy.sh", run=run)
+
         check_target()
         for ancestor in (sha, old):
-            git("merge-base", "--is-ancestor", ancestor, target_sha)
+            git_text(checkout, "merge-base", "--is-ancestor", ancestor, target_sha, run=run)
         deploy._probe(home / ".local/bin/agent", run=run)
         live_probe(executable, sha, run=run)
         require_idle()
@@ -224,7 +212,7 @@ def refresh_declaration(source, sha, previous_sha, target_sha, expected_manifest
         desired = {"schema": 1, "checkout": str(checkout), "runner": str(runner),
                    "revision": target_sha}
         if manifest.get("deployment") != desired:
-            deploy.approved_input(checkout, target_sha, "ansible/publish-mcp.yml", run=run)
+            approved_input(checkout, target_sha, "ansible/publish-mcp.yml", run=run)
             run(["sudo", "-n", "ansible-playbook", "-i", "localhost,", "-c", "local",
                  str(checkout / "ansible/publish-mcp.yml"),
                  "-e", "agentops_revision=" + sha,

@@ -316,6 +316,35 @@ class CanonicalDeployTests(unittest.TestCase):
                 "-e", "agentops_deployment_revision=" + self.sha,
             ])
 
+    def test_install_rejects_unsafe_cli_permissions_before_activation(self):
+        binary = self.releases / self.sha / "bin/agent"
+        for mode in (0o775, 0o757, 0o655):
+            with self.subTest(mode=oct(mode)):
+                binary.chmod(mode)
+                with self.assertRaisesRegex(ValueError, "untrusted owner executable"):
+                    self.install()
+                self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
+                self.assertFalse((self.root / "current").is_symlink())
+
+    def test_symlinked_binary_directory_rejected(self):
+        directory = self.releases / self.sha / "bin"
+        directory.rename(self.home / "redirect")
+        directory.symlink_to(self.home / "redirect")
+        with self.assertRaisesRegex(ValueError, "unsafe owner directory"):
+            self.install()
+        self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_shared_private_file_policy_for_lock_and_history(self):
+        for name in (deployment.LOCK, deployment.HISTORY):
+            with self.subTest(name=name):
+                path = self.root / name
+                path.write_text("{}")
+                path.chmod(0o644)
+                with self.assertRaisesRegex(ValueError, "unsafe owner file"):
+                    self.install()
+                path.unlink()
+                self.assertFalse((self.root / "current").is_symlink())
+
     def test_missing_approval_dirty_and_untracked_before_build(self):
         with self.assertRaises(ValueError):
             self.install_revision(None)

@@ -9,7 +9,6 @@ import fcntl
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import stat
 import subprocess
@@ -18,77 +17,26 @@ import tarfile
 import tempfile
 import uuid
 
-SHA = re.compile(r"[a-f0-9]{40}")
+from .release_policy import (
+    SHA, approved_input, directory_identity, owner_directory, owner_executable,
+    private_file, release_for, require_checkout, require_idle, require_private_file,
+)
+
 HISTORY = "verified-releases.json"
 LOCK = ".deploy.lock"
-
-
-def require_idle():
-    from .admission_status import status
-    result = status()
-    if (result.get("state") != "idle" or result.get("active_count") != 0
-            or any(result.get(key) for key in ("reservations", "explicit_submissions",
-                "repository_leases", "external_writers", "quota_suspensions",
-                "retained_resume_reservations"))):
-        raise ValueError("admission not idle")
-
-
-def require_checkout(source, sha, *, run=subprocess.run):
-    """Check the approved revision and all tracked and untracked changes."""
-    if not SHA.fullmatch(sha or ""):
-        raise ValueError("full approved source SHA required")
-
-    def git(*args):
-        return run(["git", "-C", str(source), *args], capture_output=True,
-                   text=True, check=True, timeout=20).stdout.strip()
-
-    if (git("rev-parse", "--verify", "HEAD") != sha
-            or git("status", "--porcelain", "--untracked-files=all")):
-        raise ValueError("unapproved or dirty deployment checkout")
-
-
-def approved_input(source, sha, relative, *, run=subprocess.run):
-    """Check the exact bytes even when Git status hides a local modification."""
-    path = source / relative
-    if path.resolve(strict=True) != path or not stat.S_ISREG(path.lstat().st_mode):
-        raise ValueError("unsafe deployment input")
-    committed = run(["git", "-C", str(source), "cat-file", "blob", f"{sha}:{relative}"],
-                    capture_output=True, check=True, timeout=20).stdout
-    if path.read_bytes() != committed:
-        raise ValueError("deployment input differs from approved revision")
-    return committed
-
-
-def _directory(path):
-    info = path.lstat()
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
-            or info.st_mode & 0o022):
-        raise ValueError("unsafe owner directory")
-    return info
-
-
-def _owned_file(path):
-    info = path.lstat()
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-            or info.st_mode & 0o077 or info.st_nlink != 1):
-        raise ValueError("unsafe owner file")
-    return info
 
 
 @contextmanager
 def locked(home):
     home = Path(home)
-    _directory(home)
+    owner_directory(home)
     root = home / ".local/share/gway-agent-ops"
     for parent in (home / ".local", home / ".local/share", root):
         parent.mkdir(mode=0o700, exist_ok=True)
-        _directory(parent)
+        owner_directory(parent)
     fd = os.open(root / LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o077 or info.st_nlink != 1):
-            raise ValueError("unsafe owner lock")
+        require_private_file(os.fstat(fd))
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield root
     finally:
@@ -99,7 +47,7 @@ def _read_history(root):
     path = root / HISTORY
     if not path.exists() and not path.is_symlink():
         return []
-    _owned_file(path)
+    private_file(path)
     if path.stat().st_size > 65536:
         raise ValueError("verification history too large")
     data = json.loads(path.read_text())
@@ -131,25 +79,9 @@ def _write_history(root, records):
         temp.unlink(missing_ok=True)
 
 
-def _release_for(link, releases):
-    if not link.is_symlink():
-        if link.exists():
-            raise ValueError("unexpected non-link activation")
-        return None
-    resolved = link.resolve(strict=True)
-    directory = releases.resolve(strict=True)
-    if resolved.parent == directory and SHA.fullmatch(resolved.name):
-        return resolved
-    if resolved.parent.name == "bin" and resolved.name == "agent":
-        candidate = resolved.parent.parent
-        if candidate.parent == directory and SHA.fullmatch(candidate.name):
-            return candidate
-    raise ValueError("unrecognized activation target")
-
-
 def _switch(link, target):
     link.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _directory(link.parent)
+    owner_directory(link.parent)
     temp = link.parent / (".agent-release-" + uuid.uuid4().hex)
     try:
         temp.symlink_to(target)
@@ -222,7 +154,7 @@ def _plan_user_units(source, home, sha):
         if child.is_symlink():
             raise ValueError("unsafe user unit directory")
         child.mkdir(mode=0o700, exist_ok=True)
-        _directory(child)
+        owner_directory(child)
     plan = {}
     for folder, names in (("packaging/systemd", SCHEDULER_UNITS),
                           ("systemd", REPORT_UNITS)):
@@ -340,13 +272,13 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
         require_idle()
         releases = root / "releases"
         releases.mkdir(mode=0o700, exist_ok=True)
-        _directory(releases)
+        owner_directory(releases)
         entry = home / ".local/bin/agent"
         current = root / "current"
         previous = root / "previous"
-        old = _release_for(entry, releases)
-        _release_for(current, releases)
-        _release_for(previous, releases)
+        old = release_for(entry, releases)
+        release_for(current, releases)
+        release_for(previous, releases)
         snapshot = _link_snapshot((current, entry, previous))
         # Reject damaged history rather than overwriting it after activation.
         history = _read_history(root)
@@ -358,7 +290,7 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
             created = True
             try:
                 run([sys.executable, "-m", "venv", str(destination)], check=True, timeout=90)
-                _directory(destination)
+                owner_directory(destination)
                 with _build_source(source, sha, root) as build_source:
                     run([str(destination / "bin/pip"), "install", "--no-deps", str(build_source)],
                         check=True, timeout=300, cwd=build_source)
@@ -366,22 +298,20 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
                 # A failed build is left for owner-controlled recovery, not recursive deletion.
                 raise
         else:
-            _directory(destination)
+            owner_directory(destination)
+        exe = destination / "bin/agent"
+        owner_executable(exe)
         # Probe the bundled dependency in the immutable release, not the
         # source checkout or a mutable PYTHONPATH, before switching any link.
         run([str(destination / "bin/python"), "-I", "-m", "gway_agent_ops.reservation_bundle"],
             check=True, timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         run([str(destination / "bin/gway-reserve"), "--help"], check=True, timeout=30,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        exe = destination / "bin/agent"
-        info = exe.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or not info.st_mode & 0o111:
-            raise ValueError("invalid release executable")
         run([str(exe), "--help"], check=True, timeout=30,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         # Capture identity before publication so no further acceptance check can
         # fail after both the provider and the active release have been committed.
-        identity = destination.stat()
+        identity = directory_identity(destination)
         require_checkout(source, sha)
         plan = _plan_user_units(source, home, sha)
         if publish_mcp:
@@ -408,7 +338,7 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
         except BaseException:
             _restore_links(snapshot)
             raise
-        record = {"sha": sha, "identity": [identity.st_dev, identity.st_ino]}
+        record = {"sha": sha, "identity": identity}
         # A repeat with the same verified identity needs no additional write.
         try:
             if not history or any(history[-1][key] != value for key, value in record.items()):
@@ -427,10 +357,10 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
 
 def _retention_inventory(root, home):
     releases = root / "releases"
-    _directory(releases)
-    current = _release_for(root / "current", releases)
-    previous = _release_for(root / "previous", releases)
-    entry = _release_for(home / ".local/bin/agent", releases)
+    owner_directory(releases)
+    current = release_for(root / "current", releases)
+    previous = release_for(root / "previous", releases)
+    entry = release_for(home / ".local/bin/agent", releases)
     if current is None or entry is None:
         raise ValueError("missing active Agent Ops pointer")
     records = _read_history(root)
@@ -451,8 +381,7 @@ def _retention_inventory(root, home):
         if not SHA.fullmatch(path.name):
             legacy.append(path.name)
             continue
-        info = _directory(path)
-        identity = [info.st_dev, info.st_ino]
+        identity = directory_identity(path)
         if verified.get(path.name) != identity:
             if path in protected:
                 raise ValueError("unverified activation or rollback release")
@@ -501,13 +430,12 @@ def prune(*, home=None, apply=False, limit=64):
         for item in report["candidates"]:
             path = releases / item["name"]
             # Verify pointer state again immediately before each removal.
-            if any(_release_for(link, releases) == path for link in
+            if any(release_for(link, releases) == path for link in
                    (root / "current", root / "previous", home / ".local/bin/agent")):
                 report["skipped"].append(item["name"])
                 continue
             try:
-                info = _directory(path)
-                if [info.st_dev, info.st_ino] != item["identity"]:
+                if directory_identity(path) != item["identity"]:
                     raise ValueError("release identity changed")
                 shutil.rmtree(path)
                 report["deleted"].append(item["name"])

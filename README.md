@@ -25,6 +25,10 @@ operation. The checks are snapshots and do not reserve a maintenance window.
 The installer reads systemd inputs from the approved Git blobs and compares
 the publication playbook with its blob before calling Ansible. Declaration-only
 refresh uses the approved target checkout for both runner and playbook.
+Installation and reconciliation use the same executable checks. The agent CLI
+and broker runner must be regular files executable by their owner. Files and
+their parent directories must belong to the installation user and disallow
+group and other writes. Symlinked executables or parent directories are rejected.
 The wrapper publishes and probes MCP while holding the installation lock. Verify both the installed CLI and manifest revision, and
 preserve existing timers. For a user-bus probe from a non-login shell, use the
 verified same-user `/run/user/$(id -u)/bus` with `XDG_RUNTIME_DIR` and
