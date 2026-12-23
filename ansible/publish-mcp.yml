@@ -186,6 +186,7 @@
             that:
               - (published_manifest.content | b64decode | from_json).revision == agentops_revision
               - (published_manifest.content | b64decode | from_json).executable == agentops_active_root ~ '/bin/agent-mcp'
+              - (published_manifest.content | b64decode | from_json).argv == [agentops_active_root ~ '/bin/agent-mcp']
               - (published_manifest.content | b64decode | from_json).source_id == 'agentops'
               - (published_manifest.content | b64decode | from_json).get('deployment', {}) == broker_declaration
         - name: Verify declaration refresh preserved all other manifest fields
@@ -232,15 +233,18 @@
                 that:
                   - live_mcp.stdout_lines | length == 2
                   - hello.jsonrpc == '2.0'
+                  - hello.id is integer
                   - hello.id == 1
                   - hello.error is not defined
                   - hello.result.protocolVersion == '2025-03-26'
                   - hello.result.serverInfo.name == 'gway-agent-ops'
                   - hello.result.serverInfo.releaseSha == agentops_revision
                   - ping.jsonrpc == '2.0'
+                  - ping.id is integer
                   - ping.id == 2
                   - ping.error is not defined
                   - ping.result == {}
+                  - (ping.keys() | list | sort) == ['id', 'jsonrpc', 'result']
               no_log: true
       rescue:
         - name: Restore previous manifest atomically

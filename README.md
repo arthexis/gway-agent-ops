@@ -402,9 +402,24 @@ manifest with the release SHA and executable path. The presence of that manifest
 in the installation directory is sufficient for automatic discovery: no manual
 approval, tool catalog maintenance, or Watchtower configuration is required.
 
-For diagnostics, run `python3 -m gway_agent_ops.mcp_manifest --release
-~/.local/share/gway-agent-ops/releases/<SHA>` against the verified release.
-A repository checkout alone does not register a provider.
+Inspect a pinned installation or the base fields expected in the active registry:
+
+```sh
+release="$HOME/.local/share/gway-agent-ops/releases/$APPROVED_SHA"
+python3 -m gway_agent_ops.mcp_manifest --release "$release"
+python3 -m gway_agent_ops.mcp_manifest --release "$release" --active
+```
+
+The first command reports the immutable executable. The second requires
+`current` to resolve to that release and reports the stable launcher in both
+`executable` and `argv`. Both commands are read-only. Neither inspects the
+root-owned manifest, includes its broker pin or proves live MCP health.
+
+Installation and declaration refresh share a local Ansible publisher. An ordinary
+checkout preserves the broker pin. A guarded refresh requires the approved target
+checkout, the prior manifest checksum and live verification of the active SHA.
+Reconciliation independently opens a new MCP session and checks initialization
+and ping against the active revision.
 
 ## Repository-agnostic AgentOps issue handling (#75; pending acceptance)
 
