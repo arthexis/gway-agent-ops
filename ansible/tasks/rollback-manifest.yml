@@ -1,0 +1,23 @@
+---
+- name: Restore previous manifest atomically
+  ansible.builtin.copy:
+    src: "{{ rollback_snapshot.path }}"
+    dest: "{{ agentops_manifest_path }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0644'
+  when: existing_manifest.stat.exists | default(false)
+- name: Remove restored rollback snapshot
+  ansible.builtin.file:
+    path: "{{ rollback_snapshot.path }}"
+    state: absent
+  when: existing_manifest.stat.exists | default(false)
+- name: Remove new manifest if no previous state existed
+  ansible.builtin.file:
+    path: "{{ agentops_manifest_path }}"
+    state: absent
+  when: not (existing_manifest.stat.exists | default(false))
+- name: Fail closed after rollback
+  ansible.builtin.fail:
+    msg: AgentOps MCP publication failed; previous manifest restored

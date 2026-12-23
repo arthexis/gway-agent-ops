@@ -10,8 +10,8 @@ import sys
 
 from .release_activation import Activation, REPORT_UNITS, SCHEDULER_UNITS, plan_user_units
 from .release_build import prepare_release
-from .release_policy import approved_input, owner_directory, require_checkout, require_idle
-from .release_publication import PLAYBOOK, publish_mcp as _publish_mcp
+from .release_policy import owner_directory, require_checkout, require_idle
+from .release_publication import publish_mcp as _publish_mcp, verify_playbook
 from .release_retention import format_prune, prune, retention_plan
 from .release_state import (
     HISTORY, LOCK, locked, read_history as _read_history, write_history as _write_history,
@@ -38,12 +38,12 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
         require_checkout(source, sha)
         plan = plan_user_units(source, home, sha)
         if publish_mcp:
-            approved_input(source, sha, PLAYBOOK)
+            verify_playbook(source, sha)
         require_idle()
         with activation.activate(destination, plan, run=run):
             if publish_mcp:
                 require_checkout(source, sha)
-                approved_input(source, sha, PLAYBOOK)
+                verify_playbook(source, sha)
                 options = {"verify_live": True} if verify_live else {}
                 _publish_mcp(source, home, sha, run=run, **options)
 

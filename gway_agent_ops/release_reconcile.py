@@ -9,7 +9,7 @@ import tempfile
 from .release_activation import link_snapshot, probe_cli
 from .release_state import HISTORY, LOCK, locked, read_history, write_history
 from .release_publication import (
-    MANIFEST_DIGEST, PLAYBOOK, broker_declaration, live_probe, provider_fields, publish_mcp,
+    MANIFEST_DIGEST, broker_declaration, live_probe, provider_fields, publish_mcp, verify_playbook,
 )
 from .release_policy import (
     SHA, approved_input, directory_identity as identity, git_text, owner_directory,
@@ -191,7 +191,7 @@ def refresh_declaration(source, sha, previous_sha, target_sha, expected_manifest
             raise ValueError("declaration evidence changed")
         check_target()
         if manifest.get("deployment") != desired:
-            approved_input(checkout, target_sha, PLAYBOOK, run=run)
+            verify_playbook(checkout, target_sha, run=run)
             publish_mcp(checkout, home, sha, run=run, verify_live=True,
                         target_sha=target_sha, expected_manifest_sha256=expected_manifest_sha256)
         actual = json.loads(trusted_manifest(manifest_path))

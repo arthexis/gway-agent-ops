@@ -52,7 +52,8 @@ class CanonicalDeployTests(unittest.TestCase):
         for name in deployment.REPORT_UNITS:
             (reports / name).write_text("[Unit]\nDescription=Owner report fixture\n")
 
-        (self.source / "ansible").mkdir()
+        (self.source / "ansible/tasks").mkdir(parents=True)
+        (self.source / "ansible/tasks/verify.yml").write_text("fixture")
         (self.source / "ansible/publish-mcp.yml").write_text("fixture")
         self.git, sha = self._committed_source()
         (self.releases / self.sha).rename(self.releases / sha)
@@ -422,7 +423,8 @@ class CanonicalDeployTests(unittest.TestCase):
             self.assertFalse((self.root / "current").exists())
 
     def test_hidden_input_changes_block_activation(self):
-        for name in ("systemd/" + deployment.REPORT_UNITS[0], "ansible/publish-mcp.yml"):
+        for name in ("systemd/" + deployment.REPORT_UNITS[0], "ansible/publish-mcp.yml",
+                     "ansible/tasks/verify.yml"):
             self.git("update-index", "--assume-unchanged", name)
             path = self.source / name
             original = path.read_bytes()
@@ -432,6 +434,41 @@ class CanonicalDeployTests(unittest.TestCase):
                 self.install(publish_mcp=True)
             self.assertFalse((self.root / "current").exists())
             path.write_bytes(original)
+
+    def test_task_change_after_preflight_rolls_back_before_sudo(self):
+        task = self.source / "ansible/tasks/verify.yml"
+        self.git("update-index", "--assume-unchanged", "ansible/tasks/verify.yml")
+        initial = self.entry.readlink()
+
+        def change_task(argv, **kwargs):
+            if argv == [str(self.entry), "--version"]:
+                task.write_bytes(b"changed")
+            self.assertNotEqual(argv[0], "sudo")
+            return subprocess.CompletedProcess(argv, 0)
+
+        with self.assertRaisesRegex(ValueError, "differs from approved"):
+            deployment.install(self.source, expected_sha=self.sha, home=self.home,
+                               publish_mcp=True, verify_live=True, run=change_task)
+        self.assertEqual(self.entry.readlink(), initial)
+        self.assertFalse((self.root / "current").is_symlink())
+        self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_legacy_standalone_playbook_and_untracked_task_directory(self):
+        self.git("rm", "-q", "ansible/tasks/verify.yml")
+        self.git("commit", "-qm", "Standalone playbook")
+        sha = self.git("rev-parse", "HEAD")
+        deployment.verify_playbook(self.source, sha)
+        (self.source / "ansible/tasks").symlink_to(self.source / "systemd")
+        with self.assertRaisesRegex(ValueError, "unsafe publication task"):
+            deployment.verify_playbook(self.source, sha)
+
+    def test_extra_ignored_task_rejected_before_activation(self):
+        (self.source / ".git/info/exclude").write_text("ansible/tasks/extra.yml\n")
+        (self.source / "ansible/tasks/extra.yml").write_bytes(b"ignored")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        with self.assertRaisesRegex(ValueError, "task inventory"):
+            self.install(publish_mcp=True)
+        self.assertFalse((self.root / "current").is_symlink())
 
     def test_rejects_unapproved_revision_before_mutation(self):
         with self.assertRaises(ValueError):

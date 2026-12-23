@@ -23,8 +23,9 @@ checkout. The installer checks AgentOps admission under the owner lock before
 building and again before activation. Pending work and reservations block the
 operation. The checks are snapshots and do not reserve a maintenance window.
 The installer reads systemd inputs from the approved Git blobs and compares
-the publication playbook with its blob before calling Ansible. Declaration-only
-refresh uses the approved target checkout for both runner and playbook.
+the publication playbook and all imported tasks with their Git blobs before
+calling Ansible. Declaration-only refresh uses the approved target checkout
+for both runner and playbook.
 Installation and reconciliation use the same executable checks. The agent CLI
 and broker runner must be regular files executable by their owner. Files and
 their parent directories must belong to the installation user and disallow
@@ -423,9 +424,16 @@ The first command reports the immutable executable. The second requires
 `executable` and `argv`. Both commands are read-only. Neither inspects the
 root-owned manifest, includes its broker pin or proves live MCP health.
 
-Installation and declaration refresh share a local Ansible publisher. An ordinary
-checkout preserves the broker pin. A guarded refresh requires the approved target
-checkout, the prior manifest checksum and live verification of the active SHA.
+Installation and declaration refresh share one local Ansible entry point,
+`ansible/publish-mcp.yml`. It statically imports release and broker validation,
+manifest inspection, snapshot preparation, publication, live verification and
+rollback from `ansible/tasks/`. Keep that directory flat and limited to tracked
+tasks. The installer checks its inventory and contents before activation and
+again before publication. A declaration refresh checks the approved broker
+target. Older standalone playbooks have no task directory.
+
+An ordinary checkout preserves the broker pin. A guarded refresh requires the
+approved target checkout, the prior manifest checksum and live verification of the active SHA.
 Reconciliation independently opens a new MCP session and checks initialization
 and ping against the active revision.
 
