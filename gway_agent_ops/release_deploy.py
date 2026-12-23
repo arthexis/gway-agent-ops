@@ -23,6 +23,42 @@ HISTORY = "verified-releases.json"
 LOCK = ".deploy.lock"
 
 
+def require_idle():
+    from .admission_status import status
+    result = status()
+    if (result.get("state") != "idle" or result.get("active_count") != 0
+            or any(result.get(key) for key in ("reservations", "explicit_submissions",
+                "repository_leases", "external_writers", "quota_suspensions",
+                "retained_resume_reservations"))):
+        raise ValueError("admission not idle")
+
+
+def require_checkout(source, sha, *, run=subprocess.run):
+    """Check the approved revision and all tracked and untracked changes."""
+    if not SHA.fullmatch(sha or ""):
+        raise ValueError("full approved source SHA required")
+
+    def git(*args):
+        return run(["git", "-C", str(source), *args], capture_output=True,
+                   text=True, check=True, timeout=20).stdout.strip()
+
+    if (git("rev-parse", "--verify", "HEAD") != sha
+            or git("status", "--porcelain", "--untracked-files=all")):
+        raise ValueError("unapproved or dirty deployment checkout")
+
+
+def approved_input(source, sha, relative, *, run=subprocess.run):
+    """Check the exact bytes even when Git status hides a local modification."""
+    path = source / relative
+    if path.resolve(strict=True) != path or not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("unsafe deployment input")
+    committed = run(["git", "-C", str(source), "cat-file", "blob", f"{sha}:{relative}"],
+                    capture_output=True, check=True, timeout=20).stdout
+    if path.read_bytes() != committed:
+        raise ValueError("deployment input differs from approved revision")
+    return committed
+
+
 def _directory(path):
     info = path.lstat()
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
@@ -179,7 +215,7 @@ def _unit_snapshot(path):
     return path.read_bytes(), stat.S_IMODE(info.st_mode)
 
 
-def _plan_user_units(source, home):
+def _plan_user_units(source, home, sha):
     """Validate every template/destination before publishing any unit."""
     root = home / ".config"
     for child in (root, root / "systemd", root / "systemd/user"):
@@ -196,7 +232,7 @@ def _plan_user_units(source, home):
             if not stat.S_ISREG(info.st_mode) or info.st_size > 8192:
                 raise ValueError("invalid user unit template")
             dest = root / "systemd/user" / name
-            plan[dest] = (_unit_snapshot(dest), template.read_bytes())
+            plan[dest] = (_unit_snapshot(dest), approved_input(source, sha, f"{folder}/{name}"))
     return plan
 
 
@@ -220,9 +256,8 @@ def _write_unit(dest, data, mode=0o600):
 
 
 @contextmanager
-def _user_unit_transaction(source, home):
+def _user_unit_transaction(plan):
     """Stage scheduler and report units without enabling or starting services."""
-    plan = _plan_user_units(source, home)
     try:
         for dest, (prior, data) in plan.items():
             if _unit_snapshot(dest) != prior:
@@ -299,11 +334,10 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
     home = Path(home) if home is not None else Path.home()
     if os.geteuid() == 0:
         raise ValueError("do not deploy Agent Ops as root")
-    sha = subprocess.check_output(
-        ["git", "-C", str(source), "rev-parse", "HEAD"], text=True, timeout=20).strip().lower()
-    if not SHA.fullmatch(sha) or (expected_sha is not None and sha != expected_sha.lower()):
-        raise ValueError("source SHA is not the approved revision")
+    sha = (expected_sha or "").lower()
+    require_checkout(source, sha)
     with locked(home) as root:
+        require_idle()
         releases = root / "releases"
         releases.mkdir(mode=0o700, exist_ok=True)
         _directory(releases)
@@ -348,13 +382,18 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
         # Capture identity before publication so no further acceptance check can
         # fail after both the provider and the active release have been committed.
         identity = destination.stat()
+        require_checkout(source, sha)
+        plan = _plan_user_units(source, home, sha)
+        if publish_mcp:
+            approved_input(source, sha, "ansible/publish-mcp.yml")
+        require_idle()
         try:
             if old != destination:
                 _switch(entry, exe)
             if entry.resolve(strict=True) != exe:
                 raise ValueError("installed activation mismatch")
             _probe(entry, run=run)
-            with _user_unit_transaction(source, home):
+            with _user_unit_transaction(plan):
                 if old is not None and old != destination:
                     _switch(previous, old)
                 if current.resolve() != destination or not current.is_symlink():
@@ -363,6 +402,8 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
                     # Ansible restores its manifest on a verification failure.
                     # Keep the owner lock held while restoring pointers and units.
                     options = {"verify_live": True} if verify_live else {}
+                    require_checkout(source, sha)
+                    approved_input(source, sha, "ansible/publish-mcp.yml")
                     _publish_mcp(source, home, sha, run=run, **options)
         except BaseException:
             _restore_links(snapshot)
