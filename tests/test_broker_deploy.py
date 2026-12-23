@@ -24,12 +24,22 @@ def test_pinned_runner_rejects_wrong_revision_and_dirty_checkout(tmp_path):
     assert subprocess.run([str(checkout/"broker-deploy.sh")], env=env).returncode == 2
 
 def test_publication_preserves_pin_and_rolls_back():
-    text = (ROOT / "ansible/publish-mcp.yml").read_text()
-    assert "broker_declaration" in text
-    assert "previous_manifest" in text
-    assert "rescue:" in text
-    assert "Restore previous manifest atomically" in text
-    assert ".get('deployment', {}) == broker_declaration" in text
+    ansible = ROOT / "ansible"
+    playbook = (ansible / "publish-mcp.yml").read_text()
+    before, transaction = playbook.split("      block:", 1)
+    publish, rescue = transaction.split("      rescue:", 1)
+    assert "ansible.builtin.import_tasks: tasks/inspect-manifest.yml" in before
+    assert "ansible.builtin.import_tasks: tasks/publish-manifest.yml" in publish
+    assert "ansible.builtin.import_tasks: tasks/verify-live-mcp.yml" in publish
+    assert "ansible.builtin.import_tasks: tasks/rollback-manifest.yml" in rescue
+    inspection = (ansible / "tasks/inspect-manifest.yml").read_text()
+    assert "broker_declaration" in inspection
+    assert "previous_manifest" in inspection
+    rollback = (ansible / "tasks/rollback-manifest.yml").read_text()
+    assert "Restore previous manifest atomically" in rollback
+    publication = (ansible / "tasks/publish-manifest.yml").read_text()
+    assert ".get('deployment', {}) == broker_declaration" in publication
+
 
 def test_runner_uses_fixed_deploy_command(tmp_path):
     sha = "a" * 40
