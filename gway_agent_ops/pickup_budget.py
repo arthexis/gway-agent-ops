@@ -12,7 +12,7 @@ import time
 from .contracts import budget_window, unavailable_budget
 from .runtime import resolve_codex_binary, runtime_context
 from .app_server_transport import Wire, _rpc, initialize, diagnostic_reason
-from .quota_authority import assess, account_matches
+from .quota_authority import assess, account_matches, SUPPORTED_PLANS, WEEKLY_ONLY_PLANS
 
 MAX_BYTES = 1024 * 1024
 TIMEOUT_SECONDS = 15
@@ -25,7 +25,7 @@ def _unavailable():
 def parse_limits(result, *, observed):
     """Decode a full read only. Never fill gaps from notifications or logs."""
     limits = result.get("rateLimits") if isinstance(result, dict) else None
-    if not isinstance(limits, dict) or limits.get("planType") not in ("plus", "pro"):
+    if not isinstance(limits, dict) or limits.get("planType") not in SUPPORTED_PLANS:
         return _unavailable()
     plan = limits["planType"]
     values = _unavailable()
@@ -40,7 +40,7 @@ def parse_limits(result, *, observed):
                 return _unavailable()
             seen.add(minutes)
             name = {300: "five_hour", 10080: "weekly"}[minutes]
-            if plan == "pro" and name == "five_hour":
+            if plan in WEEKLY_ONLY_PLANS and name == "five_hour":
                 return _unavailable()
             used, reset = raw["usedPercent"], raw["resetsAt"]
             if (type(used) not in (int, float) or not 0 <= used <= 100

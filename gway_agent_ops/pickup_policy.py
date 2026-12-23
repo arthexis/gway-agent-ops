@@ -9,6 +9,8 @@ from datetime import datetime, timedelta, timezone
 import math
 import re
 
+from .quota_authority import WEEKLY_ONLY_PLANS
+
 NODE = re.compile(r"gway-[0-9]{3}", re.ASCII)
 HOLD = "on-hold"
 OWNER = "arthexis"
@@ -94,7 +96,7 @@ def applicable_windows(budget):
     if (weekly.get("applicable") is not True
             or weekly.get("source") != "codex_app_server_rate_limits"):
         return ()
-    if plan == "pro" and short.get("applicable") is False and short.get("available") is False:
+    if plan in WEEKLY_ONLY_PLANS and short.get("applicable") is False and short.get("available") is False:
         if all(short.get(k) is None for k in ("remaining_percent", "resets_at", "observed_at", "source")):
             return ("weekly",)
     if (plan == "plus" and short.get("applicable") is True

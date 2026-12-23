@@ -120,3 +120,21 @@ def test_runtime_home_takes_precedence(tmp_path, monkeypatch):
     from gway_agent_ops import runtime
     monkeypatch.setattr(runtime, "runtime_context", lambda: {"codex_home": str(tmp_path)})
     assert codex_budget._sessions(None) == tmp_path / "sessions"
+
+
+def test_prolite_001_weekly_primary(probe):
+    bucket = dict(pro(), planType="prolite", spendControlReached=False)
+    result = probe(bucket, rateLimitsByLimitId={"codex": bucket})
+    now = datetime.now(timezone.utc)
+    assert result["authority"]["plan"] == "prolite"
+    assert result["authority"]["observed_window_minutes"] == [10080]
+    assert quota_probe.classify(result, now=now) == "eligible"
+    data = result["budgets"]
+    assert data["five_hour"]["applicable"] is False
+    assert data["five_hour"]["remaining_percent"] is None
+    assert estimate(data, now=now, normal_weekly_per_hour=0.5,
+                    task_weekly_percent=2, task_minutes=15)["spare"]
+    assert probe(bucket, ordinaryUsageAllowed=False)["reason"] == "ordinary_usage_denied"
+    for invalid in (dict(bucket, primary=None), dict(bucket, secondary=window(300)),
+                    dict(bucket, planType="prolite_unknown"), dict(bucket, primary=window(used=100))):
+        assert budget_decision(probe(invalid)["budgets"], now=datetime.now(timezone.utc)) != "eligible"

@@ -172,7 +172,7 @@ Inspect the sanitized server version (null when unavailable), account match,
 bucket, plan, observed durations, applicable windows and ordinary usage
 controls. The supported fixture contract requires explicit `planType` on
 the Codex bucket. Plus requires 300 and 10080 minutes in either order.
-Pro requires a single 10080-minute window. A non-applicable window has
+Pro and Pro Lite (`prolite` on Codex 0.179.0) require a single 10080-minute window. A non-applicable window has
 `applicable=false`, `available=false` and null percentage and reset.
 Missing entitlement, conflicting evidence and unknown durations defer work.
 An exhausted or expired window needs fresh positive evidence. Credit balances
@@ -857,7 +857,7 @@ fields (`normal_weekly_per_hour`, `task_weekly_percent`,
 `task_five_hour_percent`, `task_minutes`, `weekly_reserve`, and
 `five_hour_reserve`). Supply it with `agent spare-budget --profile PATH --json`.
 Do not combine a profile with individual estimate flags.
-Weekly-only profiles can omit both five-hour fields. A verified Pro read
+Weekly-only profiles can omit both five-hour fields. A verified Pro or Pro Lite read
 uses only the weekly reserve and reset and skips the short-window scenario.
 Plus still requires both task costs.
 
