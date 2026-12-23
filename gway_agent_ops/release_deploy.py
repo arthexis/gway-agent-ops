@@ -67,13 +67,14 @@ def _read_history(root):
     if path.stat().st_size > 65536:
         raise ValueError("verification history too large")
     data = json.loads(path.read_text())
-    if data.get("schema") != 1 or not isinstance(data.get("verified"), list):
+    if not isinstance(data, dict) or data.get("schema") != 1 or not isinstance(data.get("verified"), list):
         raise ValueError("invalid verification history")
     records = data["verified"]
     if len(records) > 32:
         raise ValueError("verification history too large")
     for item in records:
-        if (not isinstance(item, dict) or not SHA.fullmatch(str(item.get("sha", "")))
+        if (not isinstance(item, dict) or not isinstance(item.get("sha"), str)
+                or not SHA.fullmatch(item["sha"])
                 or not isinstance(item.get("identity"), list) or len(item["identity"]) != 2
                 or any(type(value) is not int for value in item["identity"])):
             raise ValueError("invalid verification entry")
@@ -366,18 +367,80 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
         except BaseException:
             _restore_links(snapshot)
             raise
-        history = [row for row in history if row["sha"] != sha]
-        history.append({"sha": sha, "identity": [identity.st_dev, identity.st_ino]})
+        record = {"sha": sha, "identity": [identity.st_dev, identity.st_ino]}
+        # A repeat with the same verified identity needs no additional write.
         try:
-            _write_history(root, history)
-        except OSError:
-            print("Agent Ops: verification history unavailable; retention remains blocked",
-                  file=sys.stderr)
-        receipt = {"installed_sha": sha, "active": str(destination), "prune_enabled": True}
+            if not history or any(history[-1][key] != value for key, value in record.items()):
+                _write_history(root, [row for row in history if row["sha"] != sha] + [record])
+            enabled = not _retention_plan(root, home)["errors"]
+        except (OSError, ValueError, RuntimeError, RecursionError):
+            # Publication is already committed. Never roll it back for retention.
+            enabled = False
+            print("Agent Ops: retention evidence unavailable", file=sys.stderr)
+        receipt = {"installed_sha": sha, "active": str(destination), "prune_enabled": enabled}
         if verify_live:
             receipt["live_mcp_sha"] = sha
         return receipt
 
+
+
+def _retention_inventory(root, home):
+    releases = root / "releases"
+    _directory(releases)
+    current = _release_for(root / "current", releases)
+    previous = _release_for(root / "previous", releases)
+    entry = _release_for(home / ".local/bin/agent", releases)
+    if current is None or entry is None:
+        raise ValueError("missing active Agent Ops pointer")
+    records = _read_history(root)
+    verified = {row["sha"]: row["identity"] for row in records}
+    if len(verified) != len(records):
+        raise ValueError("ambiguous verification history")
+    if (entry != current or entry / "bin/agent" != (home / ".local/bin/agent").resolve(strict=True)
+            or not records or records[-1]["sha"] != current.name):
+        raise ValueError("active release lacks current verification")
+    protected = {current, previous, entry} - {None}
+    names = sorted(releases.iterdir())
+    if len(names) > 4096:
+        raise ValueError("release inventory too large")
+    candidates = []
+    legacy = []
+    saved = []
+    for path in names:
+        if not SHA.fullmatch(path.name):
+            legacy.append(path.name)
+            continue
+        info = _directory(path)
+        identity = [info.st_dev, info.st_ino]
+        if verified.get(path.name) != identity:
+            if path in protected:
+                raise ValueError("unverified activation or rollback release")
+            saved.append({"name": path.name, "reasons": ["unverified"]})
+        elif path in protected:
+            saved.append({"name": path.name, "reasons": [
+                reason for reason, target in (("current", current), ("previous", previous),
+                                              ("cli", entry)) if target == path]})
+        else:
+            candidates.append({"name": path.name, "identity": identity})
+    return saved, candidates, legacy
+
+
+def _retention_plan(root, home, limit=64):
+    """Evaluate persisted evidence under the owner lock, including for receipts."""
+    errors = []
+    try:
+        saved, candidates, legacy = _retention_inventory(root, home)
+    except (OSError, ValueError, RuntimeError, RecursionError) as exc:
+        saved, candidates, legacy = [], [], []
+        errors.append(f"cannot verify retention inventory: {exc}")
+    if legacy:
+        errors.append("unrecognized release entries present")
+    if len(candidates) > limit or not shutil.rmtree.avoids_symlink_attacks:
+        errors.append("unsafe or excessive deletion candidates")
+    return {"owner": "gway-agent-ops", "root": str(root),
+            "status": "blocked" if errors else "candidates_ready",
+            "protected": saved, "candidates": candidates, "legacy": legacy,
+            "errors": errors}
 
 
 def prune(*, home=None, apply=False, limit=64):
@@ -387,46 +450,14 @@ def prune(*, home=None, apply=False, limit=64):
         raise ValueError("do not prune Agent Ops as root")
     with locked(home) as root:
         releases = root / "releases"
-        _directory(releases)
-        current = _release_for(root / "current", releases)
-        previous = _release_for(root / "previous", releases)
-        entry = _release_for(home / ".local/bin/agent", releases)
-        if current is None or entry is None:
-            raise ValueError("missing active Agent Ops pointer")
-        protected = {current, previous, entry} - {None}
-        names = sorted(releases.iterdir())
-        if len(names) > 4096:
-            raise ValueError("release inventory too large")
-        candidates = []
-        legacy = []
-        saved = []
-        for path in names:
-            if not SHA.fullmatch(path.name):
-                legacy.append(path.name)
-                continue
-            info = _directory(path)
-            if path in protected:
-                saved.append({"name": path.name, "reasons": [
-                    reason for reason, target in (("current", current), ("previous", previous),
-                                                  ("cli", entry)) if target == path]})
-            else:
-                candidates.append({"name": path.name, "identity": [info.st_dev, info.st_ino]})
-        report = {"owner": "gway-agent-ops", "root": str(root),
-                  "status": "blocked" if legacy else "candidates_ready",
-                  "dry_run": not apply, "protected": saved,
-                  "candidates": candidates, "legacy": legacy,
-                  "errors": ["unrecognized release entries present"] if legacy else []}
+        report = _retention_plan(root, home, limit)
+        report["dry_run"] = not apply
         if not apply:
             return report
-        report["deleted"] = []
-        report["skipped"] = []
+        report.update(deleted=[], skipped=[])
         if report["errors"]:
             return report
-        if len(candidates) > limit or not shutil.rmtree.avoids_symlink_attacks:
-            report["errors"].append("unsafe or excessive deletion candidates")
-            report["status"] = "blocked"
-            return report
-        for item in candidates:
+        for item in report["candidates"]:
             path = releases / item["name"]
             # Verify pointer state again immediately before each removal.
             if any(_release_for(link, releases) == path for link in
@@ -472,9 +503,10 @@ def format_prune(report):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Canonical Agent Ops appliance installation")
+    parser = argparse.ArgumentParser(allow_abbrev=False, description="Canonical Agent Ops appliance installation")
     parser.add_argument("--source", type=Path, default=Path.cwd())
     parser.add_argument("--expected-sha")
+    parser.add_argument("--appliance", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--publish-mcp", action="store_true")
     parser.add_argument("--verify-live-mcp", action="store_true")
     parser.add_argument("--prune", action="store_true")
@@ -508,8 +540,8 @@ def main(argv=None):
         elif args.expected_previous_sha or args.commit_evidence:
             parser.error("reconciliation options require --reconcile")
         elif args.prune:
-            if args.verify_live_mcp:
-                parser.error("live MCP verification is install-only")
+            if args.verify_live_mcp or args.publish_mcp or args.expected_sha is not None:
+                parser.error("installation options cannot be used with --prune")
             result = prune(apply=args.apply)
             print(json.dumps(result, indent=2, sort_keys=True) if args.json else format_prune(result))
             if result["errors"]:
@@ -518,8 +550,8 @@ def main(argv=None):
             if args.apply or args.dry_run or args.json:
                 parser.error("prune-specific options require --prune")
             print(json.dumps(install(args.source, expected_sha=args.expected_sha,
-                                     publish_mcp=args.publish_mcp,
-                                     verify_live=args.verify_live_mcp), sort_keys=True))
+                                     publish_mcp=args.appliance or args.publish_mcp,
+                                     verify_live=args.appliance or args.verify_live_mcp), sort_keys=True))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.exit(1, "Agent Ops installation refused: " + type(exc).__name__ + "\n")
 
