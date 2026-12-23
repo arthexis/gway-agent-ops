@@ -2,12 +2,14 @@
 import hashlib
 import json
 import os
-import re
 from pathlib import Path
 import stat
 import subprocess
 import tempfile
 from . import release_deploy as deploy
+from .release_publication import (
+    MANIFEST_DIGEST, PLAYBOOK, broker_declaration, live_probe, provider_fields, publish_mcp,
+)
 from .release_policy import (
     SHA, approved_input, directory_identity as identity, git_text, owner_directory,
     owner_executable, private_file, release_for, require_checkout, require_idle,
@@ -21,26 +23,6 @@ def trusted_manifest(path):
             or info.st_mode & 0o022 or info.st_nlink != 1 or info.st_size > 65536):
         raise ValueError("untrusted provider manifest")
     return path.read_bytes()
-
-
-def live_probe(executable, sha, *, run):
-    messages = [
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": "2025-03-26", "capabilities": {},
-            "clientInfo": {"name": "agentops-reconcile", "version": "1"}}},
-        {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        {"jsonrpc": "2.0", "id": 2, "method": "ping"},
-    ]
-    result = run([str(executable)], input="\n".join(map(json.dumps, messages)) + "\n",
-                 env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())},
-                 capture_output=True, text=True, timeout=10, check=True)
-    hello, ping = map(json.loads, result.stdout.splitlines())
-    if (hello.get("jsonrpc") != "2.0" or hello.get("id") != 1 or "error" in hello
-            or hello.get("result", {}).get("protocolVersion") != "2025-03-26"
-            or hello.get("result", {}).get("serverInfo", {}).get("name") != "gway-agent-ops"
-            or hello.get("result", {}).get("serverInfo", {}).get("releaseSha") != sha
-            or ping != {"jsonrpc": "2.0", "id": 2, "result": {}}):
-        raise ValueError("live MCP revision mismatch")
 
 
 def evidence(root, home, sha, previous_sha, manifest_path):
@@ -65,11 +47,10 @@ def evidence(root, home, sha, previous_sha, manifest_path):
         raise ValueError("conflicting verification history")
     raw = trusted_manifest(manifest_path)
     manifest = json.loads(raw)
-    executable = root / "current/bin/agent-mcp"
-    if (manifest.get("source_id") != "agentops" or manifest.get("revision") != sha
-            or manifest.get("executable") != str(executable)
-            or manifest.get("argv") != [str(executable)]):
+    expected = provider_fields(root / "current", sha)
+    if not isinstance(manifest, dict) or any(manifest.get(k) != v for k, v in expected.items()):
         raise ValueError("active provider manifest mismatch")
+    executable = Path(expected["executable"])
     binaries = {}
     for binary in (current / "bin/agent", current / "bin/agent-mcp", previous / "bin/agent"):
         info = owner_executable(binary)
@@ -162,7 +143,7 @@ def refresh_declaration(source, sha, previous_sha, target_sha, expected_manifest
     if (os.geteuid() == 0 or not all(SHA.fullmatch(x or "") for x in
             (sha, previous_sha, target_sha))
             or not isinstance(expected_manifest_sha256, str)
-            or not re.fullmatch(r"[0-9a-f]{64}", expected_manifest_sha256)):
+            or not MANIFEST_DIGEST.fullmatch(expected_manifest_sha256)):
         raise ValueError("owner and exact declaration approval required")
     home = Path(home) if home is not None else Path.home()
     root = home / ".local/share/gway-agent-ops"
@@ -176,14 +157,13 @@ def refresh_declaration(source, sha, previous_sha, target_sha, expected_manifest
         if hashlib.sha256(trusted_manifest(manifest_path)).hexdigest() != expected_manifest_sha256:
             raise ValueError("manifest changed")
         old_declaration = manifest.get("deployment", {})
-        old = old_declaration.get("revision")
-        if not SHA.fullmatch(old or ""):
-            raise ValueError("missing existing declaration")
-        old_checkout = root / "checkouts" / old
-        if old_declaration != {"schema": 1, "revision": old, "checkout": str(old_checkout),
-                               "runner": str(old_checkout / "broker-deploy.sh")}:
+        if not isinstance(old_declaration, dict):
             raise ValueError("unsafe existing declaration")
-        checkout = root / "checkouts" / target_sha
+        old = old_declaration.get("revision")
+        if old_declaration != broker_declaration(root, old):
+            raise ValueError("unsafe existing declaration")
+        desired = broker_declaration(root, target_sha)
+        checkout = Path(desired["checkout"])
         owner_directory(checkout.parent)
         runner = checkout / "broker-deploy.sh"
 
@@ -209,17 +189,10 @@ def refresh_declaration(source, sha, previous_sha, target_sha, expected_manifest
         if evidence(root, home, sha, previous_sha, manifest_path)[0] != facts:
             raise ValueError("declaration evidence changed")
         check_target()
-        desired = {"schema": 1, "checkout": str(checkout), "runner": str(runner),
-                   "revision": target_sha}
         if manifest.get("deployment") != desired:
-            approved_input(checkout, target_sha, "ansible/publish-mcp.yml", run=run)
-            run(["sudo", "-n", "ansible-playbook", "-i", "localhost,", "-c", "local",
-                 str(checkout / "ansible/publish-mcp.yml"),
-                 "-e", "agentops_revision=" + sha,
-                 "-e", "agentops_deployment_checkout=" + str(checkout),
-                 "-e", "agentops_deployment_revision=" + target_sha,
-                 "-e", "agentops_expected_manifest_sha256=" + expected_manifest_sha256,
-                 "-e", "agentops_verify_live_mcp=true"], check=True, timeout=120)
+            approved_input(checkout, target_sha, PLAYBOOK, run=run)
+            publish_mcp(checkout, home, sha, run=run, verify_live=True,
+                        target_sha=target_sha, expected_manifest_sha256=expected_manifest_sha256)
         actual = json.loads(trusted_manifest(manifest_path))
         if actual != {**manifest, "deployment": desired}:
             raise ValueError("declaration readback mismatch")

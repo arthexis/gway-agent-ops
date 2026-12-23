@@ -17,6 +17,7 @@ import tarfile
 import tempfile
 import uuid
 
+from .release_publication import PLAYBOOK, publish_mcp as _publish_mcp
 from .release_policy import (
     SHA, approved_input, directory_identity, owner_directory, owner_executable,
     private_file, release_for, require_checkout, require_idle, require_private_file,
@@ -111,20 +112,6 @@ def _restore_links(snapshot):
             failed = True
     if failed:
         raise RuntimeError("Agent Ops release pointer rollback could not be confirmed")
-
-
-def _publish_mcp(source, home, sha, *, run=subprocess.run, verify_live=False):
-    """Use the existing root-managed manifest publisher, not a second installer."""
-    argv = ["sudo", "-n", "ansible-playbook", "-i", "localhost,", "-c", "local",
-            str(source / "ansible/publish-mcp.yml"), "-e", "agentops_revision=" + sha]
-    if source == home / ".local/share/gway-agent-ops/checkouts" / sha:
-        argv.extend(["-e", "agentops_deployment_checkout=" + str(source),
-                     "-e", "agentops_deployment_revision=" + sha])
-    if verify_live:
-        argv.extend(["-e", "agentops_verify_live_mcp=true"])
-        run(argv, check=True, timeout=120, stdout=sys.stderr)
-    else:
-        run(argv, check=True, timeout=120)
 
 
 def _probe(link, *, run=subprocess.run):
@@ -315,7 +302,7 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
         require_checkout(source, sha)
         plan = _plan_user_units(source, home, sha)
         if publish_mcp:
-            approved_input(source, sha, "ansible/publish-mcp.yml")
+            approved_input(source, sha, PLAYBOOK)
         require_idle()
         try:
             if old != destination:
@@ -333,7 +320,7 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
                     # Keep the owner lock held while restoring pointers and units.
                     options = {"verify_live": True} if verify_live else {}
                     require_checkout(source, sha)
-                    approved_input(source, sha, "ansible/publish-mcp.yml")
+                    approved_input(source, sha, PLAYBOOK)
                     _publish_mcp(source, home, sha, run=run, **options)
         except BaseException:
             _restore_links(snapshot)
