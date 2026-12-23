@@ -8,7 +8,7 @@ from .dispatch import DEFAULT_STATE, _private_directory, timestamp
 from .adaptive_budget import context_id
 from .runtime import runtime_context
 from .pickup_budget import read_live_budgets_diagnostic
-from .pickup_policy import budget_decision
+from .pickup_policy import applicable_windows, budget_decision
 
 FILE="quota-probe.json"
 OUTCOMES=("eligible","denied","unknown")
@@ -35,9 +35,12 @@ def classify(diagnostic, *, now):
     budgets=diagnostic.get("budgets")
     if type(budgets) is not dict or set(budgets)!={"five_hour","weekly"}:
         return "unknown"
-    if any(type(v) is not dict or v.get("source")!="codex_app_server_rate_limits" for v in budgets.values()):
+    if any(type(v) is not dict for v in budgets.values()):
         return "unknown"
-    if budgets["five_hour"].get("observed_at") != budgets["weekly"].get("observed_at"):
+    windows = applicable_windows(budgets)
+    if (not windows or authority.get("plan") != budgets["weekly"].get("plan")
+            or authority.get("applicable_windows") != list(windows)
+            or any(budgets[k].get("source") != "codex_app_server_rate_limits" for k in windows)):
         return "unknown"
     decision=budget_decision(budgets,now=now,max_age=timedelta(seconds=30))
     return {"eligible":"eligible","budget_exhausted":"denied"}.get(decision,"unknown")

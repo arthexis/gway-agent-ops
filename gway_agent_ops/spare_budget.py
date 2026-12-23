@@ -20,29 +20,43 @@ def estimate(budget, *, now, normal_weekly_per_hour=None,
     if status != "eligible":
         result["reason"] = status
         return result
-    estimates = (normal_weekly_per_hour, task_weekly_percent,
-                 task_five_hour_percent, task_minutes)
+    has_short = budget["five_hour"].get("applicable") is not False
+    estimates = (normal_weekly_per_hour, task_weekly_percent, task_minutes)
+    if has_short:
+        estimates += (task_five_hour_percent,)
     if any(x is None for x in estimates):
         result["reason"] = "calibration_required"
         return result
-    numbers = estimates + (weekly_reserve, five_hour_reserve)
+    numbers = estimates + ((weekly_reserve, five_hour_reserve) if has_short else (weekly_reserve,))
     if any(type(x) not in (int, float) or not math.isfinite(x) or x < 0
            for x in numbers):
         raise ValueError("invalid_estimate")
-    if (not task_weekly_percent or not task_five_hour_percent or not task_minutes
-            or weekly_reserve > 100 or five_hour_reserve > 100):
+    if (not task_weekly_percent or (has_short and not task_five_hour_percent) or not task_minutes
+            or weekly_reserve > 100 or (has_short and five_hour_reserve > 100)):
         raise ValueError("invalid_estimate")
     weekly = budget["weekly"]
     short = budget["five_hour"]
     weekly_reset = _instant(weekly["resets_at"])
-    short_reset = _instant(short["resets_at"])
+    short_reset = _instant(short["resets_at"]) if has_short else None
     hours = (weekly_reset - now).total_seconds() / 3600
-    short_hours = (short_reset - now).total_seconds() / 3600
-    if hours > 168 or short_hours > 5:
+    short_hours = (short_reset - now).total_seconds() / 3600 if has_short else None
+    if hours > 168 or (has_short and short_hours > 5):
         result["reason"] = "invalid_reset_horizon"
         return result
     normal = normal_weekly_per_hour * hours
     surplus = weekly["remaining_percent"] - normal - weekly_reserve
+    result.update(weekly_hours_to_reset=hours, forecast_normal_weekly_percent=normal,
+                  estimated_expiring_weekly_percent=max(0, surplus),
+                  weekly_task_percent=task_weekly_percent, weekly_reserve_percent=weekly_reserve,
+                  task_minutes=task_minutes)
+    if not has_short:
+        if now + timedelta(minutes=task_minutes) >= weekly_reset:
+            result["reason"] = "task_crosses_reset"
+        elif surplus < task_weekly_percent:
+            result["reason"] = "weekly_surplus_insufficient"
+        else:
+            result.update(spare=True, reason="estimated_surplus")
+        return result
     # Scenario only: later windows start full, last five hours, and allow
     # sequential tasks. Actual reset timing and headroom must be reobserved.
     def slots(minutes, remaining):
@@ -58,14 +72,8 @@ def estimate(budget, *, now, normal_weekly_per_hour=None,
         start = end
     future_capacity = future_slots * task_weekly_percent
     current_capacity = current_slots * task_weekly_percent
-    result.update({"weekly_hours_to_reset": hours,
-                   "forecast_normal_weekly_percent": normal,
-                   "estimated_expiring_weekly_percent": max(0, surplus),
-                   "weekly_task_percent": task_weekly_percent,
-                   "five_hour_task_percent": task_five_hour_percent,
-                   "weekly_reserve_percent": weekly_reserve,
+    result.update({"five_hour_task_percent": task_five_hour_percent,
                    "five_hour_reserve_percent": five_hour_reserve,
-                   "task_minutes": task_minutes,
                    "scenario_current_task_slots": current_slots,
                    "scenario_future_task_slots": future_slots,
                    "scenario_current_weekly_capacity_percent": current_capacity,

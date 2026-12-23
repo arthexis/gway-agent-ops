@@ -53,7 +53,7 @@ def test_untrusted_issue():
 
 def budget(percent=50):
     return {window: {"remaining_percent": percent, "available": True,
-                     "observed_at": NOW.isoformat(), "source": "codex_session_rate_limits",
+                     "observed_at": NOW.isoformat(), "plan": "plus", "applicable": True, "source": "codex_app_server_rate_limits",
                      "resets_at": (NOW + timedelta(hours=1)).isoformat()}
             for window in ("five_hour", "weekly")}
 

@@ -14,7 +14,7 @@ NOW = datetime(2026, 11, 27, 12, tzinfo=timezone.utc)
 
 def budget(short=80, weekly=60, short_hours=4, weekly_hours=24):
     def window(percent, hours):
-        return {"available": True, "source": "test", "remaining_percent": percent,
+        return {"available": True, "plan": "plus", "applicable": True, "source": "codex_app_server_rate_limits", "remaining_percent": percent,
                 "observed_at": NOW.isoformat(),
                 "resets_at": (NOW + timedelta(hours=hours)).isoformat()}
     return {"five_hour": window(short, short_hours), "weekly": window(weekly, weekly_hours)}

@@ -157,15 +157,18 @@ def test_before_turn_failure_sends_no_turn_start(tmp_path):
     assert not any(msg.get("method")=="turn/start" for msg in wire.sent)
 
 
-def test_exact_latest_turn_and_authoritative_windows(monkeypatch):
+@pytest.mark.parametrize("plan", ["plus", "pro"])
+def test_exact_latest_turn_and_authoritative_windows(monkeypatch, plan):
     from gway_agent_ops import quota_authority
     now=datetime.now(timezone.utc)
     prior={"thread_id":THREAD,"turn_id":TURN}
     page={"data":[{"id":TURN,"status":"failed","items":[],"itemsView":"notLoaded",
                    "error":{"message":"quota","codexErrorInfo":"usageLimitExceeded"}}]}
-    bucket={"limitId":"codex","primary":{"usedPercent":50,"windowDurationMins":300,
+    bucket={"planType":"plus","limitId":"codex","primary":{"usedPercent":50,"windowDurationMins":300,
              "resetsAt":int(now.timestamp())+600},"secondary":{"usedPercent":10,
              "windowDurationMins":10080,"resetsAt":int(now.timestamp())+600}}
+    if plan == "pro":
+        bucket.update(planType="pro", primary=bucket["secondary"], secondary=None)
     reply={"rateLimits":bucket,"ordinaryUsageAllowed":True}
     monkeypatch.setattr(quota_authority,"account_matches",lambda *a:True)
     with patch.object(q,"_rpc",side_effect=[page,reply]):

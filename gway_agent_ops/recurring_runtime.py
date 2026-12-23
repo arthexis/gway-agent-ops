@@ -14,7 +14,8 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 
 from . import recurring_store
-from .codex_budget import read_budgets
+from .pickup_budget import read_live_budgets
+from .pickup_policy import budget_decision
 from .github_issues import resolve, IssueRejected
 from .nonblocking import submit
 from .observation import observe
@@ -45,15 +46,6 @@ def _fingerprint(issue):
     return hashlib.sha256(json.dumps(
         [issue.get("title"), issue.get("body")],
         ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
-
-
-def _budget_allowed(budget):
-    # Do not infer entitlement from a missing/stale rate-limit report.
-    if type(budget) is not dict:
-        return False
-    return all(isinstance(budget.get(k), dict) and budget[k].get("available") is True
-               and type(budget[k].get("remaining_percent")) in (int, float)
-               and budget[k]["remaining_percent"] > 0 for k in ("five_hour", "weekly"))
 
 
 def discover(repository, *, runner=subprocess.run, cap=MAX_DISCOVERY_ITEMS):
@@ -223,7 +215,7 @@ def _dispatch(definition, issue, *, now, resolver, submitter, observer, path, bu
     from .noninteractive import require_execution_mode
     require_execution_mode(definition.get("execution_mode", "automatic"))
     did, ref, stamp = definition["id"], issue["ref"], _stamp(now)
-    if not _budget_allowed(budget_reader()):
+    if budget_decision(budget_reader(), now=datetime.now(timezone.utc)) != "eligible":
         return {"issue": ref, "state": "budget_deferred"}
     try:
         claim = _claim(definition, issue, now=now, path=path)
@@ -310,7 +302,7 @@ def _record_evaluation(path, definition_id, *, now, error=None):
 
 
 def tick(*, now=None, resolver=resolve, discoverer=discover, submitter=submit,
-         observer=observe, budget_reader=read_budgets, path=None, limit=MAX_DISPATCH):
+         observer=observe, budget_reader=read_live_budgets, path=None, limit=MAX_DISPATCH):
     """Bounded scheduler pass; user-systemd invokes this through schedule-tick."""
     if type(limit) is not int or not 1 <= limit <= MAX_DISPATCH:
         raise ValueError("invalid_recurring_limit")

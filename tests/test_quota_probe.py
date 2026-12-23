@@ -20,10 +20,10 @@ def setup(tmp_path,monkeypatch):
 
 def diagnostic():
     now=datetime.now(timezone.utc)
-    return {"stage":"ok","reason":None,"authority":{"account_match":True,"bucket":"codex",
+    return {"stage":"ok","reason":None,"authority":{"plan":"plus","applicable_windows":["five_hour","weekly"],"account_match":True,"bucket":"codex",
         "ordinary_usage_allowed":True,"spend_control_reached":False,"rate_limit_reached":False},
-        "budgets":{k:budget_window(remaining_percent=50,resets_at=(now+timedelta(hours=1)).isoformat(),
-        observed_at=now.isoformat(),source="codex_app_server_rate_limits") for k in ("five_hour","weekly")}}
+        "budgets":{k:dict(plan="plus", applicable=True, **budget_window(remaining_percent=50,resets_at=(now+timedelta(hours=1)).isoformat(),
+        observed_at=now.isoformat(),source="codex_app_server_rate_limits")) for k in ("five_hour","weekly")}}
 
 def decide(box,state):
     row=next(r for r in box.snapshot() if r.get("kind")=="quota_probe")

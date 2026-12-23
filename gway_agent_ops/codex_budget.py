@@ -1,4 +1,5 @@
 """Read observed Codex quota snapshots without invoking Codex or guessing values."""
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -6,7 +7,26 @@ from pathlib import Path
 from .contracts import budget_window, unavailable_budget
 
 
-def _scan_file(path):
+def _sessions(root):
+    if root is not None:
+        return Path(root)
+    from .runtime import runtime_context
+    try:
+        return Path(runtime_context()["codex_home"]) / "sessions"
+    except (OSError, ValueError):
+        # Legacy status remains informational when no adopted runtime exists.
+        return Path.home() / ".codex" / "sessions"
+
+
+def _account(root):
+    from .adaptive_budget import context_id
+    try:
+        return context_id(runtime=lambda: {"codex_home": root.parent})
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
+
+
+def _scan_file(path, account=None):
     latest = {}
     try:
         with path.open(encoding="utf-8") as stream:
@@ -41,7 +61,17 @@ def _scan_file(path):
                         continue
                 except (AttributeError, ValueError):
                     continue
-                for key, name in (("primary", "five_hour"), ("secondary", "weekly")):
+                if limits.get("limit_id", limits.get("limitId", "codex")) != "codex":
+                    continue
+                aid = limits.get("account_id", limits.get("accountId", payload.get("account_id")))
+                if aid is not None:
+                    if (not isinstance(aid, str) or not aid or len(aid) > 256 or
+                            hashlib.sha256(("gway-agentops-quota-account-v1:" + aid).encode()).hexdigest() != account):
+                        continue
+                elif account is not None:
+                    continue
+                snapshot = {}
+                for key in ("primary", "secondary"):
                     window = limits.get(key)
                     if not isinstance(window, dict):
                         continue
@@ -49,23 +79,27 @@ def _scan_file(path):
                     minutes = window.get("window_minutes")
                     if (type(used) not in (int, float) or not 0 <= used <= 100
                             or type(minutes) not in (int, float)
-                            or (key == "primary" and minutes != 300)
-                            or (key == "secondary" and minutes != 10080)):
+                            or minutes not in (300, 10080)):
                         continue
+                    name = "five_hour" if minutes == 300 else "weekly"
+                    if name in snapshot:
+                        snapshot = {}
+                        break
                     reset = window.get("resets_at")
                     try:
                         reset_at = datetime.fromtimestamp(reset, timezone.utc).isoformat().replace("+00:00", "Z") if type(reset) in (int, float) else None
                     except (OverflowError, ValueError, OSError):
                         reset_at = None
-                    if name not in latest or observed > latest[name][0]:
-                        latest[name] = (observed, 100 - used, reset_at)
+                    snapshot[name] = (observed, 100 - used, reset_at)
+                if snapshot and (not latest or observed > next(iter(latest.values()))[0]):
+                    latest = snapshot
     except (OSError, UnicodeError):
         # Preserve any observations already read, but never index a partial scan.
         return latest, False
     return latest, True
 
 
-def _read_budgets(root, index=None):
+def _read_budgets(root, index=None, account=None):
     result = {"five_hour": unavailable_budget(), "weekly": unavailable_budget()}
     if not root.is_dir():
         return result
@@ -74,16 +108,21 @@ def _read_budgets(root, index=None):
     except OSError:
         return result
     latest = {}
+
+    def scan(path):
+        return _scan_file(path, account)
+
     for path in files:
         try:
             if not path.is_file() or path.stat().st_size > 20 * 1024 * 1024:
                 continue
-            observations = index.observe(path, _scan_file) if index else _scan_file(path)[0]
-            for name, observation in observations.items():
-                if name not in latest or observation[0] > latest[name][0]:
-                    latest[name] = observation
+            observations = index.observe(path, scan) if index else scan(path)[0]
+            if observations and (not latest or next(iter(observations.values()))[0] > next(iter(latest.values()))[0]):
+                latest = observations
         except (OSError, UnicodeError):
             continue
+    if account != _account(root):
+        return result
     now = datetime.now(timezone.utc)
     for name, (observed, remaining, reset) in latest.items():
         # Do not present old session observations as current quota.
@@ -96,18 +135,19 @@ def _read_budgets(root, index=None):
 
 
 def read_budgets(root=None):
-    """Authoritative uncached reader; scheduler and CLI semantics unchanged."""
-    root = Path(root) if root is not None else Path.home() / ".codex" / "sessions"
-    return _read_budgets(root)
+    """Uncached informational snapshot from one event only."""
+    root = _sessions(root)
+    return _read_budgets(root, account=_account(root))
 
 
 def read_display_budgets(root=None, *, cache_dir=None):
     """MCP informational projection only; cache failure falls back to source."""
     from .codex_quota_index import QuotaIndex
-    root = Path(root) if root is not None else Path.home() / ".codex" / "sessions"
+    root = _sessions(root)
     cache_dir = Path(cache_dir) if cache_dir is not None else Path.home() / ".cache" / "gway-agent-ops-quota"
     try:
-        with QuotaIndex(root, cache_dir) as index:
-            return _read_budgets(root, index)
+        account = _account(root)
+        with QuotaIndex(root, cache_dir, account) as index:
+            return _read_budgets(root, index, account)
     except (OSError, ValueError, TypeError):
-        return _read_budgets(root)
+        return _read_budgets(root, account=_account(root))

@@ -293,7 +293,6 @@ def tick(*, ledger_path=None, now=None, resolver=None, submitter=None, budget_re
     cutoff = now.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
     path = globals()["ledger_path"](ledger_path)
     outcomes = []
-    budgets = None
     for _ in range(limit):
         with TaskLedger(path) as ledger:
             db = ledger.db
@@ -335,13 +334,11 @@ def tick(*, ledger_path=None, now=None, resolver=None, submitter=None, budget_re
             _validate_issue(record["issue"], resolver)
             # Probe independently of previous Codex session activity. No
             # inference from a reset time or missing session snapshot.
-            if budgets is None:
-                try:
-                    budgets = (budget_reader or read_live_budgets)()
-                except (OSError, ValueError, RuntimeError):
-                    budgets = {}
-                if not isinstance(budgets, dict):
-                    budgets = {}
+            # A previous dispatch in this tick may have changed quota or identity.
+            try:
+                budgets = (budget_reader or read_live_budgets)()
+            except (OSError, ValueError, RuntimeError):
+                budgets = {}
             # The authorization linearization point is this SQLite writer
             # transaction. Hold BEGIN IMMEDIATE through dispatch submission:
             # any concurrent veto must commit before this lock (and therefore

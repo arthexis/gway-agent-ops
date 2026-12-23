@@ -49,7 +49,8 @@ def status_data(*, active: bool = False, five_hour: dict | None = None,
                 weekly: dict | None = None) -> dict:
     if type(active) is not bool:
         raise ValueError("active must be boolean")
-    return {"active": active, "budget": {
+    return {"active": active, "quota": {"plan": None, "applicable_windows": None,
+                                         "informational": True}, "budget": {
         "five_hour": unavailable_budget() if five_hour is None else five_hour,
         "weekly": unavailable_budget() if weekly is None else weekly}}
 

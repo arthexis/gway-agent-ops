@@ -21,7 +21,7 @@ def trusted(_):
 def _budget(percent=100):
     observed = datetime.now(timezone.utc)
     return {window: {"available": True, "remaining_percent": percent,
-                     "source": "test", "observed_at": observed.isoformat(),
+                     "plan": "plus", "applicable": True, "source": "codex_app_server_rate_limits", "observed_at": observed.isoformat(),
                      "resets_at": (observed + timedelta(hours=1)).isoformat()}
             for window in ("five_hour", "weekly")}
 
@@ -503,3 +503,14 @@ def test_original_schedule_trace_survives_retries_and_native_dispatch(ledger):
         return {"state":"requested"}
     scheduler.tick(ledger_path=ledger, now=NOW+timedelta(hours=2),resolver=trusted,submitter=submit)
     assert calls[0]["schedule_trace_id"] == "a"*32
+
+
+def test_weekly_only_scheduler(ledger):
+    from gway_agent_ops.contracts import unavailable_budget
+    scheduler.create(REF, DUE, ledger_path=ledger, now=NOW, resolver=trusted)
+    data = _budget()
+    data["weekly"]["plan"] = "pro"
+    data["five_hour"] = dict(unavailable_budget(), plan="pro", applicable=False)
+    result = scheduler.tick(ledger_path=ledger, now=NOW + timedelta(hours=1), resolver=trusted,
+                            budget_reader=lambda: data, submitter=lambda *a, **kw: {"state": "requested"})
+    assert result["results"][0]["state"] == "requested"

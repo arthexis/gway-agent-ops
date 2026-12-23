@@ -14,7 +14,7 @@ from gway_agent_ops.pickup_policy import budget_decision
 
 def reply():
     now = datetime.now(timezone.utc).timestamp()
-    bucket = {"limitId": "codex", "primary": {"usedPercent": 0,
+    bucket = {"planType":"plus","limitId": "codex", "primary": {"usedPercent": 0,
               "windowDurationMins": 300, "resetsAt": int(now + 300)},
               "secondary": {"usedPercent": 2, "windowDurationMins": 10080,
               "resetsAt": int(now + 3600)}, "spendControlReached": False}

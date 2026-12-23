@@ -43,7 +43,7 @@ def lab(tmp_path, monkeypatch):
         return json.loads(reply["result"]["content"][0]["text"])
 
     def tick(*, at=NOW, remaining=90, supervisor=runner, maintenance=lambda: False):
-        sample = {"available": True, "source": "fixture", "remaining_percent": remaining,
+        sample = {"available": True, "plan": "plus", "applicable": True, "source": "codex_app_server_rate_limits", "remaining_percent": remaining,
                   "observed_at": at.isoformat(), "resets_at": (at + timedelta(hours=1)).isoformat()}
         return nonblocking.tick_explicit(state_dir=tmp_path, runner=supervisor, now=at,
                                         budget_reader=lambda: {x: sample for x in ("five_hour", "weekly")},
@@ -375,7 +375,7 @@ def test_two_destinations_admit_distinct_issues_in_same_repo(lab, on_node, monke
     assert nonblocking.submit(other_ref, AT, state_dir=other, runner=other_runner,
                               source="remote-api", trigger="mcp-submit")["state"] == "awaiting_dispatch"
     assert tick()["processed"][0]["state"] == "requested"
-    sample = {"available": True, "source": "fixture", "remaining_percent": 90,
+    sample = {"available": True, "plan": "plus", "applicable": True, "source": "codex_app_server_rate_limits", "remaining_percent": 90,
               "observed_at": NOW.isoformat(), "resets_at": (NOW + timedelta(hours=1)).isoformat()}
     result = nonblocking.tick_explicit(state_dir=other, runner=other_runner, now=NOW,
                                       budget_reader=lambda: {x: sample for x in ("five_hour", "weekly")},

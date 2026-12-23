@@ -141,7 +141,7 @@ class SessionRateLimitsRegressionTests(unittest.TestCase):
             "primary": self._window(70, 300), "secondary": self._window(40, 10080)})
         result = self._read([newer, older])
         self.assertEqual(result["five_hour"]["remaining_percent"], 70)
-        self.assertEqual(result["weekly"]["remaining_percent"], 60)
+        self.assertIsNone(result["weekly"]["remaining_percent"])
 
     def test_invalid_json_values_stale_and_future_are_unavailable(self):
         from datetime import timedelta
