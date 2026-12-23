@@ -43,7 +43,15 @@ The installer never adopts credentials, executes Codex, or deletes releases.
 Private state remains outside the immutable release directory.
 
 `gway-remote` invokes this canonical script, not a separate Agent Ops
-installer. Do not invoke the wrapper as root. **Pruning remains disabled.**
+installer. Do not invoke the wrapper as root.
+
+The installer keeps one owner lock across preparation, activation, publication
+and receipt generation. A change to activation links during preparation aborts
+the switch. If publication fails, Ansible handles manifest rollback and the
+installer restores the user units and links before releasing the lock. After
+publication succeeds, a history write failure disables retention and leaves
+the verified installation active. Cleanup requires a separate explicit prune
+request and uses the same lock.
 
 ## GWAY-001 agent issue routing
 

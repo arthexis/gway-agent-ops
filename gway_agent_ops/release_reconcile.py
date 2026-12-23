@@ -6,7 +6,8 @@ from pathlib import Path
 import stat
 import subprocess
 import tempfile
-from . import release_deploy as deploy
+from .release_activation import link_snapshot, probe_cli
+from .release_state import HISTORY, LOCK, locked, read_history, write_history
 from .release_publication import (
     MANIFEST_DIGEST, PLAYBOOK, broker_declaration, live_probe, provider_fields, publish_mcp,
 )
@@ -38,8 +39,8 @@ def evidence(root, home, sha, previous_sha, manifest_path):
             or entry.resolve(strict=True) != current / "bin/agent"):
         raise ValueError("inconsistent activation or rollback links")
     active_id, prior_id = identity(current), identity(previous)
-    history = deploy._read_history(root)
-    history_hash = hashlib.sha256((root / deploy.HISTORY).read_bytes()).hexdigest()
+    history = read_history(root)
+    history_hash = hashlib.sha256((root / HISTORY).read_bytes()).hexdigest()
     if not any(row["sha"] == previous_sha and row["identity"] == prior_id for row in history):
         raise ValueError("previous release not independently verified")
     matches = [row for row in history if row["sha"] == sha]
@@ -58,13 +59,13 @@ def evidence(root, home, sha, previous_sha, manifest_path):
     return {"sha": sha, "identity": active_id, "previous_sha": previous_sha,
             "previous_identity": prior_id, "manifest_sha256": hashlib.sha256(raw).hexdigest(),
             "history": history, "history_sha256": history_hash, "binaries": binaries,
-            "links": {str(k): str(v) for k, v in deploy._link_snapshot(
+            "links": {str(k): str(v) for k, v in link_snapshot(
                 (root / "current", root / "previous", entry)).items()}}, bool(matches), executable
 
 
 def archive_history(root, expected_digest):
     """Preserve the entire old journal before the existing 32-entry rotation."""
-    raw = (root / deploy.HISTORY).read_bytes()
+    raw = (root / HISTORY).read_bytes()
     if hashlib.sha256(raw).hexdigest() != expected_digest:
         raise ValueError("history bytes changed")
     target = root / ("reconciliation-history-" + expected_digest + ".json")
@@ -99,8 +100,8 @@ def reconcile(sha, previous_sha, *, commit_digest=None, home=None,
         raise ValueError("owner and exact approved revisions required")
     home = Path(home) if home is not None else Path.home()
     root = home / ".local/share/gway-agent-ops"
-    private_file(root / deploy.LOCK)
-    with deploy.locked(home) as root:
+    private_file(root / LOCK)
+    with locked(home) as root:
         require_idle()
         facts, verified, executable = evidence(root, home, sha, previous_sha, manifest_path)
         digest = hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
@@ -113,7 +114,7 @@ def reconcile(sha, previous_sha, *, commit_digest=None, home=None,
                     and prior.get("evidence_sha256") == commit_digest
                     and prior.get("active_evidence_sha256") == active_digest):
                 raise ValueError("stale reconciliation evidence")
-        deploy._probe(home / ".local/bin/agent", run=run)
+        probe_cli(home / ".local/bin/agent", run=run)
         live_probe(executable, sha, run=run)
         require_idle()
         if evidence(root, home, sha, previous_sha, manifest_path)[0] != facts:
@@ -121,7 +122,7 @@ def reconcile(sha, previous_sha, *, commit_digest=None, home=None,
         if commit_digest is not None and not verified:
             if len(facts["history"]) >= 32:
                 archive_history(root, facts["history_sha256"])
-            deploy._write_history(root, facts["history"] + [{
+            write_history(root, facts["history"] + [{
                 "sha": sha, "identity": facts["identity"],
                 "verification": "independent_reconciliation",
                 "evidence_sha256": digest,
@@ -147,8 +148,8 @@ def refresh_declaration(source, sha, previous_sha, target_sha, expected_manifest
         raise ValueError("owner and exact declaration approval required")
     home = Path(home) if home is not None else Path.home()
     root = home / ".local/share/gway-agent-ops"
-    private_file(root / deploy.LOCK)
-    with deploy.locked(home) as root:
+    private_file(root / LOCK)
+    with locked(home) as root:
         require_idle()
         facts, verified, executable = evidence(root, home, sha, previous_sha, manifest_path)
         if facts["manifest_sha256"] != expected_manifest_sha256 or not verified:
@@ -183,7 +184,7 @@ def refresh_declaration(source, sha, previous_sha, target_sha, expected_manifest
         check_target()
         for ancestor in (sha, old):
             git_text(checkout, "merge-base", "--is-ancestor", ancestor, target_sha, run=run)
-        deploy._probe(home / ".local/bin/agent", run=run)
+        probe_cli(home / ".local/bin/agent", run=run)
         live_probe(executable, sha, run=run)
         require_idle()
         if evidence(root, home, sha, previous_sha, manifest_path)[0] != facts:

@@ -207,7 +207,7 @@ def maintenance_state(path):
 
 def verified_installation(home):
     """Compare actual activation pointers and inode against installer history."""
-    from .release_deploy import _read_history
+    from .release_state import read_history
     from .release_policy import directory_identity, release_for
     root = home/'.local/share/gway-agent-ops'
     releases = root/'releases'
@@ -218,7 +218,7 @@ def verified_installation(home):
     if current is None or entry != current:
         return False
     identity = directory_identity(current)
-    history = _read_history(root)
+    history = read_history(root)
     result = any(r['sha'] == current.name and r['identity'] == identity for r in history)
     if maintenance_state(root/'.deploy.lock') == 'held' or release_for(root/'current',releases)!=current:
         raise ValueError('deployment_in_progress')
