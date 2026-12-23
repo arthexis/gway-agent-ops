@@ -112,3 +112,12 @@ def test_partial_plus_defers_until_verified_pro(tmp_path):
     quota["rateLimits"]["planType"] = "pro"
     assert runtime.tick(**args)["state"] == "requested"
     assert len(calls) == 1
+
+
+def test_preflight_defers_when_new_read_loses_authority(tmp_path):
+    args, _, _, quota, calls = make_fixture(tmp_path)
+    quota["rateLimits"].update(planType="pro", primary=None)
+    reads = iter([args["budget_reader"](), {}])
+    args["budget_reader"] = lambda: next(reads)
+    assert runtime.tick(**args)["state"] == "deferred"
+    assert not calls

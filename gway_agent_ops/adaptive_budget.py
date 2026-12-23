@@ -106,10 +106,6 @@ def record(snapshot, context, *, kind="hourly", task_id=None, duration_seconds=N
         return False
     short, weekly = snapshot["five_hour"], snapshot["weekly"]
     observed = _instant(weekly["observed_at"])
-    if short["available"]:
-        observed = max(observed, _instant(short["observed_at"]))
-    if short["available"] and abs((_instant(short["observed_at"]) - _instant(weekly["observed_at"])).total_seconds()) > 5:
-        return False
     with TaskLedger(ledger_path(path)) as ledger:
         db = ledger.db
         schema(db)

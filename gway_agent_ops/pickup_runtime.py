@@ -222,7 +222,7 @@ def tick(*, path=None, config_reader=load, candidate_reader=candidates,
         current, latest = _identity(pinned, resolver(ref), latest_events)
         if current != "eligible" or latest != assigned:
             return "on_hold" if current == "on_hold" else "assignment_changed"
-        if budget_decision(budget,now=clock()) != "eligible":
+        if budget_decision(budget_reader(), now=clock()) != "eligible":
             return "budget_deferred"
         if maintenance_check():
             return "maintenance"

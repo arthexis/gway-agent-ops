@@ -68,7 +68,7 @@ def test_pro_full_read(probe, slot, tmp_path):
     {"limitId": "other"}, {"spendControlReached": True}, {"rateLimitReachedType": "other"},
     {"primary": None}, {"secondary": window()}, {"secondary": window(300)},
     {"primary": window(60)}, {"primary": window(used=True)}, {"primary": window(used=-1)},
-    {"primary": window(hours=-1)}, {"primary": window(used=100)},
+    {"primary": window(hours=200)}, {"primary": window(hours=-1)}, {"primary": window(used=100)},
 ])
 def test_no_unsafe_dispatch(probe, changes):
     result = probe({**pro(), **changes})
@@ -114,3 +114,9 @@ def test_account_switch_sparse_log_and_unrelated_bucket(tmp_path):
     status = status_data(**data)
     assert set(status["budget"]) == {"five_hour", "weekly"}
     assert status["quota"]["plan"] is None
+
+
+def test_runtime_home_takes_precedence(tmp_path, monkeypatch):
+    from gway_agent_ops import runtime
+    monkeypatch.setattr(runtime, "runtime_context", lambda: {"codex_home": str(tmp_path)})
+    assert codex_budget._sessions(None) == tmp_path / "sessions"

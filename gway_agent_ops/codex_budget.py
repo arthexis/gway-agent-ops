@@ -7,6 +7,17 @@ from pathlib import Path
 from .contracts import budget_window, unavailable_budget
 
 
+def _sessions(root):
+    if root is not None:
+        return Path(root)
+    from .runtime import runtime_context
+    try:
+        return Path(runtime_context()["codex_home"]) / "sessions"
+    except (OSError, ValueError):
+        # Legacy status remains informational when no adopted runtime exists.
+        return Path.home() / ".codex" / "sessions"
+
+
 def _account(root):
     from .adaptive_budget import context_id
     try:
@@ -97,6 +108,7 @@ def _read_budgets(root, index=None, account=None):
     except OSError:
         return result
     latest = {}
+
     def scan(path):
         return _scan_file(path, account)
 
@@ -109,6 +121,8 @@ def _read_budgets(root, index=None, account=None):
                 latest = observations
         except (OSError, UnicodeError):
             continue
+    if account != _account(root):
+        return result
     now = datetime.now(timezone.utc)
     for name, (observed, remaining, reset) in latest.items():
         # Do not present old session observations as current quota.
@@ -122,14 +136,14 @@ def _read_budgets(root, index=None, account=None):
 
 def read_budgets(root=None):
     """Uncached informational snapshot from one event only."""
-    root = Path(root) if root is not None else Path.home() / ".codex" / "sessions"
+    root = _sessions(root)
     return _read_budgets(root, account=_account(root))
 
 
 def read_display_budgets(root=None, *, cache_dir=None):
     """MCP informational projection only; cache failure falls back to source."""
     from .codex_quota_index import QuotaIndex
-    root = Path(root) if root is not None else Path.home() / ".codex" / "sessions"
+    root = _sessions(root)
     cache_dir = Path(cache_dir) if cache_dir is not None else Path.home() / ".cache" / "gway-agent-ops-quota"
     try:
         account = _account(root)

@@ -132,8 +132,11 @@ def budget_decision(budget, *, now, max_age=timedelta(minutes=5)):
                 return "budget_unknown"
             if observed > now or now - observed > max_age:
                 return "budget_stale"
-            if _instant(item["resets_at"]) <= now:
+            reset = _instant(item["resets_at"])
+            if reset <= now:
                 return "budget_stale"
+            if reset - observed > timedelta(hours=5 if window == "five_hour" else 168):
+                return "budget_unknown"
             exhausted = exhausted or percent == 0
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
             return "budget_unknown"
