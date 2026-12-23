@@ -235,6 +235,63 @@ class CanonicalDeployTests(unittest.TestCase):
         self.assertFalse((self.root / "current").exists())
         self.assertFalse((self.root / deployment.HISTORY).exists())
 
+    def test_prune_excluded_during_preparation_and_receipt(self):
+        stages = []
+
+        def guard(name, fn):
+            def checked(*args, **kwargs):
+                with self.assertRaises(BlockingIOError):
+                    deployment.prune(home=self.home, apply=True)
+                stages.append(name)
+                return fn(*args, **kwargs)
+            return checked
+
+        with (patch.object(deployment, "prepare_release", guard("build", deployment.prepare_release)),
+              patch.object(deployment, "_write_history", guard("history", deployment._write_history)),
+              patch.object(deployment, "retention_plan", guard("plan", deployment.retention_plan))):
+            self.install()
+        self.assertEqual(stages, ["build", "history", "plan"])
+        with deployment.locked(self.home):
+            pass
+
+    def test_pointer_change_during_build_is_preserved(self):
+        current = self.root / "current"
+        prepare = deployment.prepare_release
+
+        def change_pointer(*args, **kwargs):
+            prepared = prepare(*args, **kwargs)
+            current.symlink_to(self.releases / self.old_sha)
+            return prepared
+
+        with patch.object(deployment, "prepare_release", change_pointer):
+            with self.assertRaisesRegex(ValueError, "pointers changed"):
+                self.install()
+        self.assertEqual(current.readlink(), self.releases / self.old_sha)
+        self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
+        self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_interrupted_publication_restores_units_and_links_before_unlock(self):
+        from gway_agent_ops import release_activation as activation
+
+        prior = self.entry.readlink()
+        restore = activation._restore_links
+
+        def check_restore(snapshot):
+            with self.assertRaises(BlockingIOError):
+                deployment.prune(home=self.home)
+            self.assertFalse(any((self.home / ".config/systemd/user").iterdir()))
+            restore(snapshot)
+
+        with (patch.object(activation, "_restore_links", side_effect=check_restore) as rollback,
+              patch.object(deployment, "_publish_mcp", side_effect=KeyboardInterrupt),
+              self.assertRaises(KeyboardInterrupt)):
+            self.install(publish_mcp=True)
+        rollback.assert_called_once()
+        self.assertEqual(self.entry.readlink(), prior)
+        for name in ("current", "previous", deployment.HISTORY):
+            self.assertFalse((self.root / name).exists())
+            self.assertFalse((self.root / name).is_symlink())
+
     def test_publication_failure_restores_all_prior_pointers_under_owner_lock(self):
         old = self.releases / self.old_sha
         active = self.root / "current"
