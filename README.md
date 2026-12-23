@@ -18,8 +18,14 @@ local HEAD). Verify the detached checkout matches it and execution admission is
 idle before installation. Invoke through `sh`: the tracked script need not be
 executable. **Do not pass `--apply`, `--dry-run`, or `--json` for installation**;
 all three are prune-only options, and normal installation already prints JSON.
-The wrapper publishes the revision-pinned provider through Ansible after the
-installer succeeds. Verify both the installed CLI and manifest revision, and
+Both direct and broker installation require the approved full SHA and a clean
+checkout. The installer checks AgentOps admission under the owner lock before
+building and again before activation. Pending work and reservations block the
+operation. The checks are snapshots and do not reserve a maintenance window.
+The installer reads systemd inputs from the approved Git blobs and compares
+the publication playbook with its blob before calling Ansible. Declaration-only
+refresh uses the approved target checkout for both runner and playbook.
+The wrapper publishes and probes MCP while holding the installation lock. Verify both the installed CLI and manifest revision, and
 preserve existing timers. For a user-bus probe from a non-login shell, use the
 verified same-user `/run/user/$(id -u)/bus` with `XDG_RUNTIME_DIR` and
 `DBUS_SESSION_BUS_ADDRESS` set accordingly.

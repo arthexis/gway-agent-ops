@@ -135,6 +135,8 @@ class ReconcileTests(unittest.TestCase):
         self.reconcile(commit_digest=self.reconcile()["evidence_sha256"])
         runner = self.root/"checkouts"/self.target/"broker-deploy.sh"
         runner.parent.mkdir(parents=True)
+        (runner.parent / "ansible").mkdir()
+        (runner.parent / "ansible/publish-mcp.yml").write_text("fixture")
         runner.write_text("fixture")
         runner.chmod(0o700)
         return runner
@@ -146,6 +148,8 @@ class ReconcileTests(unittest.TestCase):
     def target_runner(self, argv, **kwargs):
         if argv[0] == "git":
             self.calls.append(argv)
+            if "cat-file" in argv:
+                return subprocess.CompletedProcess(argv, 0, b"fixture")
             out = self.target if "rev-parse" in argv else ""
             return subprocess.CompletedProcess(argv, 0, out)
         if argv[0] == "sudo":
@@ -165,6 +169,7 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual((self.root/deploy.HISTORY).read_bytes(), history)
         sudo = [argv for argv in self.calls if argv[0] == "sudo"]
         self.assertEqual(len(sudo), 1)
+        self.assertIn(str(self.root / "checkouts" / self.target / "ansible/publish-mcp.yml"), sudo[0])
         self.assertIn("agentops_expected_manifest_sha256="+digest, sudo[0])
         with self.assertRaises(ValueError):
             self.refresh(digest, self.target_runner)

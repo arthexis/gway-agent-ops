@@ -19,14 +19,7 @@ def trusted_manifest(path):
     return path.read_bytes()
 
 
-def require_idle():
-    from .admission_status import status
-    result = status()
-    if (result.get("state") != "idle" or result.get("active_count") != 0
-            or any(result.get(key) for key in ("reservations", "explicit_submissions",
-                "repository_leases", "external_writers", "quota_suspensions",
-                "retained_resume_reservations"))):
-        raise ValueError("admission not idle")
+require_idle = deploy.require_idle
 
 
 def identity(path):
@@ -217,9 +210,8 @@ def refresh_declaration(source, sha, previous_sha, target_sha, expected_manifest
         def check_target():
             if identity(checkout) != checkout_id or runner_identity() != runner_id:
                 raise ValueError("broker checkout identity changed")
-            if git("rev-parse", "--verify", "HEAD") != target_sha or git(
-                    "status", "--porcelain", "--untracked-files=all"):
-                raise ValueError("unapproved or dirty target checkout")
+            deploy.require_checkout(checkout, target_sha, run=run)
+            deploy.approved_input(checkout, target_sha, "broker-deploy.sh", run=run)
         check_target()
         for ancestor in (sha, old):
             git("merge-base", "--is-ancestor", ancestor, target_sha)
@@ -232,8 +224,9 @@ def refresh_declaration(source, sha, previous_sha, target_sha, expected_manifest
         desired = {"schema": 1, "checkout": str(checkout), "runner": str(runner),
                    "revision": target_sha}
         if manifest.get("deployment") != desired:
+            deploy.approved_input(checkout, target_sha, "ansible/publish-mcp.yml", run=run)
             run(["sudo", "-n", "ansible-playbook", "-i", "localhost,", "-c", "local",
-                 str(Path(source).resolve() / "ansible/publish-mcp.yml"),
+                 str(checkout / "ansible/publish-mcp.yml"),
                  "-e", "agentops_revision=" + sha,
                  "-e", "agentops_deployment_checkout=" + str(checkout),
                  "-e", "agentops_deployment_revision=" + target_sha,

@@ -8,6 +8,21 @@ from unittest.mock import patch
 from gway_agent_ops import release_deploy as deployment
 
 
+class AdmissionTests(unittest.TestCase):
+    def test_idle_with_pending_work_is_blocked(self):
+        from types import SimpleNamespace
+        state = {"state": "idle", "active_count": 0}
+        with patch.dict("sys.modules", {"gway_agent_ops.admission_status":
+                                        SimpleNamespace(status=lambda: state)}):
+            deployment.require_idle()
+            for key in ("reservations", "explicit_submissions", "repository_leases",
+                        "external_writers", "quota_suspensions", "retained_resume_reservations"):
+                state[key] = ["pending"]
+                with self.assertRaises(ValueError):
+                    deployment.require_idle()
+                del state[key]
+
+
 class CanonicalDeployTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -37,14 +52,22 @@ class CanonicalDeployTests(unittest.TestCase):
         for name in deployment.REPORT_UNITS:
             (reports / name).write_text("[Unit]\nDescription=Owner report fixture\n")
 
+        (self.source / "ansible").mkdir()
+        (self.source / "ansible/publish-mcp.yml").write_text("fixture")
+        self.git, sha = self._committed_source()
+        (self.releases / self.sha).rename(self.releases / sha)
+        self.sha = sha
+        idle = patch.object(deployment, "require_idle")
+        self.idle = idle.start()
+        self.addCleanup(idle.stop)
+
     def install(self, failing=None, *, publish_mcp=False):
         def run(argv, **kwargs):
             if argv == [str(self.entry), failing]:
                 raise subprocess.CalledProcessError(1, argv)
             return subprocess.CompletedProcess(argv, 0)
-        with patch.object(deployment.subprocess, "check_output", return_value=self.sha+"\n"):
-            return deployment.install(self.source, expected_sha=self.sha, home=self.home,
-                                      run=run, publish_mcp=publish_mcp)
+        return deployment.install(self.source, expected_sha=self.sha, home=self.home,
+                                  run=run, publish_mcp=publish_mcp)
 
     def _committed_source(self):
         def git(*args):
@@ -58,7 +81,8 @@ class CanonicalDeployTests(unittest.TestCase):
         return git, git("rev-parse", "HEAD")
 
     def test_new_release_and_repeat_keep_pinned_checkout_clean(self):
-        git, sha = self._committed_source()
+        git, sha = self.git, self.sha
+        (self.releases / sha).rename(self.home / "unused-release")
         builds = []
         destination = self.releases / sha
 
@@ -90,7 +114,8 @@ class CanonicalDeployTests(unittest.TestCase):
         self.assertFalse(builds[0].exists())
 
     def test_failed_build_cleans_staging_not_source_or_previous_release(self):
-        git, sha = self._committed_source()
+        git, sha = self.git, self.sha
+        (self.releases / sha).rename(self.home / "unused-release")
         destination = self.releases / sha
 
         def run(argv, **kwargs):
@@ -198,9 +223,8 @@ class CanonicalDeployTests(unittest.TestCase):
             if argv[-1] == "gway_agent_ops.reservation_bundle":
                 raise subprocess.CalledProcessError(1, argv)
             return subprocess.CompletedProcess(argv, 0)
-        with patch.object(deployment.subprocess, "check_output", return_value=self.sha+"\n"):
-            with self.assertRaises(subprocess.CalledProcessError):
-                deployment.install(self.source, expected_sha=self.sha, home=self.home, run=run)
+        with self.assertRaises(subprocess.CalledProcessError):
+            deployment.install(self.source, expected_sha=self.sha, home=self.home, run=run)
         self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
         self.assertFalse((self.root / "current").exists())
 
@@ -262,8 +286,7 @@ class CanonicalDeployTests(unittest.TestCase):
             self.assertEqual(active.resolve(), self.releases / self.sha)
             raise subprocess.CalledProcessError(1, "MCP health")
 
-        with (patch.object(deployment.subprocess, "check_output", return_value=self.sha+"\n"),
-              patch.object(deployment, "_publish_mcp", side_effect=publisher),
+        with (patch.object(deployment, "_publish_mcp", side_effect=publisher),
               self.assertRaises(subprocess.CalledProcessError)):
             deployment.install(self.source, expected_sha=self.sha, home=self.home,
                                run=lambda *args, **kw: None, publish_mcp=True, verify_live=True)
@@ -275,8 +298,7 @@ class CanonicalDeployTests(unittest.TestCase):
     def test_live_receipt_requires_publication_acceptance(self):
         with self.assertRaisesRegex(ValueError, "requires publication"):
             deployment.install(self.source, home=self.home, verify_live=True)
-        with (patch.object(deployment.subprocess, "check_output", return_value=self.sha+"\n"),
-              patch.object(deployment, "_publish_mcp") as publisher):
+        with (patch.object(deployment, "_publish_mcp") as publisher):
             receipt = deployment.install(self.source, expected_sha=self.sha, home=self.home,
                                          run=lambda *args, **kw: None,
                                          publish_mcp=True, verify_live=True)
@@ -294,13 +316,43 @@ class CanonicalDeployTests(unittest.TestCase):
                 "-e", "agentops_deployment_revision=" + self.sha,
             ])
 
+    def test_missing_approval_dirty_and_untracked_before_build(self):
+        with self.assertRaises(ValueError):
+            self.install_revision(None)
+        for name in ("untracked", "pyproject.toml"):
+            path = self.source / name
+            path.write_text("changed")
+            with self.assertRaises(ValueError):
+                self.install()
+            path.unlink()
+        self.idle.assert_not_called()
+
+    def test_busy_before_build_or_activation(self):
+        for sequence in ([ValueError("busy")], [None, ValueError("busy")]):
+            self.idle.side_effect = sequence
+            with self.assertRaisesRegex(ValueError, "busy"):
+                self.install()
+            self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
+            self.assertFalse((self.root / "current").exists())
+
+    def test_hidden_input_changes_block_activation(self):
+        for name in ("systemd/" + deployment.REPORT_UNITS[0], "ansible/publish-mcp.yml"):
+            self.git("update-index", "--assume-unchanged", name)
+            path = self.source / name
+            original = path.read_bytes()
+            path.write_bytes(b"changed")
+            self.assertEqual(self.git("status", "--porcelain"), "")
+            with self.assertRaisesRegex(ValueError, "differs from approved"):
+                self.install(publish_mcp=True)
+            self.assertFalse((self.root / "current").exists())
+            path.write_bytes(original)
+
     def test_rejects_unapproved_revision_before_mutation(self):
         with self.assertRaises(ValueError):
             self.install_revision("c" * 40)
 
     def install_revision(self, sha):
-        with patch.object(deployment.subprocess, "check_output", return_value=self.sha+"\n"):
-            return deployment.install(self.source, expected_sha=sha, home=self.home)
+        return deployment.install(self.source, expected_sha=sha, home=self.home)
 
     def test_unsafe_activation_does_not_overwrite(self):
         self.entry.unlink()
