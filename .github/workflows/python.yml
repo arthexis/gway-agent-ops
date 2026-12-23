@@ -96,7 +96,10 @@ jobs:
           for revision in "$sha" "$stale"; do
             venv="$root/releases/$revision"
             python -m venv "$venv"
-            "$venv/bin/python" -m pip install --no-deps .
+            # Keep PEP 517 build artifacts outside the checkout verified by install().
+            mkdir "$fixture/build-$revision"
+            git archive "$sha" | tar -x -C "$fixture/build-$revision"
+            "$venv/bin/python" -m pip install --no-deps "$fixture/build-$revision"
           done
           mkdir "$fixture/registry"
           ln -s "$root/releases/$sha" "$fixture/current"
@@ -123,7 +126,9 @@ jobs:
           ln -s "$root/releases/$stale/bin/agent" "$fixture/home/.local/bin/agent"
           printf '{"source_id":"agentops","revision":"%s","executable":"%s/current/bin/agent-mcp"}\n' "$stale" "$root" > "$fixture/owner-previous.json"
           sudo -n install -o root -g root -m 0644 "$fixture/owner-previous.json" "$fixture/registry/agentops.json"
-          python - "$fixture" "$sha" "$stale" "$ansible_bin" <<'PY'
+          git diff --exit-code HEAD
+          test -z "$(git status --porcelain --untracked-files=all)"
+          python -B - "$fixture" "$sha" "$stale" "$ansible_bin" <<'PY'
           import json
           import subprocess
           import sys
