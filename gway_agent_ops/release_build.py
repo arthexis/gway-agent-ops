@@ -129,7 +129,7 @@ def prepare_release(source, sha, root, *, run, history):
         owner_directory(destination)
         with _build_source(source, sha, root) as build_source:
             run([str(destination / "bin/pip"), "install", "--no-deps", str(build_source)],
-                check=True, timeout=300, cwd=build_source)
+                check=True, timeout=300, cwd=build_source, stdout=sys.stderr)
     else:
         identity = directory_identity(destination)
         if not _complete(destination, identity, history):
