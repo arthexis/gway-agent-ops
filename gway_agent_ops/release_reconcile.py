@@ -7,7 +7,7 @@ import stat
 import subprocess
 import tempfile
 from .release_activation import link_snapshot, probe_cli
-from .release_state import HISTORY, LOCK, locked, read_history, write_history
+from .release_state import HISTORY, LOCK, locked, history_snapshot, write_history
 from .release_publication import (
     MANIFEST_DIGEST, broker_declaration, live_probe, provider_fields, publish_mcp, verify_playbook,
 )
@@ -39,8 +39,8 @@ def evidence(root, home, sha, previous_sha, manifest_path):
             or entry.resolve(strict=True) != current / "bin/agent"):
         raise ValueError("inconsistent activation or rollback links")
     active_id, prior_id = identity(current), identity(previous)
-    history = read_history(root)
-    history_hash = hashlib.sha256((root / HISTORY).read_bytes()).hexdigest()
+    history, journal = history_snapshot(root)
+    history_hash = hashlib.sha256(journal).hexdigest()
     if not any(row["sha"] == previous_sha and row["identity"] == prior_id for row in history):
         raise ValueError("previous release not independently verified")
     matches = [row for row in history if row["sha"] == sha]
@@ -154,9 +154,10 @@ def refresh_declaration(source, sha, previous_sha, target_sha, expected_manifest
         facts, verified, executable = evidence(root, home, sha, previous_sha, manifest_path)
         if facts["manifest_sha256"] != expected_manifest_sha256 or not verified:
             raise ValueError("stale manifest or unverified active release")
-        manifest = json.loads(trusted_manifest(manifest_path))
-        if hashlib.sha256(trusted_manifest(manifest_path)).hexdigest() != expected_manifest_sha256:
+        raw = trusted_manifest(manifest_path)
+        if hashlib.sha256(raw).hexdigest() != expected_manifest_sha256:
             raise ValueError("manifest changed")
+        manifest = json.loads(raw)
         old_declaration = manifest.get("deployment", {})
         if not isinstance(old_declaration, dict):
             raise ValueError("unsafe existing declaration")
