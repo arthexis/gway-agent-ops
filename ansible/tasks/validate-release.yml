@@ -10,6 +10,7 @@
     that:
       - agentops_binary.stat.exists
       - agentops_binary.stat.isreg
+      - agentops_binary.stat.pw_name == agentops_checkout_owner
       - agentops_binary.stat.executable
       - not agentops_binary.stat.islnk
 

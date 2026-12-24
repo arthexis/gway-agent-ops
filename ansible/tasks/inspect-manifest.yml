@@ -82,3 +82,8 @@
       {{ (prior_manifest.document if agentops_expected_manifest_sha256 is defined else base_manifest)
          | combine({'deployment': broker_declaration} if broker_declaration else {}) }}
   no_log: true
+- name: Determine whether publication requires a write
+  ansible.builtin.set_fact:
+    manifest_write_required: >-
+      {{ not existing_manifest.stat.exists or existing_manifest.stat.gid != 0
+         or (prior_manifest.document | to_json(sort_keys=true)) != (desired_manifest | to_json(sort_keys=true)) }}

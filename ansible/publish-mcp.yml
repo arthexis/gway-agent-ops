@@ -5,20 +5,24 @@
   connection: local
   gather_facts: false
   vars:
-    agentops_release_root: /home/arthe/.local/share/gway-agent-ops/releases
-    agentops_active_root: /home/arthe/.local/share/gway-agent-ops/current
-    agentops_checkout_root: /home/arthe/.local/share/gway-agent-ops/checkouts
     agentops_checkout_owner: arthe
+    agentops_owner_home: "/home/{{ agentops_checkout_owner }}"
+    agentops_install_root: "{{ agentops_owner_home }}/.local/share/gway-agent-ops"
+    agentops_release_root: "{{ agentops_install_root }}/releases"
+    agentops_active_root: "{{ agentops_install_root }}/current"
+    agentops_checkout_root: "{{ agentops_install_root }}/checkouts"
     agentops_manifest_dir: /etc/gway-mcp-providers
-    agentops_manifest_path: /etc/gway-mcp-providers/agentops.json
+    agentops_manifest_path: "{{ agentops_manifest_dir }}/agentops.json"
   tasks:
     - name: Require immutable revision
       ansible.builtin.assert:
         that:
           - lookup('pipe', 'id -u') == '0'
+          - agentops_checkout_owner is match('^[a-z_][a-z0-9_-]*$')
+          - agentops_checkout_owner != 'root'
           - agentops_revision is defined
           - agentops_revision is match('^[a-f0-9]{40}$')
-        fail_msg: Invalid AgentOps release SHA
+        fail_msg: Invalid AgentOps owner or release SHA
 
     - name: Validate broker declaration inputs
       ansible.builtin.import_tasks: tasks/validate-broker.yml
@@ -36,6 +40,10 @@
         - name: Verify the provider session
           ansible.builtin.import_tasks: tasks/verify-live-mcp.yml
       rescue:
+        - name: Reject an unhealthy unchanged provider without touching its manifest
+          ansible.builtin.fail:
+            msg: AgentOps verification failed on unchanged manifest
+          when: not manifest_write_required
         - name: Restore the prior registry state and fail
           ansible.builtin.import_tasks: tasks/rollback-manifest.yml
 
@@ -43,7 +51,7 @@
       ansible.builtin.file:
         path: "{{ rollback_snapshot.path }}"
         state: absent
-      when: existing_manifest.stat.exists | default(false)
+      when: rollback_snapshot.path is defined
       changed_when: false
       # Cleanup of the private snapshot must not reject an already-verified
       # publication and cause the owner installer to undo only its pointers.
