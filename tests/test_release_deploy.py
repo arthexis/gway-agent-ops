@@ -233,6 +233,38 @@ class CanonicalDeployTests(unittest.TestCase):
         self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
         self.assertFalse((self.root / "current").exists())
 
+    def test_both_launchers_agree_during_probes_and_roll_back_together(self):
+        current = self.root / "current"
+        current.symlink_to(self.releases / self.old_sha)
+        initial = (current.readlink(), self.entry.readlink())
+        observed = []
+
+        def run(argv, **kwargs):
+            if argv[0] == str(self.entry):
+                observed.append(argv[1])
+                self.assertEqual(current.resolve(), self.releases / self.sha)
+                self.assertEqual(self.entry.resolve(), current.resolve() / "bin/agent")
+                if argv[1] == "--version":
+                    raise subprocess.CalledProcessError(1, argv)
+            return subprocess.CompletedProcess(argv, 0)
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            deployment.install(self.source, expected_sha=self.sha, home=self.home, run=run)
+        self.assertEqual(observed, ["--help", "--version"])
+        self.assertEqual((current.readlink(), self.entry.readlink()), initial)
+        self.assertFalse((self.root / "previous").is_symlink())
+        self.assertFalse(any((self.home / ".config/systemd/user").iterdir()))
+
+    def test_repeat_keeps_links_units_and_history_while_verifying_provider(self):
+        with patch.object(deployment, "_publish_mcp") as publish:
+            self.install(publish_mcp=True)
+            paths = [self.entry, self.root / "current", self.root / "previous",
+                     self.root / deployment.HISTORY, *(self.home / ".config/systemd/user").iterdir()]
+            before = [path.lstat().st_ctime_ns for path in paths]
+            self.install(publish_mcp=True)
+            self.assertEqual(before, [path.lstat().st_ctime_ns for path in paths])
+            self.assertEqual(publish.call_count, 2)
+
     def test_failed_installed_probe_restores_prior_link(self):
         with self.assertRaises(subprocess.CalledProcessError):
             self.install(failing="--version")

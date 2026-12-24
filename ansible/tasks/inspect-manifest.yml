@@ -3,6 +3,7 @@
   ansible.builtin.stat:
     path: "{{ agentops_manifest_dir }}"
     follow: false
+    get_checksum: false
   register: registry
 - name: Reject symlinked or non-directory registry
   ansible.builtin.assert:
@@ -10,6 +11,9 @@
       - not (registry.stat.islnk | default(false))
       - not (registry.stat.exists | default(false)) or (registry.stat.isdir | default(false))
 - name: Ensure root-owned provider registry exists
+  when: >-
+    not registry.stat.exists or registry.stat.uid != 0 or registry.stat.gid != 0
+    or registry.stat.mode != '0755'
   ansible.builtin.file:
     path: "{{ agentops_manifest_dir }}"
     state: directory
@@ -20,6 +24,7 @@
   ansible.builtin.stat:
     path: "{{ agentops_manifest_path }}"
     follow: false
+    get_checksum: false
   register: existing_manifest
 - name: Reject symlinked or nonregular manifest
   ansible.builtin.assert:

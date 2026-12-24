@@ -10,6 +10,7 @@
     - ansible.builtin.stat:
         path: "{{ agentops_deployment_checkout }}"
         follow: false
+        get_checksum: false
       register: broker_checkout
     - ansible.builtin.assert:
         that:
@@ -21,6 +22,7 @@
     - ansible.builtin.stat:
         path: "{{ agentops_deployment_checkout }}/broker-deploy.sh"
         follow: false
+        get_checksum: false
       register: broker_runner
     - ansible.builtin.assert:
         that:

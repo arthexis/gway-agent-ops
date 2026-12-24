@@ -60,6 +60,13 @@ The MCP task estimate spans the session task up to the response validation
 banner, including Ansible module overhead. Both are included in `ansible`.
 These runner samples are separate from appliance measurements.
 
+The installer prepares the user units and rollback pointer before switching
+the CLI and current release links in adjacent atomic replacements. The pair
+is not atomic as a whole. Both links must resolve to the candidate before
+the installed CLI probes run. The Ansible play uses local pipelining and
+checksums only where needed for rollback and guarded refresh. A repeat
+still verifies the installed CLI, registry readback and live provider.
+
 The installer keeps one owner lock across preparation, activation, publication
 and receipt generation. A change to activation links during preparation aborts
 the switch. If publication fails, Ansible handles manifest rollback and the
