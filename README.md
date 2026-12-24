@@ -99,6 +99,62 @@ outside automatic retention and survives another failure. If the original
 directory is already absent, use normal installation. For interrupted
 activation of a referenced release, use reconciliation instead.
 
+### Reconciling an active release after interrupted acceptance
+
+Use the idle installation owner and a reviewed checkout. Obtain both full
+revisions independently from approved release records. This procedure needs
+a distinct, previously verified rollback release. Stop on a first install,
+missing history, conflicting pointers, a busy lock or a failed probe. Preserve
+the evidence for review and leave links, history and retention untouched.
+
+```sh
+sh ./deploy.sh --reconcile --expected-sha "$ACTIVE_SHA" \
+  --expected-previous-sha "$PREVIOUS_SHA"
+```
+
+The JSON preview probes the installed CLI and live MCP, checks the manifest
+and compares evidence again under the installer lock. It leaves history
+unchanged. If already `verified`, stop. For `preview`, review the revisions,
+`manifest_sha256` and `history_rotation_required`. With approval to record
+independent verification, pass the exact returned `evidence_sha256`.
+
+```sh
+sh ./deploy.sh --reconcile --expected-sha "$ACTIVE_SHA" \
+  --expected-previous-sha "$PREVIOUS_SHA" --commit-evidence "$EVIDENCE_SHA256"
+```
+
+A full journal is archived before rotation. Stale evidence requires a new
+preview and review. The receipt retains `original_install_success: not_attested`.
+Reconciliation neither rebuilds nor activates a release.
+
+### Refreshing only the broker declaration
+
+This separate write requires a verified active release, an approved target
+checkout under `~/.local/share/gway-agent-ops/checkouts/$TARGET_SHA` and the
+current `manifest_sha256` from reconciliation. The target must descend from
+both the active and previously declared revisions (equality is allowed).
+
+```sh
+sh ./deploy.sh --refresh-declaration --expected-sha "$ACTIVE_SHA" \
+  --expected-previous-sha "$PREVIOUS_SHA" --approved-deployment-sha "$TARGET_SHA" \
+  --expected-manifest-sha256 "$MANIFEST_SHA256"
+```
+
+Check for `declaration_verified`, the unchanged `active_sha`, the approved
+`deployment_sha` and `deployment_started: false`. A changed declaration uses
+the guarded Ansible publisher. An identical declaration skips publication.
+Both paths verify the resulting manifest.
+
+### Acceptance evidence
+
+The [isolated wrapper run](https://github.com/arthexis/gway-agent-ops/actions/runs/51509975533)
+covers first install, contention, rollback and repeat with real Ansible.
+For separately authorized appliance acceptance, record idle admission and
+lock behavior, installed CLI and live MCP revision against the manifest,
+user timer state, `sh ./deploy.sh --prune --json` preview and timing deltas
+for comparable runs in [#230](https://github.com/arthexis/gway-agent-ops/issues/230).
+Keep runner and appliance measurements separate.
+
 ## GWAY-001 agent issue routing
 
 Any open, trusted-author GitHub issue in an accessible repository may be submitted
