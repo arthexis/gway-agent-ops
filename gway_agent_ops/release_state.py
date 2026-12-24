@@ -34,10 +34,17 @@ def read_history(root):
     path = root / HISTORY
     if not path.exists() and not path.is_symlink():
         return []
+    return history_snapshot(root)[0]
+
+
+def history_snapshot(root):
+    """Return validated records and the exact journal bytes they came from."""
+    path = root / HISTORY
     private_file(path)
     if path.stat().st_size > 65536:
         raise ValueError("verification history too large")
-    data = json.loads(path.read_text())
+    raw = path.read_bytes()
+    data = json.loads(raw.decode("utf-8"))
     if not isinstance(data, dict) or data.get("schema") != 1 or not isinstance(data.get("verified"), list):
         raise ValueError("invalid verification history")
     records = data["verified"]
@@ -49,7 +56,7 @@ def read_history(root):
                 or not isinstance(item.get("identity"), list) or len(item["identity"]) != 2
                 or any(type(value) is not int for value in item["identity"])):
             raise ValueError("invalid verification entry")
-    return records
+    return records, raw
 
 
 def write_history(root, records):

@@ -1,4 +1,5 @@
 """Disposable fixtures for interrupted installer verification."""
+from itertools import chain, repeat
 import json
 from pathlib import Path
 import subprocess
@@ -77,6 +78,16 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(self.reconcile(commit_digest=preview["evidence_sha256"])["status"], "verified")
         self.assertEqual((self.root/deploy.HISTORY).read_bytes(), updated)
         self.assertTrue(all(argv[0].endswith(("agent", "agent-mcp")) for argv in self.calls))
+
+    def test_history_format_change_during_live_probe_invalidates_evidence(self):
+        journal = self.root / deploy.HISTORY
+        original = journal.read_bytes()
+        digest = self.reconcile()["evidence_sha256"]
+        with patch.object(repair, "live_probe", side_effect=lambda *a, **kw:
+                          journal.write_bytes(original + b"\n")):
+            with self.assertRaisesRegex(ValueError, "reconciliation evidence changed"):
+                self.reconcile(commit_digest=digest)
+        self.assertEqual(journal.read_bytes(), original + b"\n")
 
     def test_changed_manifest_rejects_commit(self):
         preview = self.reconcile()
@@ -168,6 +179,17 @@ class ReconcileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs from approved"):
             self.refresh(self.reconcile()["manifest_sha256"], self.target_runner)
         self.assertFalse(any(argv[0] == "sudo" for argv in self.calls))
+
+    def test_transient_manifest_change_rejected_before_target_checks(self):
+        self.prepare_target()
+        digest = self.reconcile()["manifest_sha256"]
+        approved = self.manifest.read_bytes()
+        self.calls.clear()
+        reads = chain([approved, approved + b" "], repeat(approved))
+        with patch.object(repair, "trusted_manifest", side_effect=reads):
+            with self.assertRaisesRegex(ValueError, "manifest changed"):
+                self.refresh(digest, self.target_runner)
+        self.assertEqual(self.calls, [])
 
     def test_guarded_declaration_only(self):
         self.prepare_target()

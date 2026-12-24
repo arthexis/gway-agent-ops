@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from gway_agent_ops import release_deploy as deployment
+from gway_agent_ops import release_deploy as deployment, release_build as build
 
 
 class AdmissionTests(unittest.TestCase):
@@ -58,6 +58,8 @@ class CanonicalDeployTests(unittest.TestCase):
         self.git, sha = self._committed_source()
         (self.releases / self.sha).rename(self.releases / sha)
         self.sha = sha
+        candidate = self.releases / sha
+        build._record_complete(candidate, build.directory_identity(candidate))
         idle = patch.object(deployment, "require_idle")
         self.idle = idle.start()
         self.addCleanup(idle.stop)
@@ -108,6 +110,10 @@ class CanonicalDeployTests(unittest.TestCase):
         for _ in range(2):
             result = deployment.install(self.source, expected_sha=sha, home=self.home, run=run)
             self.assertEqual(result["installed_sha"], sha)
+            phases = result["timings_us"]
+            self.assertNotIn("ansible", phases)
+            self.assertNotIn("publication_checks", phases)
+            self.assertTrue(all(type(v) is int and v >= 0 for v in phases.values()))
             self.assertEqual(git("status", "--porcelain", "--untracked-files=all"), "")
             self.assertEqual(self.entry.resolve(), destination / "bin/agent")
             self.assertFalse(list(self.root.glob(".build-*")))
@@ -133,6 +139,87 @@ class CanonicalDeployTests(unittest.TestCase):
         self.assertEqual(git("status", "--porcelain", "--untracked-files=all"), "")
         self.assertFalse(list(self.root.glob(".build-*")))
         self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
+
+    def recover(self, run):
+        return deployment.install(self.source, expected_sha=self.sha, home=self.home,
+                                  recover_build=True, run=run)
+
+    def test_interrupted_build_never_runs_partial_tools_and_can_be_rebuilt(self):
+        dest = self.releases / self.sha
+        dest.rename(self.home / "unused-release")
+
+        def interrupted(argv, **kwargs):
+            if argv[1:3] == ["-m", "venv"]:
+                (dest / "bin").mkdir()
+                (dest / "bin/agent").write_bytes(b"partial")
+                (dest / "bin/agent").chmod(0o700)
+                raise KeyboardInterrupt
+            self.fail(argv)
+
+        with self.assertRaises(KeyboardInterrupt):
+            deployment.install(self.source, expected_sha=self.sha, home=self.home, run=interrupted)
+        with self.assertRaises(build.IncompleteBuild):
+            deployment.install(self.source, expected_sha=self.sha, home=self.home, run=self.fail)
+        self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
+
+        def rebuild(argv, **kwargs):
+            if argv[1:3] == ["-m", "venv"]:
+                self.assertFalse((dest / "bin").exists())
+                (dest / "bin").mkdir()
+            elif argv[0] == str(dest / "bin/pip"):
+                (dest / "bin/agent").touch(mode=0o700)
+            return subprocess.CompletedProcess(argv, 0)
+
+        receipt = self.recover(rebuild)
+        saved = Path(receipt["quarantined_build"])
+        self.assertEqual(saved.parent.parent, self.root / "quarantine")
+        self.assertEqual((saved / "bin/agent").read_bytes(), b"partial")
+        self.assertTrue((dest / build.COMPLETE).is_file())
+        self.assertFalse((dest / build.PENDING).exists())
+        self.assertEqual(self.entry.resolve(), dest / "bin/agent")
+        self.assertNotIn("quarantined_build", self.install())
+
+    def test_protect_every_activation_pointer_even_without_verification(self):
+        dest = self.releases / self.sha
+        (dest / build.COMPLETE).unlink()
+        for link in (self.root / "current", self.root / "previous", self.entry):
+            link.unlink(missing_ok=True)
+            link.symlink_to(dest / "bin/agent" if link == self.entry else dest)
+            with self.assertRaisesRegex(ValueError, "referenced"):
+                self.recover(self.fail)
+            link.unlink()
+            self.assertTrue(dest.is_dir())
+        self.assertFalse((self.root / "quarantine").exists())
+
+    def test_completed_and_legacy_verified_candidates_are_protected(self):
+        dest = self.releases / self.sha
+        with self.assertRaisesRegex(ValueError, "completed"):
+            self.recover(self.fail)
+        (dest / build.COMPLETE).unlink()
+        deployment._write_history(self.root, [
+            {"sha": self.sha, "identity": build.directory_identity(dest)}])
+        with self.assertRaisesRegex(ValueError, "verified"):
+            self.recover(self.fail)
+        self.assertEqual(self.install()["installed_sha"], self.sha)
+
+    def test_unsafe_quarantine_or_marker_is_never_followed(self):
+        dest = self.releases / self.sha
+        marker = dest / build.COMPLETE
+        marker.unlink()
+        marker.symlink_to(self.source / "pyproject.toml")
+        with self.assertRaises(ValueError):
+            self.recover(self.fail)
+        marker.unlink()
+        (self.root / "quarantine").symlink_to(self.source)
+        with self.assertRaises(ValueError):
+            self.recover(self.fail)
+        self.assertTrue(dest.is_dir())
+
+    def test_recovery_cannot_be_combined_with_maintenance(self):
+        for other in ("--prune", "--reconcile", "--refresh-declaration"):
+            with patch("sys.stderr"), self.assertRaises(SystemExit) as error:
+                deployment.main(["--expected-sha", self.sha, "--recover-build", other])
+            self.assertEqual(error.exception.code, 2)
 
     def test_appliance_install_requires_live_publication(self):
         with patch.object(deployment, "install", return_value={}) as install, patch("builtins.print"):
@@ -228,6 +315,38 @@ class CanonicalDeployTests(unittest.TestCase):
             deployment.install(self.source, expected_sha=self.sha, home=self.home, run=run)
         self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
         self.assertFalse((self.root / "current").exists())
+
+    def test_both_launchers_agree_during_probes_and_roll_back_together(self):
+        current = self.root / "current"
+        current.symlink_to(self.releases / self.old_sha)
+        initial = (current.readlink(), self.entry.readlink())
+        observed = []
+
+        def run(argv, **kwargs):
+            if argv[0] == str(self.entry):
+                observed.append(argv[1])
+                self.assertEqual(current.resolve(), self.releases / self.sha)
+                self.assertEqual(self.entry.resolve(), current.resolve() / "bin/agent")
+                if argv[1] == "--version":
+                    raise subprocess.CalledProcessError(1, argv)
+            return subprocess.CompletedProcess(argv, 0)
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            deployment.install(self.source, expected_sha=self.sha, home=self.home, run=run)
+        self.assertEqual(observed, ["--help", "--version"])
+        self.assertEqual((current.readlink(), self.entry.readlink()), initial)
+        self.assertFalse((self.root / "previous").is_symlink())
+        self.assertFalse(any((self.home / ".config/systemd/user").iterdir()))
+
+    def test_repeat_keeps_links_units_and_history_while_verifying_provider(self):
+        with patch.object(deployment, "_publish_mcp") as publish:
+            self.install(publish_mcp=True)
+            paths = [self.entry, self.root / "current", self.root / "previous",
+                     self.root / deployment.HISTORY, *(self.home / ".config/systemd/user").iterdir()]
+            before = [path.lstat().st_ctime_ns for path in paths]
+            self.install(publish_mcp=True)
+            self.assertEqual(before, [path.lstat().st_ctime_ns for path in paths])
+            self.assertEqual(publish.call_count, 2)
 
     def test_failed_installed_probe_restores_prior_link(self):
         with self.assertRaises(subprocess.CalledProcessError):
@@ -352,6 +471,16 @@ class CanonicalDeployTests(unittest.TestCase):
         self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
         self.assertFalse((self.root / "previous").is_symlink())
         self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_publication_timings_are_non_overlapping(self):
+        ticks = [0, 1000, 3000, 6000, 10000, 15000, 21000, 28000]
+        with patch.object(deployment, "monotonic_ns", side_effect=ticks):
+            receipt = self.install(publish_mcp=True)
+        self.assertEqual(receipt["timings_us"], {
+            "preflight": 1, "prepare_release": 2, "prepare_activation": 3,
+            "activate": 4, "publication_checks": 5, "ansible": 6,
+            "history_retention": 7, "total": 28,
+        })
 
     def test_live_receipt_requires_publication_acceptance(self):
         with self.assertRaisesRegex(ValueError, "requires publication"):

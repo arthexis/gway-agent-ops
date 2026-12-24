@@ -7,9 +7,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from time import monotonic_ns
 
 from .release_activation import Activation, REPORT_UNITS, SCHEDULER_UNITS, plan_user_units
-from .release_build import prepare_release
+from .release_build import IncompleteBuild, prepare_release, quarantine_incomplete
 from .release_policy import owner_directory, require_checkout, require_idle
 from .release_publication import publish_mcp as _publish_mcp, verify_playbook
 from .release_retention import format_prune, prune, retention_plan
@@ -18,7 +19,17 @@ from .release_state import (
 )
 
 
-def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish_mcp=False, verify_live=False):
+def install(source, *, expected_sha=None, home=None, run=subprocess.run,
+            publish_mcp=False, verify_live=False, recover_build=False):
+    started = last = monotonic_ns()
+    timings = {}
+
+    def checkpoint(phase):
+        nonlocal last
+        now = monotonic_ns()
+        timings[phase] = (now - last) // 1000
+        last = now
+
     if verify_live and not publish_mcp:
         raise ValueError("live MCP verification requires publication")
     source = Path(source).resolve(strict=True)
@@ -34,19 +45,29 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
         owner_directory(releases)
         activation = Activation.capture(home, root)
         history = _read_history(root)
-        destination, identity = prepare_release(source, sha, root, run=run)
+        saved = quarantine_incomplete(home, root, sha, history) if recover_build else None
+        if saved is not None:
+            print(f"Agent Ops: interrupted build preserved at {saved}", file=sys.stderr)
+        checkpoint("preflight")
+        destination, identity = prepare_release(source, sha, root, run=run, history=history)
+        checkpoint("prepare_release")
         require_checkout(source, sha)
         plan = plan_user_units(source, home, sha)
         if publish_mcp:
             verify_playbook(source, sha)
         require_idle()
+        checkpoint("prepare_activation")
         with activation.activate(destination, plan, run=run):
+            checkpoint("activate")
             if publish_mcp:
                 require_checkout(source, sha)
                 verify_playbook(source, sha)
                 options = {"verify_live": True} if verify_live else {}
+                checkpoint("publication_checks")
                 _publish_mcp(source, home, sha, run=run, **options)
 
+        if publish_mcp:
+            checkpoint("ansible")
         record = {"sha": sha, "identity": identity}
         # A repeat with the same verified identity needs no additional write.
         try:
@@ -58,8 +79,13 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
             enabled = False
             print("Agent Ops: retention evidence unavailable", file=sys.stderr)
         receipt = {"installed_sha": sha, "active": str(destination), "prune_enabled": enabled}
+        if saved is not None:
+            receipt["quarantined_build"] = str(saved)
         if verify_live:
             receipt["live_mcp_sha"] = sha
+        checkpoint("history_retention")
+        timings["total"] = (last - started) // 1000
+        receipt["timings_us"] = timings
         return receipt
 
 
@@ -70,6 +96,8 @@ def main(argv=None):
     parser.add_argument("--appliance", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--publish-mcp", action="store_true")
     parser.add_argument("--verify-live-mcp", action="store_true")
+    parser.add_argument("--recover-build", action="store_true",
+                        help="quarantine an inactive incomplete candidate and rebuild the approved SHA")
     parser.add_argument("--prune", action="store_true")
     parser.add_argument("--reconcile", action="store_true")
     parser.add_argument("--refresh-declaration", action="store_true")
@@ -82,6 +110,9 @@ def main(argv=None):
     mode.add_argument("--apply", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.recover_build and (not args.expected_sha or args.prune or args.reconcile
+                               or args.refresh_declaration):
+        parser.error("--recover-build requires an installation with --expected-sha")
     try:
         if args.refresh_declaration:
             if args.reconcile or args.prune or args.apply or args.dry_run or args.json or args.commit_evidence:
@@ -111,8 +142,11 @@ def main(argv=None):
             if args.apply or args.dry_run or args.json:
                 parser.error("prune-specific options require --prune")
             print(json.dumps(install(args.source, expected_sha=args.expected_sha,
+                                     recover_build=args.recover_build,
                                      publish_mcp=args.appliance or args.publish_mcp,
                                      verify_live=args.appliance or args.verify_live_mcp), sort_keys=True))
+    except IncompleteBuild:
+        parser.exit(1, "Agent Ops: unverified build. Inspect it before using --recover-build.\n")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.exit(1, "Agent Ops installation refused: " + type(exc).__name__ + "\n")
 

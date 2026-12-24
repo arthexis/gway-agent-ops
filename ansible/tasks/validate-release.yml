@@ -3,6 +3,7 @@
   ansible.builtin.stat:
     path: "{{ agentops_release_root }}/{{ agentops_revision }}/bin/agent-mcp"
     follow: false
+    get_checksum: false
   register: agentops_binary
 
 - name: Require regular executable in pinned release
@@ -10,6 +11,7 @@
     that:
       - agentops_binary.stat.exists
       - agentops_binary.stat.isreg
+      - agentops_binary.stat.pw_name == agentops_checkout_owner
       - agentops_binary.stat.executable
       - not agentops_binary.stat.islnk
 

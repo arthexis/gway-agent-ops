@@ -46,6 +46,27 @@ Private state remains outside the immutable release directory.
 `gway-remote` invokes this canonical script, not a separate Agent Ops
 installer. Do not invoke the wrapper as root.
 
+Successful installation JSON includes `timings_us` in integer microseconds from
+a monotonic clock. The sequence covers preflight (including lock acquisition),
+release build or reuse and probes, activation preparation, the CLI and unit
+switch, optional publication checks and Ansible, then history and retention.
+`total` spans the same interval and excludes lock release and JSON printing.
+Individual phases round down independently. The activation window through
+provider acceptance includes `activate`, `publication_checks` and `ansible`.
+
+The publication CI job reports one build and one repeat in a disposable home.
+Its startup estimate runs from launching sudo to the first Ansible task banner.
+The MCP task estimate spans the session task up to the response validation
+banner, including Ansible module overhead. Both are included in `ansible`.
+These runner samples are separate from appliance measurements.
+
+The installer prepares the user units and rollback pointer before switching
+the CLI and current release links in adjacent atomic replacements. The pair
+is not atomic as a whole. Both links must resolve to the candidate before
+the installed CLI probes run. The Ansible play uses local pipelining and
+checksums only where needed for rollback and guarded refresh. A repeat
+still verifies the installed CLI, registry readback and live provider.
+
 The installer keeps one owner lock across preparation, activation, publication
 and receipt generation. A change to activation links during preparation aborts
 the switch. If publication fails, Ansible handles manifest rollback and the
@@ -53,6 +74,86 @@ installer restores the user units and links before releasing the lock. After
 publication succeeds, a history write failure disables retention and leaves
 the verified installation active. Cleanup requires a separate explicit prune
 request and uses the same lock.
+
+### Recovering an interrupted build
+
+A new release receives a private completion marker tied to its SHA, device
+and inode after the build probes succeed. This records build completion only.
+Activation, verification history and live MCP acceptance remain separate.
+A legacy release without a marker needs matching verification history.
+
+If installation reports an unverified candidate, inspect the directory and
+confirm sufficient space for another copy. With the same clean approved
+checkout and idle owner admission, explicitly request recovery:
+
+```sh
+sh ./deploy.sh --expected-sha "$APPROVED_SHA" --recover-build
+```
+
+This installation mode moves the inactive candidate into a unique private
+directory under `~/.local/share/gway-agent-ops/quarantine/` and builds afresh.
+The path is printed to stderr and returned as `quarantined_build` on success.
+No candidate tools run before quarantine. Completed or verified directories,
+the active CLI, current and previous releases are protected. Quarantine is
+outside automatic retention and survives another failure. If the original
+directory is already absent, use normal installation. For interrupted
+activation of a referenced release, use reconciliation instead.
+
+### Reconciling an active release after interrupted acceptance
+
+Use the idle installation owner and a reviewed checkout. Obtain both full
+revisions independently from approved release records. This procedure needs
+a distinct, previously verified rollback release. Stop on a first install,
+missing history, conflicting pointers, a busy lock or a failed probe. Preserve
+the evidence for review and leave links, history and retention untouched.
+
+```sh
+sh ./deploy.sh --reconcile --expected-sha "$ACTIVE_SHA" \
+  --expected-previous-sha "$PREVIOUS_SHA"
+```
+
+The JSON preview probes the installed CLI and live MCP, checks the manifest
+and compares evidence again under the installer lock. It leaves history
+unchanged. If already `verified`, stop. For `preview`, review the revisions,
+`manifest_sha256` and `history_rotation_required`. With approval to record
+independent verification, pass the exact returned `evidence_sha256`.
+
+```sh
+sh ./deploy.sh --reconcile --expected-sha "$ACTIVE_SHA" \
+  --expected-previous-sha "$PREVIOUS_SHA" --commit-evidence "$EVIDENCE_SHA256"
+```
+
+A full journal is archived before rotation. Stale evidence requires a new
+preview and review. The receipt retains `original_install_success: not_attested`.
+Reconciliation neither rebuilds nor activates a release.
+
+### Refreshing only the broker declaration
+
+This separate write requires a verified active release, an approved target
+checkout under `~/.local/share/gway-agent-ops/checkouts/$TARGET_SHA` and the
+current `manifest_sha256` from reconciliation. The target must descend from
+both the active and previously declared revisions (equality is allowed).
+
+```sh
+sh ./deploy.sh --refresh-declaration --expected-sha "$ACTIVE_SHA" \
+  --expected-previous-sha "$PREVIOUS_SHA" --approved-deployment-sha "$TARGET_SHA" \
+  --expected-manifest-sha256 "$MANIFEST_SHA256"
+```
+
+Check for `declaration_verified`, the unchanged `active_sha`, the approved
+`deployment_sha` and `deployment_started: false`. A changed declaration uses
+the guarded Ansible publisher. An identical declaration skips publication.
+Both paths verify the resulting manifest.
+
+### Acceptance evidence
+
+The [isolated wrapper run](https://github.com/arthexis/gway-agent-ops/actions/runs/51509975533)
+covers first install, contention, rollback and repeat with real Ansible.
+For separately authorized appliance acceptance, record idle admission and
+lock behavior, installed CLI and live MCP revision against the manifest,
+user timer state, `sh ./deploy.sh --prune --json` preview and timing deltas
+for comparable runs in [#230](https://github.com/arthexis/gway-agent-ops/issues/230).
+Keep runner and appliance measurements separate.
 
 ## GWAY-001 agent issue routing
 
@@ -456,6 +557,23 @@ target. Older standalone playbooks have no task directory.
 
 An ordinary checkout preserves the broker pin. A guarded refresh requires the
 approved target checkout, the prior manifest checksum and live verification of the active SHA.
+The playbook derives the owner home from `agentops_checkout_owner` (default
+`arthe`) and uses `agentops_install_root` for releases, current and checkouts.
+The executable must belong to the configured owner. The registry defaults to
+`/etc/gway-mcp-providers` and is independent of the owner home.
+
+When the trusted manifest already matches the desired JSON and root group,
+Ansible skips snapshot creation and manifest writes. It still checks the
+manifest readback, the guarded refresh checksum when supplied, and the live
+MCP session requested by the installer. Failure on this path leaves the
+existing manifest untouched.
+
+Before changing an existing manifest, Ansible checks the private rollback copy against the original
+bytes. A preparation failure discards the temporary copy without writing to the
+registry entry. After publication, the complete readback must match the desired
+document. A failed verification restores the original bytes or removes the new
+entry on first installation. If restoration fails, the backup remains for recovery.
+
 Reconciliation independently opens a new MCP session and checks initialization
 and ping against the active revision.
 

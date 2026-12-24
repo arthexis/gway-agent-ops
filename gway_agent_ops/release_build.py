@@ -1,5 +1,6 @@
 """Prepare and probe a candidate under the installer lock without activating it."""
 from contextlib import contextmanager
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -7,7 +8,7 @@ import sys
 import tarfile
 import tempfile
 
-from .release_policy import directory_identity, owner_directory, owner_executable
+from .release_policy import directory_identity, owner_directory, owner_executable, private_file, release_for
 
 
 @contextmanager
@@ -47,19 +48,92 @@ def _build_source(source, sha, root):
         yield tree
 
 
-def prepare_release(source, sha, root, *, run):
-    """Leave incomplete builds in place for explicit recovery by the owner."""
+PENDING = ".agentops-build-pending"
+COMPLETE = ".agentops-build-complete"
+
+
+class IncompleteBuild(ValueError):
+    """The candidate must not be executed without explicit recovery."""
+
+
+def _evidence(destination, identity):
+    return f"v1 {destination.name} {identity[0]} {identity[1]}\n".encode("ascii")
+
+
+def _record_complete(destination, identity):
+    """Mark successful build probes, independently of subsequent activation."""
+    fd = os.open(destination / COMPLETE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(_evidence(destination, identity))
+        stream.flush()
+        os.fsync(stream.fileno())
+    fd = os.open(destination, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _complete(destination, identity, history):
+    marker = destination / COMPLETE
+    try:
+        info = private_file(marker)
+    except FileNotFoundError:
+        pending = destination / PENDING
+        if pending.exists() or pending.is_symlink():
+            return False
+        # Older installations predate completion markers.
+        return any(row["sha"] == destination.name and row["identity"] == identity
+                   for row in history)
+    expected = _evidence(destination, identity)
+    return info.st_size == len(expected) and marker.read_bytes() == expected
+
+
+def quarantine_incomplete(home, root, sha, history):
+    """Move one unverified, unreferenced directory under the existing owner lock."""
+    releases = root / "releases"
+    candidate = releases / sha
+    identity = directory_identity(candidate)
+    if (_complete(candidate, identity, history)
+            or any(row["identity"] == identity for row in history)):
+        raise ValueError("cannot recover a completed or verified build")
+    for link in (root / "current", root / "previous", home / ".local/bin/agent"):
+        if release_for(link, releases) == candidate:
+            raise ValueError("cannot recover a referenced release")
+    quarantine = root / "quarantine"
+    quarantine.mkdir(mode=0o700, exist_ok=True)
+    if owner_directory(quarantine).st_mode & 0o077:
+        raise ValueError("unsafe build quarantine")
+    if directory_identity(candidate) != identity:
+        raise ValueError("candidate changed before quarantine")
+    # Reserve a unique private parent. Never overwrite or recursively delete a tree.
+    saved = Path(tempfile.mkdtemp(dir=quarantine, prefix="interrupted-")) / sha
+    candidate.rename(saved)
+    if directory_identity(saved) != identity:
+        raise ValueError("quarantine identity changed")
+    return saved
+
+
+def prepare_release(source, sha, root, *, run, history):
+    """Never run a candidate until its build completed or it was verified previously."""
     destination = root / "releases" / sha
     if destination.is_symlink():
         raise ValueError("symlink release")
-    if not destination.exists():
+    fresh = not destination.exists()
+    if fresh:
+        destination.mkdir(mode=0o700)
+        identity = directory_identity(destination)
+        # An old history record can match a reused inode after pruning.
+        (destination / PENDING).touch(mode=0o600, exist_ok=False)
         run([sys.executable, "-m", "venv", str(destination)], check=True, timeout=90)
         owner_directory(destination)
         with _build_source(source, sha, root) as build_source:
             run([str(destination / "bin/pip"), "install", "--no-deps", str(build_source)],
-                check=True, timeout=300, cwd=build_source)
+                check=True, timeout=300, cwd=build_source, stdout=sys.stderr)
     else:
-        owner_directory(destination)
+        identity = directory_identity(destination)
+        if not _complete(destination, identity, history):
+            raise IncompleteBuild("unverified candidate requires --recover-build")
     exe = destination / "bin/agent"
     owner_executable(exe)
     # Probe the bundled dependency in the immutable release, not the
@@ -70,4 +144,9 @@ def prepare_release(source, sha, root, *, run):
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     run([str(exe), "--help"], check=True, timeout=30,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return destination, directory_identity(destination)
+    if directory_identity(destination) != identity:
+        raise ValueError("release directory changed during build")
+    if fresh:
+        _record_complete(destination, identity)
+        (destination / PENDING).unlink()
+    return destination, identity

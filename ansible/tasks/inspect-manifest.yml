@@ -3,6 +3,7 @@
   ansible.builtin.stat:
     path: "{{ agentops_manifest_dir }}"
     follow: false
+    get_checksum: false
   register: registry
 - name: Reject symlinked or non-directory registry
   ansible.builtin.assert:
@@ -10,6 +11,9 @@
       - not (registry.stat.islnk | default(false))
       - not (registry.stat.exists | default(false)) or (registry.stat.isdir | default(false))
 - name: Ensure root-owned provider registry exists
+  when: >-
+    not registry.stat.exists or registry.stat.uid != 0 or registry.stat.gid != 0
+    or registry.stat.mode != '0755'
   ansible.builtin.file:
     path: "{{ agentops_manifest_dir }}"
     state: directory
@@ -20,6 +24,7 @@
   ansible.builtin.stat:
     path: "{{ agentops_manifest_path }}"
     follow: false
+    get_checksum: false
   register: existing_manifest
 - name: Reject symlinked or nonregular manifest
   ansible.builtin.assert:
@@ -37,6 +42,18 @@
     src: "{{ agentops_manifest_path }}"
   register: previous_manifest
   when: existing_manifest.stat.exists | default(false)
+- name: Decode the prior document and hash its original bytes
+  ansible.builtin.set_fact:
+    prior_manifest: >-
+      {%- set raw = previous_manifest.content | b64decode -%}
+      {{ {'document': raw | from_json, 'digest': raw | hash('sha256')} }}
+  when: existing_manifest.stat.exists | default(false)
+  no_log: true
+- name: Require an existing manifest to be a JSON object
+  ansible.builtin.assert:
+    that:
+      - prior_manifest.document is mapping
+  when: existing_manifest.stat.exists | default(false)
 - name: Require exact current manifest for declaration-only refresh
   ansible.builtin.assert:
     that:
@@ -44,16 +61,34 @@
       - existing_manifest.stat.exists | default(false)
       - agentops_deployment_checkout is defined
       - agentops_verify_live_mcp | default(false) | bool
-      - (previous_manifest.content | b64decode | hash('sha256')) == agentops_expected_manifest_sha256
-      - (previous_manifest.content | b64decode | from_json).revision == agentops_revision
-      - (previous_manifest.content | b64decode | from_json).source_id == 'agentops'
-      - (previous_manifest.content | b64decode | from_json).executable == agentops_active_root ~ '/bin/agent-mcp'
-      - (previous_manifest.content | b64decode | from_json).argv == [agentops_active_root ~ '/bin/agent-mcp']
+      - prior_manifest.digest == agentops_expected_manifest_sha256
+      - prior_manifest.document.revision == agentops_revision
+      - prior_manifest.document.source_id == 'agentops'
+      - prior_manifest.document.executable == agentops_active_root ~ '/bin/agent-mcp'
+      - prior_manifest.document.argv == [agentops_active_root ~ '/bin/agent-mcp']
   when: agentops_expected_manifest_sha256 is defined
 - name: Preserve existing broker pin unless explicitly refreshed
   ansible.builtin.set_fact:
-    broker_declaration: "{{ (previous_manifest.content | b64decode | from_json).get('deployment', {}) if existing_manifest.stat.exists | default(false) else {} }}"
+    broker_declaration: "{{ prior_manifest.document.get('deployment', {}) if existing_manifest.stat.exists | default(false) else {} }}"
 - name: Bind explicitly authorized target
   ansible.builtin.set_fact:
     broker_declaration: "{{ {'schema': 1, 'checkout': agentops_deployment_checkout, 'runner': agentops_deployment_checkout ~ '/broker-deploy.sh', 'revision': agentops_deployment_revision} }}"
   when: agentops_deployment_checkout is defined
+- name: Build the desired manifest with the authorized broker declaration
+  vars:
+    base_manifest:
+      source_id: agentops
+      revision: "{{ agentops_revision }}"
+      executable: "{{ agentops_active_root }}/bin/agent-mcp"
+      argv:
+        - "{{ agentops_active_root }}/bin/agent-mcp"
+  ansible.builtin.set_fact:
+    desired_manifest: >-
+      {{ (prior_manifest.document if agentops_expected_manifest_sha256 is defined else base_manifest)
+         | combine({'deployment': broker_declaration} if broker_declaration else {}) }}
+  no_log: true
+- name: Determine whether publication requires a write
+  ansible.builtin.set_fact:
+    manifest_write_required: >-
+      {{ not existing_manifest.stat.exists or existing_manifest.stat.gid != 0
+         or (prior_manifest.document | to_json(sort_keys=true)) != (desired_manifest | to_json(sort_keys=true)) }}
