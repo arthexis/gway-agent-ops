@@ -6,6 +6,9 @@ purchase/spend authorization. Session snapshots remain observational only.
 import hashlib
 import hmac
 
+WEEKLY_ONLY_PLANS = ("pro", "prolite")
+SUPPORTED_PLANS = ("plus", *WEEKLY_ONLY_PLANS)
+
 
 def account_matches(reply, context):
     """Compare the backend account to the existing private account partition."""
@@ -59,7 +62,7 @@ def assess(reply, *, account_match):
     spend = selected.get("spendControlReached") if selected is not None else None
     reached = selected.get("rateLimitReachedType") if selected is not None else None
     plan = selected.get("planType") if selected and match is True else None
-    if plan not in ("plus", "pro") or reply.get("planType", plan) != plan:
+    if plan not in SUPPORTED_PLANS or reply.get("planType", plan) != plan:
         plan = None
     durations = []
     if selected and match is True:
@@ -71,7 +74,7 @@ def assess(reply, *, account_match):
     authority = {
         "observed_window_minutes": sorted(durations),
         "plan": plan,
-        "applicable_windows": (["weekly"] if plan == "pro" else
+        "applicable_windows": (["weekly"] if plan in WEEKLY_ONLY_PLANS else
                                ["five_hour", "weekly"] if plan == "plus" else None),
         "ordinary_usage_allowed": allowed,
         "account_match": match,
