@@ -4,7 +4,14 @@
   hosts: localhost
   connection: local
   gather_facts: false
+  # Local modules run under the already privileged controller interpreter.
+  module_defaults:
+    ansible.builtin.stat:
+      get_mime: false
+      get_attributes: false
   vars:
+    ansible_pipelining: true
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
     agentops_checkout_owner: arthe
     agentops_owner_home: "/home/{{ agentops_checkout_owner }}"
     agentops_install_root: "{{ agentops_owner_home }}/.local/share/gway-agent-ops"

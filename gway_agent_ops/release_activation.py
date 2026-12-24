@@ -173,16 +173,19 @@ class Activation:
             raise ValueError("activation pointers changed during build")
         exe = destination / "bin/agent"
         try:
-            if self.old != destination:
-                _switch(self.entry, exe)
-            if self.entry.resolve(strict=True) != exe:
-                raise ValueError("installed activation mismatch")
-            probe_cli(self.entry, run=run)
             with _user_unit_transaction(plan):
                 if self.old is not None and self.old != destination:
                     _switch(self.previous, self.old)
-                if self.current.resolve() != destination or not self.current.is_symlink():
+                # Resolve the existing pointer before the two adjacent replacements.
+                change_current = not self.current.is_symlink() or self.current.resolve() != destination
+                if self.old != destination:
+                    _switch(self.entry, exe)
+                if change_current:
                     _switch(self.current, destination)
+                if (self.entry.resolve(strict=True) != exe
+                        or self.current.resolve(strict=True) != destination):
+                    raise ValueError("installed activation mismatch")
+                probe_cli(self.entry, run=run)
                 yield
         except BaseException:
             _restore_links(self.snapshot)

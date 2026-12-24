@@ -124,6 +124,8 @@ jobs:
           cmp "$fixture/published.json" "$fixture/registry/agentops.json"
           test -z "$(find "$fixture/registry" -name '.agentops-rollback-*' -print -quit)"
       - name: Open the real stdio server and roll back publication on live SHA mismatch
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -eu
           fixture=$(mktemp -d)
@@ -143,6 +145,34 @@ jobs:
           vars="agentops_revision=$sha agentops_install_root=$root agentops_active_root=$fixture/current agentops_checkout_owner=$(id -un) agentops_manifest_dir=$fixture/registry agentops_verify_live_mcp=true"
           ansible_bin=$(command -v ansible-playbook)
           sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars"
+          # Compare changed playbooks on the same runner and already verified registry.
+          if test -n "$BASE_SHA"; then
+            git fetch -q --no-tags --depth=1 origin "$BASE_SHA"
+            if ! git diff --quiet "$BASE_SHA" HEAD -- ansible; then
+              mkdir "$fixture/base"
+              git archive "$BASE_SHA" ansible | tar -x -C "$fixture/base"
+              python - "$fixture" "$ansible_bin" "$vars" <<'PY'
+          import json, statistics, subprocess, sys, time
+          from pathlib import Path
+          fixture, ansible, variables = sys.argv[1:]
+          registry = Path(fixture) / "registry"
+          manifest = registry / "agentops.json"
+          before = manifest.read_bytes()
+          samples = {"base": [], "candidate": []}
+          for name in ("base", "candidate", "candidate", "base", "base", "candidate"):
+              source = Path(fixture) / "base" if name == "base" else Path.cwd()
+              start = time.monotonic_ns()
+              subprocess.run(["sudo", "-n", ansible, "-i", "localhost,", "-c", "local",
+                              str(source / "ansible/publish-mcp.yml"), "-e", variables],
+                             stdout=subprocess.DEVNULL, timeout=120, check=True)
+              samples[name].append((time.monotonic_ns() - start) // 1000)
+              assert manifest.read_bytes() == before
+              assert not list(registry.glob(".agentops-rollback-*"))
+          print("PAIRED_PUBLICATION_US", json.dumps(samples))
+          print("MEDIAN_PUBLICATION_US", {k: statistics.median(v) for k,v in samples.items()})
+          PY
+            fi
+          fi
           # Directory metadata catches create/unlink of otherwise invisible snapshots.
           registry_state() {
             stat -c '%d:%i:%s:%y:%z' "$fixture/registry" "$fixture/registry/agentops.json"
@@ -205,8 +235,11 @@ jobs:
                       "agentops_manifest_path": manifest,
                   }.items():
                       argv += ["-e", f"{var}={path}"]
+                  if measure:
+                      return timed_publication(argv, **kwargs)
               return subprocess.run(argv, **kwargs)
 
+          measure = False
           try:
               install(Path.cwd(), expected_sha=sha, home=home, run=use_fixture_paths,
                       publish_mcp=True, verify_live=True)
@@ -223,6 +256,58 @@ jobs:
           request = '{"jsonrpc":"2.0","id":1,"method":"initialize"}' + chr(10)
           probe = subprocess.check_output([executable], input=request, text=True, timeout=10)
           assert json.loads(probe)["result"]["serverInfo"]["releaseSha"] == stale
+          # The rejected candidate is disposable. Rebuild it, then reuse the same SHA.
+          import os
+          from threading import Thread
+          from time import monotonic_ns
+
+          def timed_publication(argv, **kwargs):
+              # Observe only task boundaries in this CI fixture. No production callbacks.
+              reader, writer = os.pipe()
+              def watch():
+                  with os.fdopen(reader, "rb") as stream:
+                      for line in stream:
+                          if line.startswith(b"TASK ["):
+                              now = monotonic_ns()
+                              tasks.append((line.split(b"[", 1)[1].split(b"]", 1)[0].decode(), now))
+                              marks.setdefault("first", now)
+                              if b"Open a fresh MCP session" in line:
+                                  marks["probe"] = now
+                              if b"Require a healthy MCP response" in line:
+                                  marks["verified"] = now
+              thread = Thread(target=watch, daemon=True)
+              thread.start()
+              kwargs["stdout"] = writer
+              try:
+                  marks["start"] = monotonic_ns()
+                  return subprocess.run(argv[:2] + [sys.executable, "-u"] + argv[2:], **kwargs)
+              finally:
+                  os.close(writer)
+                  thread.join(timeout=5)
+                  assert not thread.is_alive()
+
+          (root / "releases" / sha).rename(fixture / "rejected-candidate")
+          measure = True
+          for case in ("build", "repeat"):
+              marks, tasks = {}, []
+              receipt = install(Path.cwd(), expected_sha=sha, home=home, run=use_fixture_paths,
+                                publish_mcp=True, verify_live=True)
+              assert receipt["installed_sha"] == receipt["live_mcp_sha"] == sha
+              times = receipt["timings_us"]
+              assert 0 <= times["total"] - sum(v for k,v in times.items() if k != "total") < 7
+              assert marks["start"] < marks["first"] < marks["probe"] < marks["verified"]
+              detail = {"startup": (marks["first"] - marks["start"]) // 1000,
+                        "mcp_task": (marks["verified"] - marks["probe"]) // 1000}
+              assert sum(detail.values()) <= times["ansible"]
+              spans = [((end - start) // 1000, name)
+                       for (name, start), (_, end) in zip(tasks, tasks[1:])]
+              print("SLOW_TASKS_US", case, json.dumps(sorted(spans, reverse=True)[:12]))
+              print("RELEASE_BASELINE", json.dumps({"case": case, "timings_us": times,
+                    "within_ansible_us": detail}, sort_keys=True))
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  print("### Release baseline (microseconds) —", case, file=summary)
+                  print("    " + json.dumps(times), file=summary)
+                  print("    Included in ansible: " + json.dumps(detail), file=summary)
           PY
       - name: Guard declaration-only refresh with exact manifest checksum
         run: |

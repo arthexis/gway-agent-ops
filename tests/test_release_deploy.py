@@ -108,6 +108,10 @@ class CanonicalDeployTests(unittest.TestCase):
         for _ in range(2):
             result = deployment.install(self.source, expected_sha=sha, home=self.home, run=run)
             self.assertEqual(result["installed_sha"], sha)
+            phases = result["timings_us"]
+            self.assertNotIn("ansible", phases)
+            self.assertNotIn("publication_checks", phases)
+            self.assertTrue(all(type(v) is int and v >= 0 for v in phases.values()))
             self.assertEqual(git("status", "--porcelain", "--untracked-files=all"), "")
             self.assertEqual(self.entry.resolve(), destination / "bin/agent")
             self.assertFalse(list(self.root.glob(".build-*")))
@@ -228,6 +232,38 @@ class CanonicalDeployTests(unittest.TestCase):
             deployment.install(self.source, expected_sha=self.sha, home=self.home, run=run)
         self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
         self.assertFalse((self.root / "current").exists())
+
+    def test_both_launchers_agree_during_probes_and_roll_back_together(self):
+        current = self.root / "current"
+        current.symlink_to(self.releases / self.old_sha)
+        initial = (current.readlink(), self.entry.readlink())
+        observed = []
+
+        def run(argv, **kwargs):
+            if argv[0] == str(self.entry):
+                observed.append(argv[1])
+                self.assertEqual(current.resolve(), self.releases / self.sha)
+                self.assertEqual(self.entry.resolve(), current.resolve() / "bin/agent")
+                if argv[1] == "--version":
+                    raise subprocess.CalledProcessError(1, argv)
+            return subprocess.CompletedProcess(argv, 0)
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            deployment.install(self.source, expected_sha=self.sha, home=self.home, run=run)
+        self.assertEqual(observed, ["--help", "--version"])
+        self.assertEqual((current.readlink(), self.entry.readlink()), initial)
+        self.assertFalse((self.root / "previous").is_symlink())
+        self.assertFalse(any((self.home / ".config/systemd/user").iterdir()))
+
+    def test_repeat_keeps_links_units_and_history_while_verifying_provider(self):
+        with patch.object(deployment, "_publish_mcp") as publish:
+            self.install(publish_mcp=True)
+            paths = [self.entry, self.root / "current", self.root / "previous",
+                     self.root / deployment.HISTORY, *(self.home / ".config/systemd/user").iterdir()]
+            before = [path.lstat().st_ctime_ns for path in paths]
+            self.install(publish_mcp=True)
+            self.assertEqual(before, [path.lstat().st_ctime_ns for path in paths])
+            self.assertEqual(publish.call_count, 2)
 
     def test_failed_installed_probe_restores_prior_link(self):
         with self.assertRaises(subprocess.CalledProcessError):
@@ -352,6 +388,16 @@ class CanonicalDeployTests(unittest.TestCase):
         self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
         self.assertFalse((self.root / "previous").is_symlink())
         self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_publication_timings_are_non_overlapping(self):
+        ticks = [0, 1000, 3000, 6000, 10000, 15000, 21000, 28000]
+        with patch.object(deployment, "monotonic_ns", side_effect=ticks):
+            receipt = self.install(publish_mcp=True)
+        self.assertEqual(receipt["timings_us"], {
+            "preflight": 1, "prepare_release": 2, "prepare_activation": 3,
+            "activate": 4, "publication_checks": 5, "ansible": 6,
+            "history_retention": 7, "total": 28,
+        })
 
     def test_live_receipt_requires_publication_acceptance(self):
         with self.assertRaisesRegex(ValueError, "requires publication"):
