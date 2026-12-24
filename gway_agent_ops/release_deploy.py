@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from time import monotonic_ns
 
 from .release_activation import Activation, REPORT_UNITS, SCHEDULER_UNITS, plan_user_units
 from .release_build import prepare_release
@@ -19,6 +20,15 @@ from .release_state import (
 
 
 def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish_mcp=False, verify_live=False):
+    started = last = monotonic_ns()
+    timings = {}
+
+    def checkpoint(phase):
+        nonlocal last
+        now = monotonic_ns()
+        timings[phase] = (now - last) // 1000
+        last = now
+
     if verify_live and not publish_mcp:
         raise ValueError("live MCP verification requires publication")
     source = Path(source).resolve(strict=True)
@@ -34,19 +44,26 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
         owner_directory(releases)
         activation = Activation.capture(home, root)
         history = _read_history(root)
+        checkpoint("preflight")
         destination, identity = prepare_release(source, sha, root, run=run)
+        checkpoint("prepare_release")
         require_checkout(source, sha)
         plan = plan_user_units(source, home, sha)
         if publish_mcp:
             verify_playbook(source, sha)
         require_idle()
+        checkpoint("prepare_activation")
         with activation.activate(destination, plan, run=run):
+            checkpoint("activate")
             if publish_mcp:
                 require_checkout(source, sha)
                 verify_playbook(source, sha)
                 options = {"verify_live": True} if verify_live else {}
+                checkpoint("publication_checks")
                 _publish_mcp(source, home, sha, run=run, **options)
 
+        if publish_mcp:
+            checkpoint("ansible")
         record = {"sha": sha, "identity": identity}
         # A repeat with the same verified identity needs no additional write.
         try:
@@ -60,6 +77,9 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run, publish
         receipt = {"installed_sha": sha, "active": str(destination), "prune_enabled": enabled}
         if verify_live:
             receipt["live_mcp_sha"] = sha
+        checkpoint("history_retention")
+        timings["total"] = (last - started) // 1000
+        receipt["timings_us"] = timings
         return receipt
 
 

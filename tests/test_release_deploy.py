@@ -108,6 +108,10 @@ class CanonicalDeployTests(unittest.TestCase):
         for _ in range(2):
             result = deployment.install(self.source, expected_sha=sha, home=self.home, run=run)
             self.assertEqual(result["installed_sha"], sha)
+            phases = result["timings_us"]
+            self.assertNotIn("ansible", phases)
+            self.assertNotIn("publication_checks", phases)
+            self.assertTrue(all(type(v) is int and v >= 0 for v in phases.values()))
             self.assertEqual(git("status", "--porcelain", "--untracked-files=all"), "")
             self.assertEqual(self.entry.resolve(), destination / "bin/agent")
             self.assertFalse(list(self.root.glob(".build-*")))
@@ -352,6 +356,16 @@ class CanonicalDeployTests(unittest.TestCase):
         self.assertEqual(self.entry.resolve(), self.releases / self.old_sha / "bin/agent")
         self.assertFalse((self.root / "previous").is_symlink())
         self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_publication_timings_are_non_overlapping(self):
+        ticks = [0, 1000, 3000, 6000, 10000, 15000, 21000, 28000]
+        with patch.object(deployment, "monotonic_ns", side_effect=ticks):
+            receipt = self.install(publish_mcp=True)
+        self.assertEqual(receipt["timings_us"], {
+            "preflight": 1, "prepare_release": 2, "prepare_activation": 3,
+            "activate": 4, "publication_checks": 5, "ansible": 6,
+            "history_retention": 7, "total": 28,
+        })
 
     def test_live_receipt_requires_publication_acceptance(self):
         with self.assertRaisesRegex(ValueError, "requires publication"):

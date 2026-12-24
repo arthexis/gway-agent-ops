@@ -46,6 +46,20 @@ Private state remains outside the immutable release directory.
 `gway-remote` invokes this canonical script, not a separate Agent Ops
 installer. Do not invoke the wrapper as root.
 
+Successful installation JSON includes `timings_us` in integer microseconds from
+a monotonic clock. The sequence covers preflight (including lock acquisition),
+release build or reuse and probes, activation preparation, the CLI and unit
+switch, optional publication checks and Ansible, then history and retention.
+`total` spans the same interval and excludes lock release and JSON printing.
+Individual phases round down independently. The activation window through
+provider acceptance includes `activate`, `publication_checks` and `ansible`.
+
+The publication CI job reports one build and one repeat in a disposable home.
+Its startup estimate runs from launching sudo to the first Ansible task banner.
+The MCP task estimate spans the session task up to the response validation
+banner, including Ansible module overhead. Both are included in `ansible`.
+These runner samples are separate from appliance measurements.
+
 The installer keeps one owner lock across preparation, activation, publication
 and receipt generation. A change to activation links during preparation aborts
 the switch. If publication fails, Ansible handles manifest rollback and the
