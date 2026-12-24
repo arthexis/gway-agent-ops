@@ -456,6 +456,12 @@ target. Older standalone playbooks have no task directory.
 
 An ordinary checkout preserves the broker pin. A guarded refresh requires the
 approved target checkout, the prior manifest checksum and live verification of the active SHA.
+Before publication, Ansible checks the private rollback copy against the original
+bytes. A preparation failure discards the temporary copy without writing to the
+registry entry. After publication, the complete readback must match the desired
+document. A failed verification restores the original bytes or removes the new
+entry on first installation. If restoration fails, the backup remains for recovery.
+
 Reconciliation independently opens a new MCP session and checks initialization
 and ping against the active revision.
 

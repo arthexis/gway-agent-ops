@@ -82,16 +82,40 @@ jobs:
           sudo -n install -o root -g root -m 0644 "$fixture/previous.json" "$fixture/registry/agentops.json"
           vars="agentops_revision=$sha agentops_release_root=$fixture/releases agentops_active_root=$fixture/current agentops_manifest_dir=$fixture/registry agentops_manifest_path=$fixture/registry/agentops.json"
           ansible_bin=$(command -v ansible-playbook)
+          # Exercise the late checksum guard after allocation without a production test hook.
+          cp ansible/tasks/prepare-publication.yml "$fixture/prepare-publication.yml"
+          cat > "$fixture/preflight.yml" <<'YAML'
+          - hosts: localhost
+            gather_facts: false
+            vars:
+              existing_manifest:
+                stat:
+                  exists: true
+              prior_manifest:
+                digest: "{{ inspected_digest }}"
+            tasks:
+              - ansible.builtin.import_tasks: prepare-publication.yml
+          YAML
+          digest=$(sha256sum "$fixture/previous.json" | cut -d ' ' -f 1)
+          stale=$(printf '%064d' 0)
+          if sudo -n "$ansible_bin" -i localhost, -c local "$fixture/preflight.yml" -e "$vars inspected_digest=$digest agentops_expected_manifest_sha256=$stale" > "$fixture/preflight.log" 2>&1; then
+            exit 1
+          fi
+          grep -q 'preparation failed at Reject changed manifest before publication' "$fixture/preflight.log"
+          cmp "$fixture/previous.json" "$fixture/registry/agentops.json"
+          test -z "$(find "$fixture/registry" -name '.agentops-rollback-*' -print -quit)"
           if sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars agentops_test_inject_verify_failure=true" > "$fixture/fault.log" 2>&1; then
             exit 1
           fi
           grep -q 'previous manifest restored' "$fixture/fault.log"
           cmp "$fixture/previous.json" "$fixture/registry/agentops.json"
+          test -z "$(find "$fixture/registry" -name '.agentops-rollback-*' -print -quit)"
           sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars"
           python -c 'import json,sys; assert json.load(open(sys.argv[1]))["deployment"] == json.load(open(sys.argv[2]))["deployment"]' "$fixture/previous.json" "$fixture/registry/agentops.json"
           cp "$fixture/registry/agentops.json" "$fixture/published.json"
           sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars"
           cmp "$fixture/published.json" "$fixture/registry/agentops.json"
+          test -z "$(find "$fixture/registry" -name '.agentops-rollback-*' -print -quit)"
       - name: Open the real stdio server and roll back publication on live SHA mismatch
         run: |
           set -eu
@@ -195,7 +219,15 @@ jobs:
           vars="agentops_revision=$sha agentops_release_root=$root/releases agentops_active_root=$root/current agentops_manifest_dir=$fixture/registry agentops_manifest_path=$fixture/registry/agentops.json agentops_verify_live_mcp=true agentops_checkout_root=$fixture/checkouts agentops_checkout_owner=$(id -un)"
           ansible_bin=$(command -v ansible-playbook)
           sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars"
-          cp "$fixture/registry/agentops.json" "$fixture/previous.json"
+          # Unknown fields and noncanonical JSON must survive a guarded refresh.
+          python - "$fixture/registry/agentops.json" > "$fixture/previous.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as src:
+              data = json.load(src)
+          data["extension"] = {"unicode": "prueba de revisión", "nested": [False, 3, None]}
+          print(json.dumps(data, indent=2, ensure_ascii=False))
+          PY
+          sudo -n install -o root -g root -m 0644 "$fixture/previous.json" "$fixture/registry/agentops.json"
           digest=$(sha256sum "$fixture/previous.json" | cut -d ' ' -f 1)
           pin="agentops_deployment_checkout=$checkout agentops_deployment_revision=$target"
           if sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars $pin agentops_expected_manifest_sha256=$(printf '%064d' 0)" > "$fixture/stale.log" 2>&1; then
@@ -203,6 +235,13 @@ jobs:
           fi
           grep -q 'Require exact current manifest for declaration-only refresh' "$fixture/stale.log"
           cmp "$fixture/previous.json" "$fixture/registry/agentops.json"
+          test -z "$(find "$fixture/registry" -name '.agentops-rollback-*' -print -quit)"
+          if sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars $pin agentops_expected_manifest_sha256=$digest agentops_test_inject_verify_failure=true" > "$fixture/refresh-fault.log" 2>&1; then
+            exit 1
+          fi
+          grep -q 'previous manifest restored' "$fixture/refresh-fault.log"
+          cmp "$fixture/previous.json" "$fixture/registry/agentops.json"
+          test -z "$(find "$fixture/registry" -name '.agentops-rollback-*' -print -quit)"
           sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars $pin agentops_expected_manifest_sha256=$digest"
           python - "$fixture/previous.json" "$fixture/registry/agentops.json" "$checkout" "$target" <<'PY'
           import json, sys
