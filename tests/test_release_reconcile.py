@@ -1,4 +1,5 @@
 """Disposable fixtures for interrupted installer verification."""
+from itertools import chain, repeat
 import json
 from pathlib import Path
 import subprocess
@@ -184,8 +185,8 @@ class ReconcileTests(unittest.TestCase):
         digest = self.reconcile()["manifest_sha256"]
         approved = self.manifest.read_bytes()
         self.calls.clear()
-        with patch.object(repair, "trusted_manifest",
-                          side_effect=[approved, approved + b" ", approved]):
+        reads = chain([approved, approved + b" "], repeat(approved))
+        with patch.object(repair, "trusted_manifest", side_effect=reads):
             with self.assertRaisesRegex(ValueError, "manifest changed"):
                 self.refresh(digest, self.target_runner)
         self.assertEqual(self.calls, [])
