@@ -75,6 +75,30 @@ publication succeeds, a history write failure disables retention and leaves
 the verified installation active. Cleanup requires a separate explicit prune
 request and uses the same lock.
 
+### Recovering an interrupted build
+
+A new release receives a private completion marker tied to its SHA, device
+and inode after the build probes succeed. This records build completion only.
+Activation, verification history and live MCP acceptance remain separate.
+A legacy release without a marker needs matching verification history.
+
+If installation reports an unverified candidate, inspect the directory and
+confirm sufficient space for another copy. With the same clean approved
+checkout and idle owner admission, explicitly request recovery:
+
+```sh
+sh ./deploy.sh --expected-sha "$APPROVED_SHA" --recover-build
+```
+
+This installation mode moves the inactive candidate into a unique private
+directory under `~/.local/share/gway-agent-ops/quarantine/` and builds afresh.
+The path is printed to stderr and returned as `quarantined_build` on success.
+No candidate tools run before quarantine. Completed or verified directories,
+the active CLI, current and previous releases are protected. Quarantine is
+outside automatic retention and survives another failure. If the original
+directory is already absent, use normal installation. For interrupted
+activation of a referenced release, use reconciliation instead.
+
 ## GWAY-001 agent issue routing
 
 Any open, trusted-author GitHub issue in an accessible repository may be submitted

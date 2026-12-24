@@ -215,6 +215,7 @@ jobs:
           import sys
           from pathlib import Path
           from gway_agent_ops.release_deploy import install, HISTORY
+          from gway_agent_ops.release_build import COMPLETE, _record_complete, directory_identity
 
           fixture, sha, stale, ansible_bin = sys.argv[1:]
           fixture = Path(fixture)
@@ -223,6 +224,9 @@ jobs:
           registry = fixture / "registry"
           manifest = registry / "agentops.json"
           previous = manifest.read_bytes()
+          # This fixture was built manually, before injecting the stale MCP fault.
+          candidate = root / "releases" / sha
+          _record_complete(candidate, directory_identity(candidate))
 
           def use_fixture_paths(argv, **kwargs):
               if argv[:3] == ["sudo", "-n", "ansible-playbook"]:
@@ -286,12 +290,20 @@ jobs:
                   thread.join(timeout=5)
                   assert not thread.is_alive()
 
-          (root / "releases" / sha).rename(fixture / "rejected-candidate")
+          # Simulate an interruption before completion evidence was committed.
+          (candidate / COMPLETE).unlink()
+          partial = (candidate / "bin/agent-mcp").read_bytes()
           measure = True
           for case in ("build", "repeat"):
               marks, tasks = {}, []
               receipt = install(Path.cwd(), expected_sha=sha, home=home, run=use_fixture_paths,
-                                publish_mcp=True, verify_live=True)
+                                publish_mcp=True, verify_live=True, recover_build=(case == "build"))
+              if case == "build":
+                  saved = Path(receipt["quarantined_build"])
+                  assert (saved / "bin/agent-mcp").read_bytes() == partial
+                  assert (candidate / COMPLETE).is_file()
+              else:
+                  assert "quarantined_build" not in receipt
               assert receipt["installed_sha"] == receipt["live_mcp_sha"] == sha
               times = receipt["timings_us"]
               assert 0 <= times["total"] - sum(v for k,v in times.items() if k != "total") < 7
