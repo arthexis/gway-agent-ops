@@ -1,0 +1,119 @@
+"""Exercise the public wrapper against real local Ansible on an ephemeral Actions runner."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+def main():
+    if os.environ.get("GITHUB_ACTIONS") != "true" or not os.getuid():
+        raise RuntimeError("requires a non-root GitHub Actions runner")
+    # The hosted runner disposes of the root-owned registry with its temporary files.
+    fixture = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
+    home, tools, registry = fixture / "home", fixture / "tools", fixture / "registry"
+    for path in (home, tools, registry):
+        path.mkdir(mode=0o700)
+    root = home / ".local/share/gway-agent-ops"
+    manifest = registry / "agentops.json"
+    history = root / "verified-releases.json"
+    units = home / ".config/systemd/user"
+    entry = home / ".local/bin/agent"
+    current, previous = root / "current", root / "previous"
+    source = fixture / "source"
+    subprocess.run(["git", "clone", "--quiet", "--no-hardlinks", "--no-checkout",
+                    str(Path(__file__).resolve().parents[1]), str(source)], check=True)
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(source), *args], text=True).strip()
+
+    git("checkout", "--quiet", "--detach", "HEAD")
+    first = git("rev-parse", "HEAD")
+    ansible = shutil.which("ansible-playbook")
+    assert ansible and Path(ansible).is_absolute()
+    # Preserve the wrapper command and playbook. Only redirect the privileged
+    # subprocess to the runner's Ansible binary and this fixture's paths.
+    adapter = tools / "sudo"
+    adapter.write_text("""#!/bin/sh
+set -eu
+test "$1" = -n
+test "$2" = ansible-playbook
+shift 2
+exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" \\
+  -e "agentops_checkout_owner=$(id -un)" -e "agentops_owner_home=$HOME" \\
+  -e "agentops_manifest_dir=$FIXTURE_REGISTRY" \\
+  -e "agentops_test_inject_verify_failure=$FIXTURE_FAULT"
+""")
+    adapter.chmod(0o700)
+
+    def wrapper(*args, fault=False, error=None):
+        env = dict(os.environ, HOME=str(home), PATH=f"{tools}:{os.environ['PATH']}",
+                   PYTHONDONTWRITEBYTECODE="1", FIXTURE_ANSIBLE=ansible,
+                   FIXTURE_REGISTRY=str(registry), FIXTURE_FAULT=str(fault).lower())
+        result = subprocess.run(["sh", str(source / "deploy.sh"), *args], cwd=fixture,
+                                env=env, text=True, capture_output=True, timeout=480)
+        if error:
+            assert result.returncode == 1 and error in result.stderr, result.stderr[-2500:]
+            assert not result.stdout.strip(), result.stdout[:200]
+            return
+        assert result.returncode == 0, result.stderr[-2500:]
+        return json.loads(result.stdout)
+
+    def install(sha):
+        receipt = wrapper("--expected-sha", sha)
+        release = root / "releases" / sha
+        assert receipt["installed_sha"] == receipt["live_mcp_sha"] == sha
+        assert receipt["prune_enabled"] and receipt["timings_us"]["total"] > 0
+        assert current.resolve(strict=True) == release
+        assert entry.resolve(strict=True) == release / "bin/agent"
+        assert manifest.stat().st_uid == 0
+        assert json.loads(manifest.read_bytes())["revision"] == sha
+        assert json.loads(history.read_bytes())["verified"][-1]["sha"] == sha
+        assert not list(registry.glob(".agentops-rollback-*"))
+        assert git("status", "--porcelain", "--untracked-files=all") == ""
+
+    wrapper("--expected-sha", first, fault=True, error="previous manifest restored")
+    assert not manifest.exists() and not history.exists()
+    assert not any(link.is_symlink() for link in (entry, current, previous))
+    assert not list(units.iterdir())
+    assert not list(registry.glob(".agentops-rollback-*"))
+    print("First-install failure restored absent state")
+    install(first)
+    assert len(list(units.iterdir())) == 4
+    stable = [entry, current, manifest, history, registry, *units.iterdir()]
+    before = [path.lstat().st_ctime_ns for path in stable]
+    with (root / ".deploy.lock").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        wrapper("--expected-sha", first, error="BlockingIOError")
+        wrapper("--prune", "--json", error="BlockingIOError")
+    install(first)
+    assert before == [path.lstat().st_ctime_ns for path in stable]
+    print("First acceptance, lock contention and unchanged repeat passed")
+
+    # A local-only commit forces different unit bytes and a distinct real venv.
+    template = "systemd/gway-agent-report.timer"
+    with (source / template).open("a") as stream:
+        stream.write("\n# disposable upgrade fixture\n")
+    git("add", template)
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "-qm", "Isolated upgrade")
+    second = git("rev-parse", "HEAD")
+    prior = {path: path.read_bytes() for path in (manifest, history, *units.iterdir())}
+    links = {path: path.readlink() for path in (current, entry)}
+    wrapper("--expected-sha", second, fault=True, error="previous manifest restored")
+    assert all(path.read_bytes() == content for path, content in prior.items())
+    assert all(path.readlink() == target for path, target in links.items())
+    assert not previous.is_symlink() and not list(registry.glob(".agentops-rollback-*"))
+    install(second)
+    assert previous.resolve(strict=True) == root / "releases" / first
+    assert (units / Path(template).name).read_bytes() == (source / template).read_bytes()
+    preview = wrapper("--prune", "--json")
+    assert preview["dry_run"] and not preview["candidates"] and not preview["errors"]
+    assert {row["name"] for row in preview["protected"]} == {first, second}
+    print("Upgrade rollback, retry and retention preview passed")
+
+
+if __name__ == "__main__":
+    main()
