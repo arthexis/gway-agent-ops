@@ -456,7 +456,18 @@ target. Older standalone playbooks have no task directory.
 
 An ordinary checkout preserves the broker pin. A guarded refresh requires the
 approved target checkout, the prior manifest checksum and live verification of the active SHA.
-Before publication, Ansible checks the private rollback copy against the original
+The playbook derives the owner home from `agentops_checkout_owner` (default
+`arthe`) and uses `agentops_install_root` for releases, current and checkouts.
+The executable must belong to the configured owner. The registry defaults to
+`/etc/gway-mcp-providers` and is independent of the owner home.
+
+When the trusted manifest already matches the desired JSON and root group,
+Ansible skips snapshot creation and manifest writes. It still checks the
+manifest readback, the guarded refresh checksum when supplied, and the live
+MCP session requested by the installer. Failure on this path leaves the
+existing manifest untouched.
+
+Before changing an existing manifest, Ansible checks the private rollback copy against the original
 bytes. A preparation failure discards the temporary copy without writing to the
 registry entry. After publication, the complete readback must match the desired
 document. A failed verification restores the original bytes or removes the new

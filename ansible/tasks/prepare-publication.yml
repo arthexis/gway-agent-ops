@@ -3,35 +3,38 @@
 - name: Prepare a verified snapshot of an existing manifest
   when: existing_manifest.stat.exists | default(false)
   block:
-    - name: Allocate private rollback snapshot
-      ansible.builtin.tempfile:
-        state: file
-        path: "{{ agentops_manifest_dir }}"
-        prefix: .agentops-rollback-
-      register: rollback_snapshot
-      changed_when: false
-    - name: Preserve exact previous bytes
-      ansible.builtin.copy:
-        src: "{{ agentops_manifest_path }}"
-        dest: "{{ rollback_snapshot.path }}"
-        remote_src: true
-        owner: root
-        group: root
-        mode: '0600'
-      changed_when: false
-    - name: Verify rollback bytes match the inspected document
-      ansible.builtin.stat:
-        path: "{{ rollback_snapshot.path }}"
-        follow: false
-        checksum_algorithm: sha256
-      register: rollback_file
-    - name: Require a private and exact rollback copy
-      ansible.builtin.assert:
-        that:
-          - rollback_file.stat.isreg | default(false)
-          - rollback_file.stat.uid == 0
-          - rollback_file.stat.mode == '0600'
-          - rollback_file.stat.checksum == prior_manifest.digest
+    - name: Snapshot only before a manifest write
+      when: manifest_write_required
+      block:
+        - name: Allocate private rollback snapshot
+          ansible.builtin.tempfile:
+            state: file
+            path: "{{ agentops_manifest_dir }}"
+            prefix: .agentops-rollback-
+          register: rollback_snapshot
+          changed_when: false
+        - name: Preserve exact previous bytes
+          ansible.builtin.copy:
+            src: "{{ agentops_manifest_path }}"
+            dest: "{{ rollback_snapshot.path }}"
+            remote_src: true
+            owner: root
+            group: root
+            mode: '0600'
+          changed_when: false
+        - name: Verify rollback bytes match the inspected document
+          ansible.builtin.stat:
+            path: "{{ rollback_snapshot.path }}"
+            follow: false
+            checksum_algorithm: sha256
+          register: rollback_file
+        - name: Require a private and exact rollback copy
+          ansible.builtin.assert:
+            that:
+              - rollback_file.stat.isreg | default(false)
+              - rollback_file.stat.uid == 0
+              - rollback_file.stat.mode == '0600'
+              - rollback_file.stat.checksum == prior_manifest.digest
     - name: Recheck exact manifest before guarded declaration publication
       ansible.builtin.stat:
         path: "{{ agentops_manifest_path }}"

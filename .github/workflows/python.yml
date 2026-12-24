@@ -80,14 +80,21 @@ jobs:
           ln -s "$fixture/releases/$sha" "$fixture/current"
           python -c 'import json,sys; print(json.dumps({"source_id":"agentops","revision":"a"*40,"deployment":{"schema":1,"checkout":"/home/arthe/.local/share/gway-agent-ops/checkouts/"+"b"*40,"runner":"/home/arthe/.local/share/gway-agent-ops/checkouts/"+"b"*40+"/broker-deploy.sh","revision":"b"*40}}))' > "$fixture/previous.json"
           sudo -n install -o root -g root -m 0644 "$fixture/previous.json" "$fixture/registry/agentops.json"
-          vars="agentops_revision=$sha agentops_release_root=$fixture/releases agentops_active_root=$fixture/current agentops_manifest_dir=$fixture/registry agentops_manifest_path=$fixture/registry/agentops.json"
+          vars="agentops_revision=$sha agentops_install_root=$fixture agentops_checkout_owner=$(id -un) agentops_manifest_dir=$fixture/registry"
           ansible_bin=$(command -v ansible-playbook)
+          if sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars" -e agentops_checkout_owner=wrong_owner > "$fixture/owner.log" 2>&1; then
+            exit 1
+          fi
+          grep -q 'agentops_binary.stat.pw_name' "$fixture/owner.log"
+          cmp "$fixture/previous.json" "$fixture/registry/agentops.json"
           # Exercise the late checksum guard after allocation without a production test hook.
           cp ansible/tasks/prepare-publication.yml "$fixture/prepare-publication.yml"
           cat > "$fixture/preflight.yml" <<'YAML'
           - hosts: localhost
             gather_facts: false
             vars:
+              manifest_write_required: true
+              agentops_manifest_path: "{{ agentops_manifest_dir }}/agentops.json"
               existing_manifest:
                 stat:
                   exists: true
@@ -133,13 +140,27 @@ jobs:
           done
           mkdir "$fixture/registry"
           ln -s "$root/releases/$sha" "$fixture/current"
-          vars="agentops_revision=$sha agentops_release_root=$root/releases agentops_active_root=$fixture/current agentops_manifest_dir=$fixture/registry agentops_manifest_path=$fixture/registry/agentops.json agentops_verify_live_mcp=true"
+          vars="agentops_revision=$sha agentops_install_root=$root agentops_active_root=$fixture/current agentops_checkout_owner=$(id -un) agentops_manifest_dir=$fixture/registry agentops_verify_live_mcp=true"
           ansible_bin=$(command -v ansible-playbook)
           sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars"
+          # Directory metadata catches create/unlink of otherwise invisible snapshots.
+          registry_state() {
+            stat -c '%d:%i:%s:%y:%z' "$fixture/registry" "$fixture/registry/agentops.json"
+          }
+          before=$(registry_state)
+          sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars" > "$fixture/repeat.log"
+          grep -Eq 'changed=0 .*failed=0' "$fixture/repeat.log"
+          test "$before" = "$(registry_state)"
+          cp "$root/releases/$stale/bin/agent-mcp" "$root/releases/$sha/bin/agent-mcp"
+          if sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars" > "$fixture/unchanged.log" 2>&1; then
+            exit 1
+          fi
+          grep -q 'AgentOps verification failed on unchanged manifest' "$fixture/unchanged.log"
+          grep -q 'Require a healthy MCP response from the exact installed revision' "$fixture/unchanged.log"
+          test "$before" = "$(registry_state)"
           sudo -n rm "$fixture/registry/agentops.json"
           printf '{"source_id":"agentops","revision":"%s","executable":"%s/current/bin/agent-mcp"}\n' "$stale" "$fixture" > "$fixture/previous.json"
           sudo -n install -o root -g root -m 0644 "$fixture/previous.json" "$fixture/registry/agentops.json"
-          cp "$root/releases/$stale/bin/agent-mcp" "$root/releases/$sha/bin/agent-mcp"
           if sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars" > "$fixture/fault.log" 2>&1; then
             exit 1
           fi
@@ -177,6 +198,7 @@ jobs:
               if argv[:3] == ["sudo", "-n", "ansible-playbook"]:
                   argv[2] = ansible_bin
                   for var, path in {
+                      "agentops_checkout_owner": Path.home().owner(),
                       "agentops_release_root": root / "releases",
                       "agentops_active_root": root / "current",
                       "agentops_manifest_dir": registry,
@@ -216,7 +238,7 @@ jobs:
           python -m venv "$root/releases/$sha"
           "$root/releases/$sha/bin/python" -m pip install --no-deps .
           ln -s "$root/releases/$sha" "$root/current"
-          vars="agentops_revision=$sha agentops_release_root=$root/releases agentops_active_root=$root/current agentops_manifest_dir=$fixture/registry agentops_manifest_path=$fixture/registry/agentops.json agentops_verify_live_mcp=true agentops_checkout_root=$fixture/checkouts agentops_checkout_owner=$(id -un)"
+          vars="agentops_revision=$sha agentops_owner_home=$fixture/home agentops_manifest_dir=$fixture/registry agentops_verify_live_mcp=true agentops_checkout_root=$fixture/checkouts agentops_checkout_owner=$(id -un)"
           ansible_bin=$(command -v ansible-playbook)
           sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars"
           # Unknown fields and noncanonical JSON must survive a guarded refresh.
@@ -250,3 +272,8 @@ jobs:
               "runner": sys.argv[3] + "/broker-deploy.sh", "revision": sys.argv[4]}
           assert before == after
           PY
+          digest=$(sha256sum "$fixture/registry/agentops.json" | cut -d ' ' -f 1)
+          before=$(stat -c '%i:%y:%z' "$fixture/registry" "$fixture/registry/agentops.json")
+          sudo -n "$ansible_bin" -i localhost, -c local ansible/publish-mcp.yml -e "$vars $pin agentops_expected_manifest_sha256=$digest" > "$fixture/repeat-pin.log"
+          grep -Eq 'changed=0 .*failed=0' "$fixture/repeat-pin.log"
+          test "$before" = "$(stat -c '%i:%y:%z' "$fixture/registry" "$fixture/registry/agentops.json")"

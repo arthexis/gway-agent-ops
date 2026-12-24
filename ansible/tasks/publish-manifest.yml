@@ -1,5 +1,6 @@
 ---
 - name: Publish active-release manifest atomically and idempotently
+  when: manifest_write_required
   ansible.builtin.copy:
     dest: "{{ agentops_manifest_path }}"
     owner: root
