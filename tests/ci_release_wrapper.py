@@ -81,7 +81,10 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" \\
     assert not list(registry.glob(".agentops-rollback-*"))
     print("First-install failure restored absent state")
     install(first)
-    assert len(list(units.iterdir())) == 4
+    assert len(list(units.iterdir())) == 6
+    for suffix in ("service", "timer"):
+        name = "gway-agent-ops-quota-display." + suffix
+        assert (units / name).read_bytes() == (source / "packaging/systemd" / name).read_bytes()
     stable = [entry, current, manifest, history, registry, *units.iterdir()]
     before = [path.lstat().st_ctime_ns for path in stable]
     with (root / ".deploy.lock").open("rb") as lock:

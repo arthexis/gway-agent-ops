@@ -1,0 +1,160 @@
+"""Real projection, authority, owner locks and retry state. No Codex or pickup."""
+from datetime import datetime, timedelta, timezone
+import fcntl
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from gway_agent_ops import codex_budget, pickup_budget as live
+from gway_agent_ops import quota_display as display, quota_refresh as refresh
+from gway_agent_ops.adaptive_budget import context_id
+
+
+def reply(plan="prolite", account="one"):
+    now = datetime.now(timezone.utc)
+    def window(minutes):
+        return {"windowDurationMins": minutes, "usedPercent": 9,
+                "resetsAt": (now + timedelta(hours=2)).timestamp()}
+    return {"ordinaryUsageAllowed": True, "accountId": account,
+            "rateLimits": {"limitId": "codex", "planType": plan,
+                           "primary": window(10080),
+                           "secondary": window(300) if plan == "plus" else None}}
+
+
+@pytest.fixture
+def owner(tmp_path, monkeypatch):
+    volatile = tmp_path / "volatile"
+    volatile.mkdir(mode=0o700)
+    home = tmp_path / "owner"
+    locks = [home / ".local/state/maintenance.lock",
+             home / ".local/share/gway-agent-ops/.deploy.lock",
+             home / ".local/share/gway-agent-ops/dispatch/quota-probe.lock"]
+    for path in locks:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch(mode=0o600)
+    auth = home / "auth.json"
+    def switch(name):
+        auth.write_text(json.dumps({"tokens": {"account_id": name}}))
+        auth.chmod(0o600)
+    switch("one")
+    context = {"codex_home": str(home), "environment": {}}
+    monkeypatch.setattr(display, "_directory", lambda: volatile)
+    monkeypatch.setattr(refresh, "_context", lambda h: context)
+    monkeypatch.setattr(refresh, "_ready", lambda: True)
+    monkeypatch.setattr(live, "resolve_codex_binary", Mock(return_value="fixture"))
+    monkeypatch.setattr(live.subprocess, "Popen", Mock(return_value=Mock()))
+    monkeypatch.setattr(live, "Wire", Mock())
+    monkeypatch.setattr(live, "initialize", Mock(return_value={}))
+    rpc = Mock(return_value=reply())
+    monkeypatch.setattr(live, "_rpc", rpc)
+    monkeypatch.setattr(codex_budget, "_sessions", lambda root: home / "sessions")
+    return SimpleNamespace(home=home, volatile=volatile, context=context,
+                           account=context_id(runtime=lambda: context),
+                           switch=switch, locks=locks, rpc=rpc,
+                           tick=lambda: refresh._tick(home))
+
+
+@pytest.mark.parametrize("plan", ["plus", "pro", "prolite"])
+def test_idle_without_pickup_and_no_lcd_polling(owner, plan):
+    owner.rpc.return_value = reply(plan)
+    assert owner.tick() == "published"
+    budgets = display.read(owner.account)
+    assert budgets["weekly"]["remaining_percent"] == 91
+    assert budgets["five_hour"]["applicable"] is (plan == "plus")
+    for _ in range(20):
+        assert codex_budget.read_display_budgets() == budgets
+        assert owner.tick() == "fresh"
+    assert owner.rpc.call_count == 1
+    # A foreground authority check still performs a real RPC.
+    owner.rpc.return_value = reply("plus")
+    assert live.read_live_budgets_diagnostic(context=owner.context)["stage"] == "ok"
+    assert owner.tick() == "fresh"
+    assert display.read(owner.account)["weekly"]["plan"] == "plus"
+    assert owner.rpc.call_count == 2
+
+
+def test_due_failure_preserves_observation_and_expires(owner, monkeypatch):
+    now = datetime.now(timezone.utc)
+    old = live.parse_limits(reply(), observed=now - timedelta(minutes=11))
+    assert display.publish(owner.account, old)
+    owner.rpc.return_value = reply(account="unmatched")
+    clock = Mock(return_value=1000)
+    monkeypatch.setattr(refresh, "time", SimpleNamespace(monotonic=clock))
+    for delay in (120, 240, 480, 480):
+        assert owner.tick() == "unavailable"
+        clock.return_value += delay-1
+        assert owner.tick() == "backoff"
+        clock.return_value += 1
+    assert owner.rpc.call_count == 4
+    assert display.read(owner.account) == old
+    assert display.read(owner.account, now=now + timedelta(minutes=5)) is None
+    owner.rpc.return_value = reply()
+    assert owner.tick() == "published"
+    assert display.read(owner.account) != old
+
+
+def test_switch_during_rpc_and_private_retry_partition(owner):
+    def moved(*args):
+        owner.switch("two")
+        return reply(account="one")
+    owner.rpc.side_effect = moved
+    assert owner.tick() == "unavailable"
+    assert display.read(owner.account) is None
+    owner.rpc.side_effect = None
+    owner.rpc.return_value = reply(account="two")
+    assert owner.tick() == "published"
+    assert display.read(owner.account) is None
+    for path in owner.volatile.iterdir():
+        assert path.stat().st_mode & 0o077 == 0
+        assert b'"two"' not in path.read_bytes()
+
+
+def test_exclusion_lasts_through_read(owner, monkeypatch):
+    def inspect(*args):
+        for path in owner.locks:
+            with path.open() as stream, pytest.raises(BlockingIOError):
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(BlockingIOError):
+            owner.tick()
+        return reply()
+    for path in owner.locks:
+        with path.open() as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            with pytest.raises(BlockingIOError):
+                owner.tick()
+    with display.reader_slot(), pytest.raises(BlockingIOError):
+        owner.tick()
+    marker = owner.locks[0].with_suffix(".uncertain")
+    marker.touch()
+    with pytest.raises(ValueError):
+        owner.tick()
+    marker.unlink()
+    monkeypatch.setattr(refresh, "_ready", lambda: False)
+    assert owner.tick() == "pressure"
+    owner.rpc.assert_not_called()
+    monkeypatch.setattr(refresh, "_ready", lambda: True)
+    owner.rpc.side_effect = inspect
+    assert owner.tick() == "published"
+    assert owner.rpc.call_count == 1
+
+
+def test_missing_owner_lock_is_never_created(owner):
+    owner.locks[-1].unlink()
+    with pytest.raises(FileNotFoundError):
+        owner.tick()
+    assert not owner.locks[-1].exists()
+    owner.rpc.assert_not_called()
+
+
+def test_unit_enforces_volatile_sandbox():
+    root = Path(__file__).resolve().parents[1] / "packaging/systemd"
+    service = (root / "gway-agent-ops-quota-display.service").read_text()
+    for item in ("-IB -m gway_agent_ops.quota_refresh", "ProtectSystem=strict",
+                 "ReadWritePaths=%t", "StandardError=null", "StandardOutput=null",
+                 "ConditionHost=gway-001", "MemoryMax=", "TimeoutStartSec="):
+        assert item in service
+    assert "schedule-tick" not in service
+    assert "Persistent=false" in (root / "gway-agent-ops-quota-display.timer").read_text()
