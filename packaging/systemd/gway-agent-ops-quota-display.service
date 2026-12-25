@@ -15,6 +15,7 @@ MemoryMax=256M
 TasksMax=64
 NoNewPrivileges=yes
 UMask=0077
+PrivateUsers=yes
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=%t

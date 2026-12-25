@@ -85,6 +85,13 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" \\
     for suffix in ("service", "timer"):
         name = "gway-agent-ops-quota-display." + suffix
         assert (units / name).read_bytes() == (source / "packaging/systemd" / name).read_bytes()
+    # Parse the installed pair as user units without running a manager or Codex.
+    runtime = fixture / "xdg-runtime"
+    runtime.mkdir(mode=0o700)
+    pair = sorted(units.glob("gway-agent-ops-quota-display.*"))
+    subprocess.run(["systemd-analyze", "--user", "--man=no", "--generators=no",
+                    "verify", *pair], check=True, env={
+        "HOME": str(home), "XDG_RUNTIME_DIR": str(runtime), "PATH": os.environ["PATH"]})
     stable = [entry, current, manifest, history, registry, *units.iterdir()]
     before = [path.lstat().st_ctime_ns for path in stable]
     with (root / ".deploy.lock").open("rb") as lock:

@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import fcntl
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -29,7 +30,7 @@ def owner(tmp_path, monkeypatch):
     volatile = tmp_path / "volatile"
     volatile.mkdir(mode=0o700)
     home = tmp_path / "owner"
-    locks = [home / ".local/state/maintenance.lock",
+    locks = [home / ".local/state/gway-remote/deploy.lock",
              home / ".local/share/gway-agent-ops/.deploy.lock",
              home / ".local/share/gway-agent-ops/dispatch/quota-probe.lock"]
     for path in locks:
@@ -127,7 +128,7 @@ def test_exclusion_lasts_through_read(owner, monkeypatch):
                 owner.tick()
     with display.reader_slot(), pytest.raises(BlockingIOError):
         owner.tick()
-    marker = owner.locks[0].with_suffix(".uncertain")
+    marker = owner.home / ".local/state/maintenance.uncertain"
     marker.touch()
     with pytest.raises(ValueError):
         owner.tick()
@@ -141,11 +142,12 @@ def test_exclusion_lasts_through_read(owner, monkeypatch):
     assert owner.rpc.call_count == 1
 
 
-def test_missing_owner_lock_is_never_created(owner):
-    owner.locks[-1].unlink()
+@pytest.mark.parametrize("index", [0, 1, 2])
+def test_missing_owner_lock_is_never_created(owner, index):
+    owner.locks[index].unlink()
     with pytest.raises(FileNotFoundError):
         owner.tick()
-    assert not owner.locks[-1].exists()
+    assert not owner.locks[index].exists()
     owner.rpc.assert_not_called()
 
 
@@ -153,8 +155,69 @@ def test_unit_enforces_volatile_sandbox():
     root = Path(__file__).resolve().parents[1] / "packaging/systemd"
     service = (root / "gway-agent-ops-quota-display.service").read_text()
     for item in ("-IB -m gway_agent_ops.quota_refresh", "ProtectSystem=strict",
-                 "ReadWritePaths=%t", "StandardError=null", "StandardOutput=null",
+                 "PrivateUsers=yes", "ReadWritePaths=%t", "StandardError=null", "StandardOutput=null",
                  "ConditionHost=gway-001", "MemoryMax=", "TimeoutStartSec="):
         assert item in service
     assert "schedule-tick" not in service
     assert "Persistent=false" in (root / "gway-agent-ops-quota-display.timer").read_text()
+
+
+def test_box_uncertainty_and_optional_maintenance(owner):
+    state = owner.home / ".local/state"
+    active = state / "gway-box-owner-reservation/active.json"
+    active.parent.mkdir(mode=0o700)
+    active.touch(mode=0o600)
+    with pytest.raises(ValueError):
+        owner.tick()
+    active.unlink()
+    optional = state / "maintenance.lock"
+    assert not optional.exists()
+    optional.touch(mode=0o600)
+    with optional.open() as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(BlockingIOError):
+            owner.tick()
+    owner.rpc.assert_not_called()
+    optional.unlink()
+    assert owner.tick() == "published"
+    assert not optional.exists()
+
+
+def test_remote_lock_must_be_canonical(owner):
+    lock = owner.locks[0]
+    other = lock.rename(lock.with_name("other"))
+    lock.symlink_to(other)
+    with pytest.raises(ValueError):
+        owner.tick()
+    owner.rpc.assert_not_called()
+
+
+def test_sandbox_keeps_adopted_account_and_refuses_writable_home(tmp_path, monkeypatch):
+    from gway_agent_ops import runtime
+
+    home = tmp_path / "owner"
+    root = home / ".local/share/gway-agent-ops"
+    codex = root / "codex-home"
+    root.mkdir(parents=True, mode=0o700)
+    codex.mkdir(mode=0o700)
+    (codex / "config.toml").touch(mode=0o600)
+    auth = codex / "auth.json"
+    auth.write_text(json.dumps({"tokens": {"account_id": "one"}}))
+    auth.chmod(0o600)
+    scratch = tmp_path / refresh.SCRATCH
+    scratch.mkdir(mode=0o700)
+    monkeypatch.setattr(display, "_directory", lambda: tmp_path)
+    monkeypatch.setattr(refresh, "runtime_context", lambda: runtime.runtime_context(root=root, env={}))
+    readonly = {home, str(codex), "/"}
+    monkeypatch.setattr(os, "statvfs", lambda p: SimpleNamespace(
+        f_flag=os.ST_RDONLY if p in readonly else 0))
+    context = refresh._context(home)
+    env = context["environment"]
+    assert env["HOME"] == env["TMPDIR"] == str(scratch)
+    assert env["CODEX_HOME"] == context["codex_home"] == str(codex)
+    assert live.account_matches(reply(), context) is True
+    assert live.account_matches(reply(account="foreign"), context) is False
+    assert not list(scratch.iterdir())
+    readonly.remove(str(codex))
+    with pytest.raises(ValueError):
+        refresh._context(home)

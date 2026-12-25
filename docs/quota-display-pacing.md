@@ -15,16 +15,54 @@ read-only mount namespace and cgroup limits, /run/user/UID is private tmpfs,
 and the approved runtime can read the active account without modifying it.
 Before activation verify the existing owner-private regular lock files:
 
-- ~/.local/state/maintenance.lock (no maintenance.uncertain alongside it)
+- ~/.local/state/gway-remote/deploy.lock
 - ~/.local/share/gway-agent-ops/.deploy.lock
 - ~/.local/share/gway-agent-ops/dispatch/quota-probe.lock
 
-The producer takes shared nonblocking locks through RPC and cleanup. The
-AgentOps owner backup boundary takes the probe lock exclusively. Confirm
-cooperating backup coverage before enabling. Missing locks defer the read.
-No backup authority, reservation, work claim or mailbox is created.
+The producer holds all three shared nonblocking locks in that order
+through RPC and cleanup. Missing, unsafe or busy files defer the read.
+[Remote's operator installer](https://github.com/arthexis/gway-remote/blob/45e2af017c66dbda09c17eab65184317059f9d8e/scripts/operator-deploy-lock.sh)
+and [Box hold_selected_owner](https://github.com/arthexis/gway-box/blob/cc226550b8bba23d2279e5ae640a7caae3eec1f8/scripts/recovery-owner-reservation.py)
+take the first inode exclusively. AgentOps deployment takes the second.
+The AgentOps owner boundary takes the third exclusively. A remaining
+~/.local/state/gway-box-owner-reservation/active.json defers even after
+process death. Never open its contents or clear the marker. The separate
+maintenance.lock proposal is optional. Honor it when present and always
+defer on ~/.local/state/maintenance.uncertain. Never provision a placeholder.
+This covers cooperating owners only. Confirm actual Box coverage before use.
 
-After separate authorization reload the user manager and enable only
+### Blocked until owner authorization and Box coordination
+
+CI parses the installed units with systemd-analyze --user verify and tests
+account matching with synthetic auth. Only a real smoke test can confirm
+kernel namespace policy, delegated cgroups and the installed Codex runtime.
+Keep the timer disabled until all checks pass on 001.
+
+1. In the approved idle window verify deployment SHA, user unit contents,
+   hostname, owner UID, existing locks, volatile journal policy and no backup.
+   Confirm the user manager supports PrivateUsers=yes and unprivileged user
+   namespaces. See [systemd sandboxing](https://man7.org/linux/man-pages/man5/systemd.exec.5.html#SANDBOXING).
+   Reload the user manager after authorized installation. Check the installed
+   pair with systemd-analyze --user verify. Never disable sandbox protections.
+2. With pickup disabled and no other quota readers, record only plan,
+   applicable windows and observed_at from agent status --json. Wait until
+   the projection is absent or ten minutes old. Do not delete it or run
+   quota-diagnostic, which would mask a broken producer.
+3. As the installation owner start gway-agent-ops-quota-display.service
+   once via systemctl --user. Verify ConditionResult, Result and
+   ExecMainStatus. Inspect effective CPU, memory and task limits. A zero
+   exit can mean deferral. Require a new live observed_at within this run,
+   coherent plan/windows and pacing on status, and no scratch directory
+   after exit. The child uses temporary HOME but keeps the verified
+   CODEX_HOME read-only. Publication requires the RPC account to match the
+   original auth partition before and after the read. Do not print auth,
+   the cache, environment, lock contents or raw RPC.
+4. Repeat once while fresh. Require unchanged observed_at. If any step
+   fails keep the timer off and investigate sandbox or identity compatibility.
+   Record only sanitized results. Do not change pickup or manually turn
+   deployment or backup locks into test locks.
+
+After separate authorization enable only
 gway-agent-ops-quota-display.timer. Check the next two observations in
 agent status --json with pickup disabled. Stop and disable that timer and
 stop its service before rollback. No change to scheduler, pickup or LCD

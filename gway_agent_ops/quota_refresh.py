@@ -28,11 +28,15 @@ def _ready():
 @contextmanager
 def _shared(path):
     """Never create persistent state. Require the installed owner's existing lock."""
+    parent = path.parent.lstat()
+    if (path.resolve(strict=True) != path or not stat.S_ISDIR(parent.st_mode)
+            or parent.st_uid != os.getuid() or parent.st_mode & 0o022):
+        raise ValueError("unsafe owner lock path")
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
     try:
         st = os.fstat(fd)
         if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
-                or st.st_nlink != 1 or st.st_mode & 0o077):
+                or st.st_nlink != 1 or stat.S_IMODE(st.st_mode) != 0o600):
             raise ValueError("unsafe owner lock")
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         if not os.path.samestat(st, path.lstat()):
@@ -47,25 +51,39 @@ def _available(home):
     state = home / ".local/state"
     root = home / ".local/share/gway-agent-ops"
     with ExitStack() as locks:
-        # The owner backup boundary holds quota-probe.lock exclusively.
-        for path in (state / "maintenance.lock", root / ".deploy.lock",
+        # Box hold_selected_owner takes Remote's operator inode first,
+        # then the AgentOps owner scope (including the quota probe lock).
+        for path in (state / "gway-remote/deploy.lock", root / ".deploy.lock",
                      root / "dispatch/quota-probe.lock"):
-            if path.resolve(strict=True) != path:
-                raise ValueError("unexpected lock path")
             locks.enter_context(_shared(path))
+        # Optional proposal only. Never initialize a parallel authority.
+        optional = state / "maintenance.lock"
         try:
-            (state / "maintenance.uncertain").lstat()
+            optional.lstat()
         except FileNotFoundError:
-            yield
+            pass
         else:
+            locks.enter_context(_shared(optional))
+        # A crashed reservation can outlive its flock. Never read its token.
+        reservation = state / "gway-box-owner-reservation"
+        if reservation.resolve() != reservation:
+            raise ValueError("unsafe reservation path")
+        for marker in (reservation / "active.json", state / "maintenance.uncertain"):
+            try:
+                marker.lstat()
+            except FileNotFoundError:
+                continue
             raise ValueError("maintenance uncertain")
+        yield
 
 
 def _context(home):
     context = runtime_context()
     scratch = quota_display._directory() / SCRATCH
     info = scratch.lstat()
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+    if (context["environment"]["CODEX_HOME"] != context["codex_home"]
+            or os.statvfs(scratch).f_flag & os.ST_RDONLY
+            or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
             or scratch.stat().st_dev != scratch.parent.stat().st_dev
             or not all(os.statvfs(path).f_flag & os.ST_RDONLY
                        for path in (home, context["codex_home"], "/"))):
