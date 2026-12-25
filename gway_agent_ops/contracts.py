@@ -49,10 +49,15 @@ def status_data(*, active: bool = False, five_hour: dict | None = None,
                 weekly: dict | None = None) -> dict:
     if type(active) is not bool:
         raise ValueError("active must be boolean")
-    return {"active": active, "quota": {"plan": None, "applicable_windows": None,
-                                         "informational": True}, "budget": {
-        "five_hour": unavailable_budget() if five_hour is None else five_hour,
-        "weekly": unavailable_budget() if weekly is None else weekly}}
+    from .quota_pacing import pacing
+    from .pickup_policy import applicable_windows
+    budget = {"five_hour": unavailable_budget() if five_hour is None else five_hour,
+              "weekly": unavailable_budget() if weekly is None else weekly}
+    windows = applicable_windows(budget)
+    return {"active": active, "quota": {"plan": budget["weekly"].get("plan") if windows else None,
+                                         "applicable_windows": list(windows) if windows else None,
+                                         "informational": True}, "budget": budget,
+            "budget_pacing": pacing(budget)}
 
 
 def issue_row(*, repository: str, number: int, title: str, state: str,
