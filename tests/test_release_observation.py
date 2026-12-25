@@ -1,0 +1,182 @@
+"""Real local flocks, synthetic releases and a simulated user manager only."""
+from contextlib import ExitStack
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from gway_agent_ops import background, coordination, dispatch, maintenance_boundary as boundary
+from gway_agent_ops import release_observation as observer, release_reconcile as repair
+from gway_agent_ops import release_build as build, release_state as state, release_retention
+
+
+@unittest.skipIf(os.getuid() == 0, "requires a non-root owner")
+class ReleaseObservationTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        home = self.home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        root = self.root = home / ".local/share/gway-agent-ops"
+        d, b = root / "dispatch", root / "background"
+        for path in (d, b, d / "requests"):
+            path.mkdir(mode=0o700, parents=True)
+        for lock in (d/"requests/submission.lock", b/"registry.lock", b/"worker.lock", root/state.LOCK):
+            lock.touch(mode=0o600)
+        uid = os.getuid()
+        account = SimpleNamespace(pw_uid=uid, pw_dir=str(home))
+        for obj, attr, value in ((boundary.pwd, "getpwuid", account), (Path, "home", home),
+                                 (coordination, "load_config", None)):
+            stack.enter_context(patch.object(obj, attr, return_value=value))
+        stack.enter_context(patch.object(dispatch, "DEFAULT_STATE", d))
+        stack.enter_context(patch.object(background, "STATE", b))
+        self.owner = stack.enter_context(boundary.held_owner_boundary(d, b, expected_uid=uid))
+        self.revision, self.previous = "a"*40, "b"*40
+        records = []
+        for role, sha in (("previous", self.previous), ("current", self.revision)):
+            target = root/"releases"/sha
+            (target/"bin").mkdir(parents=True)
+            for name in ("agent", "agent-mcp"):
+                exe = target/"bin"/name
+                exe.write_text("fixture")
+                exe.chmod(0o700)
+            identity = repair.identity(target)
+            build._record_complete(target, identity)
+            records.append({"sha": sha, "identity": identity})
+            (root/role).symlink_to(target)
+        state.write_history(root, records)
+        self.current = target
+        (home/".local/bin").mkdir()
+        (home/".local/bin/agent").symlink_to(target/"bin/agent")
+        manifest = json.dumps(repair.provider_fields(root/"current", self.revision)).encode()
+        stack.enter_context(patch.object(repair, "trusted_manifest", return_value=manifest))
+        self.unit_dir = home/".config/systemd/user"
+        self.unit_dir.mkdir(parents=True)
+        self.digests = {}
+        for name in observer.UNITS:
+            (self.unit_dir/name).write_text(name)
+            self.digests[name] = sha256(name.encode()).hexdigest()
+        self.options = dict(revision=self.revision, previous=self.previous,
+                            manifest_sha256=sha256(manifest).hexdigest(), unit_digests=self.digests)
+        self.fields = {}
+        self.show = stack.enter_context(patch.object(observer.subprocess, "run", side_effect=self.manager))
+
+    def manager(self, command, **kwargs):
+        self.assertEqual(command[:3], ["/usr/bin/systemctl", "--user", "show"])
+        self.assertGreater(kwargs["timeout"], 0)
+        name = command[3]
+        fields = dict(Id=name, LoadState="loaded", ActiveState="inactive", SubState="dead",
+                      Job="0", NeedDaemonReload="no", FragmentPath=self.unit_dir/name,
+                      DropInPaths="", StateChangeTimestampMonotonic="27")
+        fields.update(self.fields)
+        return SimpleNamespace(stdout="".join(f"{k}={v}\n" for k, v in fields.items()))
+
+    def observe(self, **options):
+        return observer.observe(self.owner, **{**self.options,
+                                "deadline_ns": time.monotonic_ns()+20_000_000_000, **options})
+
+    def test_same_lock_as_install_and_prune_fresh_samples_only(self):
+        with self.observe() as read:
+            first = read("1"*64)
+            self.assertFalse(first.backup_admitted)
+            self.assertFalse(first.external_writers_covered)
+            self.assertEqual(first.durable_effects, "unknown")
+            with self.assertRaises(BlockingIOError), state.locked(self.home):
+                self.fail("writer acquired lock")
+            with self.assertRaises(BlockingIOError):
+                release_retention.prune(home=self.home, apply=True)
+            self.assertGreater(read("2"*64).sampled_ns, first.sampled_ns)
+        with self.assertRaises(TimeoutError):
+            read("3"*64)
+        with state.locked(self.home), self.assertRaises(BlockingIOError), self.observe():
+            self.fail("reader acquired busy lock")
+
+    def test_incomplete_coverage_and_copied_owner_rejected(self):
+        for changes in ({"manifest_sha256": "0"*64}, {"unit_digests": {}},
+                        {"previous": "d"*40}, {"unit_digests": dict.fromkeys(observer.UNITS, "1"*64)}):
+            with self.assertRaises(ValueError), self.observe(**changes):
+                self.fail("incomplete registration")
+        self.owner = dict(self.owner)
+        with self.assertRaises(ValueError), self.observe():
+            self.fail("copied projection")
+
+    def test_unit_jobs_restart_and_replay(self):
+        for self.fields in ({"Job": "12"}, {"ActiveState": "activating"}, {"NeedDaemonReload": "yes"},
+                            {"DropInPaths": "unknown"}, {"SubState": "running"}, {"Job": ""}):
+            with self.assertRaises(ValueError), self.observe():
+                self.fail("unstable unit")
+        self.fields = {}
+        with self.assertRaisesRegex(ValueError, "generation"), self.observe() as read:
+            self.fields["StateChangeTimestampMonotonic"] = "39"
+            read("1"*64)
+        with self.assertRaisesRegex(ValueError, "repeated"), self.observe() as read:
+            read("1"*64)
+            read("1"*64)
+
+    def test_deadline_and_swallowed_failure_invalidate_context(self):
+        with self.assertRaises(TimeoutError), self.observe(deadline_ns=1):
+            self.fail("expired")
+        with self.assertRaises(TimeoutError), self.observe() as read:
+            with patch.object(time, "monotonic_ns", return_value=10**25), self.assertRaises(TimeoutError):
+                read("1"*64)
+
+    def test_interruption_survives_reader_restart_and_is_not_repaired(self):
+        for path in (self.current/build.PENDING, self.root/".build-abc", self.root/".verified-abc",
+                     self.home/".local/bin/.agent-release-abc", self.root/".agent-release-abc",
+                     self.unit_dir/("." + observer.UNITS[0] + ".abc")):
+            path.touch(mode=0o600)
+            for _ in range(2):
+                with self.assertRaises(ValueError), self.observe():
+                    self.fail("pending state")
+            self.assertTrue(path.exists())
+            path.unlink()
+        (self.current/build.COMPLETE).write_text("wrong")
+        with self.assertRaises(ValueError), self.observe():
+            self.fail("invalid build evidence")
+
+    def test_partial_prune_even_with_verified_inode(self):
+        candidate = self.root/"releases"/("c"*40)
+        candidate.mkdir()
+        identity = repair.identity(candidate)
+        state.write_history(self.root, [{"sha": candidate.name, "identity": identity},
+                                        *state.read_history(self.root)])
+        build._record_complete(candidate, identity)
+        with self.assertRaises(FileNotFoundError), self.observe():
+            self.fail("missing candidate CLI")
+        self.assertTrue(candidate.exists())
+
+    def test_release_changed_during_manager_probe(self):
+        def race(command, **kwargs):
+            if command[3] == observer.UNITS[-1]:
+                (self.root/"previous").unlink()
+            return self.manager(command, **kwargs)
+        self.show.side_effect = race
+        with self.assertRaises(ValueError), self.observe():
+            self.fail("rollback identity lost")
+
+    def test_lease_and_owner_lock_loss_invalidate_series(self):
+        folder = self.root/"dispatch/repository-leases"
+        folder.mkdir(mode=0o700)
+        with self.assertRaisesRegex(ValueError, "lease evidence"), self.observe():
+            (folder/"new").touch()
+        (folder/"new").unlink()
+        with self.assertRaises(ValueError), self.observe() as read:
+            lock = self.root/"background/worker.lock"
+            lock.unlink()
+            lock.touch(mode=0o600)
+            read("1"*64)
+
+    def test_lock_replacement_and_absence(self):
+        lock = self.root/state.LOCK
+        with self.assertRaises(ValueError), self.observe() as read:
+            lock.unlink()
+            lock.touch(mode=0o600)
+            read("1"*64)
+        lock.unlink()
+        with self.assertRaises(FileNotFoundError), self.observe():
+            self.fail("missing lock")
+        self.assertFalse(lock.exists())

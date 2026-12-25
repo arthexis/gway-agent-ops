@@ -523,6 +523,10 @@ def _check_records(root,budget):
         if result.get("execution_terminal") is not True:
             raise ValueError("unresolved dispatch evidence")
         _check_dispatch_exit(root,ref,at,evidence,result,budget)
+    _check_leases(root, budget)
+
+
+def _check_leases(root, budget):
     for name in ("repository-leases","distributed-leases","reservation-adapter"):
         budget.check()
         folder = root/name
