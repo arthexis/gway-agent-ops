@@ -19,8 +19,10 @@ TERMINAL = frozenset({"finished", "codex_failed", "interrupted", "released", "pr
 
 
 def capacity() -> int:
-    """Use all but one logical CPU, capped at three workers on gway-001."""
-    return max(1, min(3, (os.cpu_count() or 2) - 1))
+    """Use a reviewed private host limit or preserve the automatic default."""
+    from .environment import configured_worker_slots
+    requested = configured_worker_slots()
+    return requested if requested is not None else max(1, min(3, (os.cpu_count() or 2) - 1))
 
 
 def repo_lock(root: Path, issue: str) -> Path:

@@ -108,6 +108,34 @@ class CapacityTests(unittest.TestCase):
             self.assertEqual(self.submit("owner/b#1")["state"], "requested")
             self.assertEqual(self.submit("owner/c#1")["state"], "busy")
 
+    def test_owner_private_eight_slots_are_shared_by_admission_and_display(self):
+        from gway_agent_ops import environment
+        config = self.root / "runtime.env"
+        config.write_text("GWAY_AGENT_WORKER_SLOTS=8\n")
+        config.chmod(0o600)
+        with patch.object(environment, "CONFIGURATION", config), patch.dict(
+                os.environ, {"GWAY_AGENT_WORKER_SLOTS": "1"}):
+            self.assertEqual(capacity(), 8)  # A process env cannot split the authority.
+            for number in range(8):
+                self.assertEqual(self.submit(f"owner/repo{number}#1")["state"], "requested")
+            self.assertEqual(status(state_dir=self.root)["capacity"], 8)
+            self.assertEqual(status(state_dir=self.root)["active_count"], 8)
+            self.assertEqual(self.submit("owner/ninth#1")["reason"], "capacity_full")
+
+    def test_invalid_private_slots_never_fall_back_silently(self):
+        from gway_agent_ops import environment
+        config = self.root / "runtime.env"
+        config.write_text("GWAY_AGENT_WORKER_SLOTS=9\n")
+        config.chmod(0o600)
+        with patch.object(environment, "CONFIGURATION", config):
+            with self.assertRaisesRegex(ValueError, "worker slots"):
+                capacity()
+        config.write_text("GWAY_AGENT_WORKER_SLOTS=8\n")
+        config.chmod(0o644)
+        with patch.object(environment, "CONFIGURATION", config):
+            with self.assertRaisesRegex(ValueError, "private"):
+                capacity()
+
     def test_corrupt_request_fails_closed(self):
         (self.root / "requests").mkdir(mode=0o700)
         (self.root / "requests" / "broken.json").write_text('{"issue": 5}')

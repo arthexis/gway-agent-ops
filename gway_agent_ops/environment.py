@@ -7,7 +7,11 @@ from pathlib import Path
 
 
 CONFIGURATION = Path.home() / ".config/gway-agent-ops/runtime.env"
+WORKER_SLOTS = "GWAY_AGENT_WORKER_SLOTS"
+MAX_WORKER_SLOTS = 8
+
 NAMES = frozenset((
+    WORKER_SLOTS,
     "GWAY_AGENT_WORKSPACE_ROOT",
     "GWAY_AGENT_ALLOWED_REPOS",  # tolerated for old deployments; not consulted for admission
     "GWAY_AGENT_SEED_CODEX_HOME",
@@ -38,6 +42,8 @@ def _parse(path: Path) -> dict[str, str]:
         if name in ("GWAY_AGENT_WORKSPACE_ROOT", "GWAY_AGENT_SEED_CODEX_HOME"):
             if not Path(value).is_absolute():
                 raise ValueError(f"Agent runtime path must be absolute at line {number}")
+        if name == WORKER_SLOTS and value not in tuple(str(n) for n in range(1, MAX_WORKER_SLOTS + 1)):
+            raise ValueError(f"Agent worker slots must be 1..{MAX_WORKER_SLOTS} at line {number}")
         configured[name] = value
     return configured
 
@@ -59,7 +65,20 @@ def load_runtime_environment(*, path: Path | None = None,
     configured = _parse(path)
     applied = []
     for name, value in configured.items():
+        if name == WORKER_SLOTS:
+            continue  # Capacity is shared private policy, never process environment.
         if not environment.get(name):
             environment[name] = value
             applied.append(name)
     return tuple(applied)
+
+
+def configured_worker_slots(*, path: Path | None = None) -> int | None:
+    """Read one owner-private slot limit consistently from all admission callers."""
+    path = Path(path or CONFIGURATION)
+    try:
+        _regular_private_file(path)
+    except FileNotFoundError:
+        return None
+    value = _parse(path).get(WORKER_SLOTS)
+    return int(value) if value is not None else None

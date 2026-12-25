@@ -308,6 +308,18 @@ different existing files require explicit `--force`. Run
 `agent adopt --check` for metadata-only inspection. Never run adoption
 as root to provision another user's credentials.
 
+## Worker-slot policy
+
+AgentOps uses one owner-private host configuration for the actual count
+reported by CLI/MCP/LCD and enforced by submission, dispatch, and resume.
+The optional key `GWAY_AGENT_WORKER_SLOTS=8` in
+`~/.config/gway-agent-ops/runtime.env` sets a reviewed integer limit 1–8;
+an absent key keeps the historical CPU-based default (all but one logical
+CPU, capped at three). A process environment variable cannot override this
+shared policy. Invalid or insecure configuration fails closed. Adjust
+only during an idle maintenance window after reviewing CPU, memory and
+I/O capacity; this does not modify Remote's independent execution slots.
+
 ## A2.3: future runtime environment
 
 `gway_agent_ops.runtime.runtime_context()` validates the adopted Codex
