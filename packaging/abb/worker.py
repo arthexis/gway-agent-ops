@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 BINARY = Path("/codex-0.179.0")
+RESULT = Path("/work/result")
 ENV = {"HOME": "/work", "TMPDIR": "/work", "CODEX_HOME": "/work",
        "PATH": "/usr/bin", "LANG": "C.UTF-8"}
 
@@ -46,11 +47,11 @@ def execute(disk, digest, uid, gid, proxy, facts):
               "normal, review or insufficient. " + facts)
     subprocess.run([BINARY, "exec", "--ephemeral", "--skip-git-repo-check",
                     "--sandbox", "read-only", "--output-last-message",
-                    "/work/result", prompt], env=dict(ENV, CODEX_API_KEY=key,
-                                         HTTPS_PROXY=f"http://{proxy}:3128"),
+                    str(RESULT), prompt],
+                   env=dict(ENV, CODEX_API_KEY=key, HTTPS_PROXY=f"http://{proxy}:3128"),
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL, timeout=150, check=True)
-    with Path("/work/result").open() as output:
+    with RESULT.open() as output:
         answer = output.read(32).strip()
     if answer not in {"normal", "review", "insufficient"}:
         raise ValueError

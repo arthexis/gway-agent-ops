@@ -5,6 +5,11 @@ Managed tasks are fully non-interactive; see [execution policy](docs/noninteract
 Source archive for local agent/approval helpers that should not remain as
 ad-hoc state under the GWAY field workspace.
 
+The [manual ABB diagnostic profile](docs/abb.md) is a separate,
+operator-provisioned target for ocpp-abb-1 only. It has no issue runner,
+scheduler, deployment authority or Remote provider. Never use the
+appliance installer or adoption flow to provision that profile.
+
 ## Canonical managed deployment (issue #306)
 
 On the appliance, use the owner-managed `deploy.sh` with a pinned checkout:

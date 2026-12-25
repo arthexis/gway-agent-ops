@@ -1,5 +1,6 @@
 """Exercise ABB policy with synthetic metrics, cgroups and processes only."""
 from pathlib import Path
+import hashlib
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -110,3 +111,47 @@ class Diagnostics(unittest.TestCase):
                 c.launch([], account, {})
             ctl.assert_called_once_with("stop", c.UNIT)
             self.assertFalse(c.JOB.exists())
+
+    def test_worker_pin_and_environment(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(w.os, "getuid", return_value=901), \
+                patch.object(w.os, "getgid", return_value=901), \
+                patch.object(w.os, "getgroups", return_value=[901]), \
+                patch.object(w, "check_caps"), \
+                patch.object(w, "BINARY", Path(directory) / "binary"), \
+                patch.object(w, "RESULT", Path(directory) / "result"), \
+                patch.dict(w.os.environ, CREDENTIALS_DIRECTORY=directory, GH_TOKEN="unrelated"), \
+                patch.object(w.subprocess, "run") as run, \
+                patch.object(w.subprocess, "check_output") as version, \
+                patch("builtins.print") as report:
+            w.BINARY.write_bytes(b"fixture")
+            digest = hashlib.sha256(b"fixture").hexdigest()
+            (Path(directory) / "identity").write_text("fixture-identity")
+            args = ["901", "901", "10.0.0.1", "{}"]
+            with self.assertRaises(ValueError):
+                w.execute("259:0", "0"*64, *args)
+            version.assert_not_called()
+            version.return_value = "codex-cli 0.180.0"
+            with self.assertRaises(ValueError):
+                w.execute("259:0", digest, *args)
+            run.assert_not_called()
+            version.return_value = "codex-cli 0.179.0"
+            w.RESULT.write_text("review")
+            w.execute("259:0", digest, *args)
+            report.assert_called_once_with("review")
+            argv = run.call_args.args[0]
+            self.assertEqual(argv[argv.index("--sandbox")+1], "read-only")
+            self.assertNotIn("fixture-identity", str(argv))
+            self.assertNotIn("GH_TOKEN", run.call_args.kwargs["env"])
+            self.assertNotIn("CODEX_API_KEY", version.call_args.kwargs["env"])
+
+    def test_scratch_missing_or_over_quota(self):
+        with patch.object(c, "trusted"), patch.object(c, "STORE") as store, \
+                patch.object(c.shutil, "disk_usage") as usage:
+            store.is_mount.return_value = False
+            with self.assertRaises(ValueError):
+                c.storage()
+            store.is_mount.return_value = True
+            usage.return_value.total = 257*c.MIB
+            with self.assertRaises(ValueError):
+                c.storage()
