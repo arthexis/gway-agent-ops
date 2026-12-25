@@ -733,8 +733,8 @@ def main(argv=None):
         from .admission_status import status as admission_status
         try:
             admission = admission_status()
-            from .codex_budget import read_budgets
-            budgets = read_budgets()
+            from .codex_budget import read_display_budgets
+            budgets = read_display_budgets()
             data = status_data(active=not admission["available"], **budgets)
             data["admission"] = admission
             from .pickup_activation import status as pickup_status
