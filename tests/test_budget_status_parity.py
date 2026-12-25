@@ -21,16 +21,16 @@ class BudgetStatusParityTests(unittest.TestCase):
                 (root / "synthetic.jsonl").write_text(
                     "\n".join(json.dumps(event) for event in events) + "\n",
                     encoding="utf-8")
-            actual_read_budgets = codex_budget.read_budgets
+            actual_read_budgets = codex_budget.read_display_budgets
 
             def fixture_budgets():
-                return actual_read_budgets(root)
+                return actual_read_budgets(root, cache_dir=root / "cache")
 
             output = io.StringIO()
             with patch.object(cli, "load_runtime_environment", return_value=None), \
                  patch("gway_agent_ops.admission_status.status", return_value=admission), \
                  patch.object(mcp_stdio, "admission_status", return_value=admission), \
-                 patch.object(codex_budget, "read_budgets", side_effect=fixture_budgets), \
+                 patch.object(codex_budget, "read_display_budgets", side_effect=fixture_budgets), \
                  patch.object(mcp_stdio, "read_budgets", side_effect=fixture_budgets), \
                  redirect_stdout(output):
                 exit_code = cli.main(["status", "--json"])
