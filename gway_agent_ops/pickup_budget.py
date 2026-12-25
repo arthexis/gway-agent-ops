@@ -88,8 +88,14 @@ def read_live_budgets_diagnostic(*, context=None):
     reason = None
     authority = None
     observed_budgets = _unavailable()
+    display_account = None
     try:
         context = runtime_context() if context is None else context
+        from .adaptive_budget import context_id
+        try:
+            display_account = context_id(runtime=lambda: context)
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
         stage = "resolve_executable"
         executable = resolve_codex_binary(environment=context["environment"])
         stage = "spawn"
@@ -134,8 +140,17 @@ def read_live_budgets_diagnostic(*, context=None):
                     stream.close()
                 except (OSError, ValueError):
                     pass
+    from .quota_pacing import pacing
+    if stage == "ok" and display_account is not None:
+        try:
+            if context_id(runtime=lambda: context) == display_account:
+                from .quota_display import publish
+                publish(display_account, result)
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
     return {"app_server_version": version, "budgets": result, "stage": stage, "reason": reason,
-            "observed_budgets": observed_budgets, "authority": authority}
+            "observed_budgets": observed_budgets, "authority": authority,
+            "budget_pacing": pacing(result)}
 
 
 def read_live_budgets():
