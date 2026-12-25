@@ -1,0 +1,28 @@
+[Unit]
+Description=Refresh private AgentOps quota display when due
+ConditionHost=gway-001
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/gway-agent-ops/current/bin/python -IB -m gway_agent_ops.quota_refresh
+TimeoutStartSec=30s
+TimeoutStopSec=3s
+KillMode=control-group
+Nice=15
+CPUQuota=35%
+IOWeight=10
+MemoryMax=256M
+TasksMax=64
+NoNewPrivileges=yes
+UMask=0077
+PrivateUsers=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%t
+TemporaryFileSystem=/tmp:nodev,nosuid,size=32M
+RuntimeDirectory=gway-agentops-quota-scratch
+RuntimeDirectoryMode=0700
+WorkingDirectory=%t/gway-agentops-quota-scratch
+LimitCORE=0
+StandardOutput=null
+StandardError=null

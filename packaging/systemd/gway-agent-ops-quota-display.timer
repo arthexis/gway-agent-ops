@@ -1,0 +1,12 @@
+[Unit]
+Description=Check AgentOps display freshness independently of work pickup
+ConditionHost=gway-001
+
+[Timer]
+OnStartupSec=90s
+OnUnitInactiveSec=2min
+AccuracySec=10s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

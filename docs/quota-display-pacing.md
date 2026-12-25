@@ -2,6 +2,83 @@
 
 `agent status --json` and the AgentOps MCP status retain the two `budget` keys, `five_hour` and `weekly`. A fresh, same-account authoritative live quota projection includes explicit `quota.plan` and `quota.applicable_windows`: Plus uses both windows; Pro/ProLite has only weekly and the short budget has `applicable: false`, `available: false`, null values. Missing or legacy session evidence is unknown, not proof of non-applicability.
 
-The existing verified live quota reader publishes a private account-bound projection in per-user tmpfs. The display can read it without starting Codex. An unavailable, expired, stale (over 15 minutes), invalid or wrong-account projection is not used; the existing informational session fallback remains separate. `agent quota-diagnostic --json` can perform an explicit fresh read. No new poll, admission authority, persistent fallback or credit purchase.
+The existing verified live quota reader publishes a private account-bound projection in per-user tmpfs. The display can read it without starting Codex. An unavailable, expired, stale (over 15 minutes), invalid or wrong-account projection is not used; the existing informational session fallback remains separate. `agent quota-diagnostic --json` can perform an explicit fresh read. The projection never authorizes admission, pickup, resume or spending.
 
 `budget_pacing` is informational, also returned by the live quota diagnostic. For each applicable observed window, `actual_used_percent = 100 - remaining_percent` and `linear_expected_used_percent = 100 * (duration - (resets_at - observed_at)) / duration`, where duration is 300 or 10080 minutes. Both refer to the **same observation timestamp**, not a prediction or actual future quota. Missing/invalid, expired, stale, future or non-applicable windows have null pacing. Example: a weekly window with 84 hours until its observed reset, and 75% remaining, has actual used 25% and LE 50%. Neither number changes scheduling or establishes replenishment.
+
+## Optional 001 display producer (#252)
+
+The installer stages gway-agent-ops-quota-display.timer and its service
+without activation. Coordinate any later rollout with Box. Use the existing
+owner account on gway-001 only. Verify that the user manager supports the
+read-only mount namespace and cgroup limits, /run/user/UID is private tmpfs,
+and the approved runtime can read the active account without modifying it.
+Before activation verify the existing owner-private regular lock files:
+
+- ~/.local/state/gway-remote/deploy.lock
+- ~/.local/share/gway-agent-ops/.deploy.lock
+- ~/.local/share/gway-agent-ops/dispatch/quota-probe.lock
+
+The producer holds all three shared nonblocking locks in that order
+through RPC and cleanup. Missing, unsafe or busy files defer the read.
+[Remote's operator installer](https://github.com/arthexis/gway-remote/blob/45e2af017c66dbda09c17eab65184317059f9d8e/scripts/operator-deploy-lock.sh)
+and [Box hold_selected_owner](https://github.com/arthexis/gway-box/blob/cc226550b8bba23d2279e5ae640a7caae3eec1f8/scripts/recovery-owner-reservation.py)
+take the first inode exclusively. AgentOps deployment takes the second.
+The AgentOps owner boundary takes the third exclusively. A remaining
+~/.local/state/gway-box-owner-reservation/active.json defers even after
+process death. Never open its contents or clear the marker. The separate
+maintenance.lock proposal is optional. Honor it when present and always
+defer on ~/.local/state/maintenance.uncertain. Never provision a placeholder.
+This covers cooperating owners only. Confirm actual Box coverage before use.
+
+### Blocked until owner authorization and Box coordination
+
+CI parses the installed units with systemd-analyze --user verify and tests
+account matching with synthetic auth. Only a real smoke test can confirm
+kernel namespace policy, delegated cgroups and the installed Codex runtime.
+Keep the timer disabled until all checks pass on 001.
+
+1. In the approved idle window verify deployment SHA, user unit contents,
+   hostname, owner UID, existing locks, volatile journal policy and no backup.
+   Confirm the user manager supports PrivateUsers=yes and unprivileged user
+   namespaces. See [systemd sandboxing](https://man7.org/linux/man-pages/man5/systemd.exec.5.html#SANDBOXING).
+   Reload the user manager after authorized installation. Check the installed
+   pair with systemd-analyze --user verify. Never disable sandbox protections.
+2. With pickup disabled and no other quota readers, record only plan,
+   applicable windows and observed_at from agent status --json. Wait until
+   the projection is absent or ten minutes old. Do not delete it or run
+   quota-diagnostic, which would mask a broken producer.
+3. As the installation owner start gway-agent-ops-quota-display.service
+   once via systemctl --user. Verify ConditionResult, Result and
+   ExecMainStatus. Inspect effective CPU, memory and task limits. A zero
+   exit can mean deferral. Require a new live observed_at within this run,
+   coherent plan/windows and pacing on status, and no scratch directory
+   after exit. The child uses temporary HOME but keeps the verified
+   CODEX_HOME read-only. Publication requires the RPC account to match the
+   original auth partition before and after the read. Do not print auth,
+   the cache, environment, lock contents or raw RPC.
+4. Repeat once while fresh. Require unchanged observed_at. If any step
+   fails keep the timer off and investigate sandbox or identity compatibility.
+   Record only sanitized results. Do not change pickup or manually turn
+   deployment or backup locks into test locks.
+
+After separate authorization enable only
+gway-agent-ops-quota-display.timer. Check the next two observations in
+agent status --json with pickup disabled. Stop and disable that timer and
+stop its service before rollback. No change to scheduler, pickup or LCD
+configuration is required. A separate unit isolates the app server from
+persistent writes and the scheduler's execution deadline. Output is discarded,
+bytecode disabled and scratch removed by systemd. No persistent timer stamp.
+Check host journal policy for system manager lifecycle messages.
+
+Every two minutes check freshness. A valid live publication from any caller
+defers refresh until age ten minutes. Keep the fifteen-minute expiry and
+original observed_at even on failure. Recheck after 2, 4, then at most 8
+minutes per account. The private tmpfs reader lock holds only account digest,
+monotonic attempt time and retry count. Foreground reads take priority. The
+timer skips in-flight reads and concurrent timers. A later foreground caller
+still performs its required live RPC without waiting or trusting display data.
+Skip if available RAM is below 512 MiB or one-minute load reaches 80% of
+the CPU count. No thread, inference, login, session scan or retry loop.
+If the protected runtime needs credential renewal, use the existing owner
+procedure. Never make the Codex home writable for this timer.

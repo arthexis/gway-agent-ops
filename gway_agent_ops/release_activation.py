@@ -58,7 +58,10 @@ def probe_cli(link, *, run=subprocess.run):
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-SCHEDULER_UNITS = ("gway-agent-ops-scheduler.service", "gway-agent-ops-scheduler.timer")
+SCHEDULER_UNITS = (
+    "gway-agent-ops-scheduler.service", "gway-agent-ops-scheduler.timer",
+    "gway-agent-ops-quota-display.service", "gway-agent-ops-quota-display.timer",
+)
 REPORT_UNITS = ("gway-agent-report.service", "gway-agent-report.timer")
 
 
@@ -114,7 +117,7 @@ def _write_unit(dest, data, mode=0o600):
 
 @contextmanager
 def _user_unit_transaction(plan):
-    """Stage scheduler and report units without enabling or starting services."""
+    """Stage scheduler, display and report units without enabling or starting services."""
     try:
         for dest, (prior, data) in plan.items():
             if _unit_snapshot(dest) != prior:

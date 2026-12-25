@@ -76,6 +76,12 @@ def _stop_child(process):
 
 
 def read_live_budgets_diagnostic(*, context=None):
+    from .quota_display import reader_slot
+    with reader_slot():
+        return _live_diagnostic(context=context)
+
+
+def _live_diagnostic(*, context):
     """Return normalized budgets and a fixed, non-sensitive diagnostic stage.
 
     Never include exception text, provider payloads, paths or credentials.

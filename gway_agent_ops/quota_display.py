@@ -1,4 +1,6 @@
 """Private volatile informational projection of a verified live quota read."""
+from contextlib import contextmanager
+import fcntl
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -85,3 +87,28 @@ def publish(account, budgets, *, now=None):
                 temp.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+@contextmanager
+def reader_slot(*, refresh=False):
+    """Display yields to any active real read. Real reads never depend on tmpfs."""
+    fd = None
+    try:
+        try:
+            path = _directory() / "gway-agentops-quota-reader.lock"
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC |
+                         os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_nlink != 1 or info.st_mode & 0o077):
+                raise ValueError("unsafe quota lock")
+            mode = fcntl.LOCK_EX if refresh else fcntl.LOCK_SH
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        except (OSError, ValueError):
+            if refresh:
+                raise
+            # A foreground read arriving later must still use its own live RPC.
+        yield fd
+    finally:
+        if fd is not None:
+            os.close(fd)
