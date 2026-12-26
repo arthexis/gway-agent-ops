@@ -544,7 +544,7 @@ def test_dispatch_recovery_cli_uses_later_inventory_without_replaying(lab, on_no
         runner.assert_called_once()
 
 
-def test_empty_stage_rejects_old_time_and_dispatches_next_issue(lab, on_node, monkeypatch):
+def test_empty_stage_accepts_resubmission_without_replaying_queue(lab, on_node, monkeypatch):
     import sys
     from gway_agent_ops.dispatch import Duplicate
     from gway_agent_ops.restore_issue import CUTOFF
@@ -556,12 +556,16 @@ def test_empty_stage_rejects_old_time_and_dispatches_next_issue(lab, on_node, mo
     assert [p.name for p in root.iterdir()] == [CUTOFF]
     assert json.loads((root / CUTOFF).read_text()) == {"cutoff": cutoff}
     assert tick() == {}
-    assert submit()["state"] == "discarded"
+    monkeypatch.setattr("gway_agent_ops.dispatch.DEFAULT_STATE", root)
+    received = submit()
+    assert received["state"] == "awaiting_dispatch"
+    assert received["at"] > cutoff
+    assert nonblocking.submit(REF, AT, state_dir=root)["state"] == "discarded"
     with pytest.raises(Duplicate):
         with admission(REF, cutoff, state_dir=root):
             pytest.fail("old identity admitted")
     runner.assert_not_called()
-    new_at = timestamp()
+    new_at = received["at"]
     assert new_at > cutoff
     monkeypatch.setitem(globals(), "AT", new_at)
     assert submit()["state"] == "awaiting_dispatch"

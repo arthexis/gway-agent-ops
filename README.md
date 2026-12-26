@@ -28,8 +28,9 @@ checkout. The installer checks AgentOps admission under the owner lock before
 building and again before activation. Every approved installation, including a same-SHA reinstall, automatically
 discards unlaunched explicit submissions and scheduled one-shot requests after
 build verification. The receipt reports discarded_pending. A single UTC cutoff
-supersedes older request identities. Submit with a fresh timestamp after the
-cut. No inventory import or manual reconciliation is needed. Cancellation is
+supersedes older request identities. An authorized MCP submit or schedule received after the cut gets a fresh
+time if it carries an old timestamp. Use the returned time for observation.
+Persisted worker inputs retain their original time and cannot relaunch. No inventory import or manual reconciliation is needed. Cancellation is
 permanent even if publication rolls back. Active workers, ambiguous launches,
 suspensions and resource conflicts still prevent unsafe activation. Execution
 receipts, approvals and recurring policy survive. The checks are snapshots and do not reserve a maintenance window.

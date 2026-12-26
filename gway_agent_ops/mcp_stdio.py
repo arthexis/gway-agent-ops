@@ -148,6 +148,15 @@ TOOLS = tuple(
 SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 
 
+def _incoming_at(at):
+    """Only a new public submission can replace a pre-cut request time."""
+    from .dispatch import DEFAULT_STATE, timestamp
+    from .restore_issue import predates_cut
+    if type(at) is not str:
+        raise ValueError("invalid_timestamp")
+    return timestamp() if predates_cut(DEFAULT_STATE, at) else at
+
+
 def call_tool(name, args, *, trace_id=None):
     if trace_id is not None and (type(trace_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", trace_id)):
         raise ValueError("invalid_arguments")
@@ -210,9 +219,7 @@ def call_tool(name, args, *, trace_id=None):
     if name == "preview":
         return {**issue_preview(args["ref"]), "execution_mode": args["execution_mode"]}
     if name == "submit":
-        if type(args["at"]) is not str:
-            raise ValueError("invalid_timestamp")
-        return issue_submit(args["ref"], args["at"],
+        return issue_submit(args["ref"], _incoming_at(args["at"]),
                             source="remote-api", trigger="mcp-submit",
                             execution_mode=args["execution_mode"],
                             **({"trace_id": trace_id} if trace_id else {}))
@@ -227,7 +234,7 @@ def call_tool(name, args, *, trace_id=None):
         if name == "schedule":
             if type(args["run_at"]) is not str:
                 raise ValueError("invalid_run_at")
-            return scheduler.create(args["ref"], args["run_at"], request_at=args.get("at"),
+            return scheduler.create(args["ref"], args["run_at"], request_at=_incoming_at(args["at"]) if "at" in args else None,
                                     execution_mode=args["execution_mode"],
                                     **({"trace_id": trace_id} if trace_id else {}))
         if name == "scheduled_list":
