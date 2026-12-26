@@ -28,6 +28,7 @@ def diagnostic():
 def decide(box,state):
     row=next(r for r in box.snapshot() if r.get("kind")=="quota_probe")
     row.pop("issue_identity",None)
+    row.pop("withdraw",None)
     box.apply([{**row,"state":state}])
 
 def test_grant_before_read_and_release_ack(setup):
@@ -90,3 +91,19 @@ def test_disabled_and_epoch_fence(setup):
     box.config["epoch"]="c"*32
     with pytest.raises(ValueError,match="epoch"):
         p.tick(root)
+
+def test_revoked_before_read_with_late_decision(setup,monkeypatch):
+    root,box=setup
+    reader=Mock()
+    assert p.tick(root,reader=reader)["state"]=="pending"
+    pending,=box.snapshot()
+    monkeypatch.setattr(p,"_demand",lambda root:set())
+    assert p.tick(root,reader=reader)["state"]=="release_pending"
+    box.apply([{**pending,"state":"reserved"}])
+    assert box.snapshot()==[{**pending,"state":"terminal","outcome":"unknown","withdraw":True}]
+    decide(box,"released")
+    assert p.tick(root,reader=reader)["state"]=="idle"
+    monkeypatch.setattr(p,"_demand",lambda root:{ACCOUNT})
+    assert p.tick(root,reader=reader)["state"]=="pending"
+    assert box.snapshot()[0]["identity"]!=pending["identity"]
+    reader.assert_not_called()

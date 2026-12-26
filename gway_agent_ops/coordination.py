@@ -306,6 +306,19 @@ class Mailbox:
             if row["state"] == "reserved":
                 db.execute("UPDATE external_intents SET state='terminal' WHERE identity=?", (identity,))
 
+    def withdraw_probe(self,account,nonce):
+        """Called under the probe lock only before starting an RPC."""
+        repo,ident=quota_keys(account,nonce)
+        with self.tx() as db:
+            row=db.execute("SELECT * FROM quota_intents WHERE identity=?",(ident,)).fetchone()
+            require(row is not None and row["repo"]==repo and row["node"]==self.node)
+            if row["state"] in ("pending","reserved"):
+                db.execute("UPDATE quota_intents SET state='terminal', outcome='withdraw' WHERE identity=?",(ident,))
+                db.execute("DELETE FROM intent_contention WHERE identity=?",(ident,))
+                return False
+            require(row["outcome"]=="withdraw" and row["state"] in ("terminal","released"))
+            return row["state"]=="released"
+
     def quota_submission(self,account,nonce,*,create=True):
         repo,ident=quota_keys(account,nonce)
         with self.tx() as db:
@@ -364,6 +377,8 @@ class Mailbox:
                     del item["kind"]
                 if item.get("kind")!="quota_probe" or item["state"]!="terminal":
                     del item["outcome"]
+                if item.get("outcome")=="withdraw":
+                    item.update(withdraw=True,outcome="unknown")
                 result.append(item)
         # Demand reads durable acceptance and may open its own transaction.
         # Never assert an issue from configuration alone.
@@ -401,7 +416,7 @@ class Mailbox:
                 if state=="released":
                     require(row["state"] in ("terminal","released"))
                     if table=="quota_intents":
-                        require(row["outcome"]==decision["outcome"])
+                        require(("unknown" if row["outcome"]=="withdraw" else row["outcome"])==decision["outcome"])
                     db.execute(f"UPDATE {table} SET state='released' WHERE identity=?",(row["identity"],))
                 elif row["state"]=="pending" and state in ("reserved","replayed"):
                     db.execute(f"UPDATE {table} SET state=? WHERE identity=?",(state,row["identity"]))

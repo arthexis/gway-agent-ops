@@ -170,7 +170,8 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,
         assert box.submission(REF,AT,create=False)[0]=="absent"
         assert capacity.unresolved(root)==[]
         view=observation.observe(REF,AT,state_dir=root)
-        assert (view["state"],view["capacity_state"],view["reservation_state"])==("quota_resume_preflight_failed","released","retained")
+        assert (view["state"],view["capacity_state"])==("quota_resume_preflight_failed","released")
+        assert "reservation_state" not in view
         assert q.tick(root)["state"]=="disabled"
         with pytest.raises(ValueError,match="revoked"):
             queue(root)

@@ -157,6 +157,15 @@ def tick(root=None,*,reader=read_live_budgets_diagnostic):
             (root/FILE).unlink()
             background._sync_dir(root)
             return {"state":"idle"}
+        if ((not needed and state in ("pending","contended","reserved"))
+                or state in ("terminal","released")):
+            # Still in requested, so no reader has started. Withdraw even
+            # when the reply to the original authorization was lost.
+            if not box.withdraw_probe(row["account"],row["nonce"]):
+                return {"state":"release_pending"}
+            (root/FILE).unlink()
+            background._sync_dir(root)
+            return {"state":"idle"}
         if state!="reserved":
             return _public(row,state if state in ("pending","contended") else "probe_unconfirmed")
         # Persist before any possible RPC. Even a process crash cannot
