@@ -93,6 +93,9 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
     gate_fd = os.open(gate_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(gate_fd, fcntl.LOCK_EX)
+        from .restore_issue import recovered
+        if recovered(directory, issue, at):
+            raise Duplicate("restored invocation requires reconciliation")
         descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     except BaseException:
         os.close(gate_fd)
@@ -152,11 +155,16 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
                 from .reporting import _key
                 marker = requests / (_key(issue, at) + ".json")
                 claim = reserve_admission(issue, at, marker=marker, allow_local=allow_local)
-                if scoped and claim is None:
-                    raise Busy("issue reservation requires Watchtower coordination")
                 record = {"issue": issue, "at": at, "accepted_at": timestamp()}
                 if claim is not None:
                     record["coordination_claim"] = claim
+                elif allow_local:
+                    from .coordination import configured, local_invocation, require
+                    destination = configured(directory)
+                    if destination is not None:
+                        require(local_invocation(destination, issue, at))
+                        record["local_destination"] = {"node": destination.node,
+                                                       "epoch": destination.config["epoch"]}
                 # A direct CLI worker may have a dedicated, identity-bound
                 # systemd service. Capture provenance before accepting work.
                 # Interactive/legacy CLI calls keep the existing fail-closed

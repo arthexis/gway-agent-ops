@@ -158,12 +158,8 @@ def _bound_mailbox(root, record):
 
 
 def _local_mode(box):
-    from .managed_app_server import enabled as app_server_enabled
-
-    # The managed backend can suspend an invocation whose resumption still
-    # requires a central claim. Do not create an unrecoverable local wait.
-    return (box is not None and box.config.get("explicit_mcp_local_admission") is True
-            and not app_server_enabled())
+    from .coordination import independent_dispatch
+    return independent_dispatch(box) and box.config.get("explicit_mcp_local_admission", True)
 
 
 def _local_mailbox(root, record):
@@ -222,6 +218,11 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
     lock = requests / "submission.lock"
     if lock.is_symlink() or marker.is_symlink():
         raise ValueError("unsafe_dispatch_path")
+    from .restore_issue import predates_cut, recovered
+    if predates_cut(root, at):
+        return {"issue": ref, "at": at, "state": "discarded", "reason": "before_cutoff"}
+    if recovered(root, ref, at):
+        return {"issue": ref, "at": at, "state": "launch_unconfirmed", "reason": "effect_unknown"}
     # A replay must not contact systemd. Read/validate its marker only after
     # acquiring the submission gate to avoid observing an unflushed JSON file.
     from .coordination import configured, reserve_submission
@@ -244,6 +245,8 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
     descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
+        if recovered(root, ref, at):
+            return {"issue": ref, "at": at, "state": "launch_unconfirmed", "reason": "effect_unknown"}
         if marker.is_symlink():
             raise ValueError("unsafe_dispatch_path")
         if marker.exists():
@@ -267,6 +270,9 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
             try:
                 box = configured(root)
                 local = _local_mode(box)
+                from .restore_issue import CUTOFF
+                if box is not None and not local and (root/CUTOFF).exists():
+                    return {"issue":ref,"at":at,"state":"coordination_unavailable"}
             except _COORDINATION_FAILURE:
                 return {"issue": ref, "at": at, "state": "coordination_unavailable"}
         from . import scoped_continuation as scoped
@@ -274,7 +280,8 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
         if scope is not None:
             if (source,trigger) not in EXPLICIT or box is None or box.config.get("quota_probe_coordination") is True:
                 raise ValueError("scoped_submission_requires_coordinated_explicit_request")
-            local=False
+            if not local:
+                raise ValueError("scoped_submission_requires_local_authority")
         if local and _case_variant_owned(root, ref, at):
             return {"issue": ref, "at": at, "state": "already_requested"}
         blocked = _local_admission(root, ref, at, source)
@@ -340,6 +347,19 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
                 # Durable authorization precedes any coordinator-visible intent.
                 _write(marker, request_record)
                 return _outcome(_refresh_explicit(root, marker, request_record)[0])
+        if (source, trigger) not in EXPLICIT:
+            from .coordination import local_invocation
+            destination = configured(root)
+            if local_invocation(destination, ref, at):
+                if _case_variant_owned(root, ref, at):
+                    return {"issue": ref, "at": at, "state": "already_requested"}
+                request_record.update(coordination_mode="local-worker", actor_uid=os.getuid(),
+                                      coordination_node=destination.node,
+                                      coordination_epoch=destination.config["epoch"],
+                                      workspace=os.environ.get("GWAY_AGENT_WORKSPACE_ROOT", ""),
+                                      launch_attempted_at=timestamp())
+                _write(marker, request_record)
+                return _launch(ref, at, digest, executable, marker, request_record, runner)
         try:
             claim = reserve_submission(ref, at, root=root)
         except Busy:
@@ -359,11 +379,15 @@ def _launch(ref, at, digest, executable, marker, request_record, runner):
     require_execution_mode(request_record.get("execution_mode", "automatic"))
     # Systemd owns the lifetime, not the HTTP request or shell session.
     # A request marker is never removed on failure: outcome becomes unknown.
-    from .unit_effect import begin
+    from .unit_effect import issue_attempt
+    properties, previous = issue_attempt(marker.parent, digest)
+    if previous is not None:
+        _set_state(marker, request_record, previous)
+        return {"issue": ref, "at": at, "state": previous}
     command = [
         "systemd-run", "--user", "--quiet", "--collect",
         "--unit=gway-agent-" + digest[:32],
-        *begin(marker.parent, "gway-agent-" + digest[:32]),
+        *properties,
         "--property=RuntimeMaxSec=3600",
         "--property=KillMode=control-group",
         "--property=Restart=no",
@@ -463,8 +487,10 @@ def tick_explicit(*, state_dir=None, runner=subprocess.run, budget_reader=None, 
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {"state": "submission_gate_busy"}
+        from .restore_issue import recovered
         entries = [(path, record) for path, record in _request_files(requests)
-                   if record.get("state") in DEFERRED and _is_explicit(record)]
+                   if record.get("state") in DEFERRED and _is_explicit(record)
+                   and not recovered(root, record["issue"], record["at"])]
         if len(entries) > MAX_PENDING:
             raise ValueError("explicit_queue_limit")
         if not entries:
@@ -587,6 +613,9 @@ def release(ref: str, at: str, *, state_dir: Path | None = None,
     descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
+        from .restore_issue import recovered
+        if automatic_absent and recovered(root, ref, at):
+            raise ValueError("restored_invocation_unknown")
         record = json.loads(marker.read_text(encoding="utf-8"))
         if record.get("issue") != ref or record.get("at") != at:
             raise ValueError("invalid request journal")

@@ -83,6 +83,61 @@ class CanonicalDeployTests(unittest.TestCase):
         git("commit", "-qm", "Approved source")
         return git, git("rev-parse", "HEAD")
 
+    def test_existing_install_clean_cut_and_next_dispatch(self):
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import Mock
+        from gway_agent_ops import coordination, nonblocking, release_policy
+        from gway_agent_ops.dispatch import admission, timestamp
+        from gway_agent_ops.observation import observe
+        from gway_agent_ops.reporting import enqueue
+
+        self.idle.side_effect = release_policy.require_idle
+        root = self.root / "dispatch"
+        config = {"schema": 1, "epoch": "1"*32, "members": ["gway-001", "gway-004"],
+                  "general_pickup_accepted": False, "explicit_mcp_local_admission": True}
+        ref = "arthexis/test#140"
+        runner = Mock(return_value=Mock(returncode=0))
+
+        def submit(at):
+            return nonblocking.submit(ref, at, source="remote-api", trigger="mcp-submit",
+                                      state_dir=root, runner=runner)["state"]
+
+        with (patch.object(coordination, "configured",
+                           lambda path: coordination.Mailbox(path, config, node="gway-001")),
+              patch("gway_agent_ops.managed_app_server.enabled", return_value=False),
+              patch.object(nonblocking, "resolve", return_value={"labels": []}),
+              patch.object(nonblocking, "_launch_prerequisites", return_value="/usr/bin/agent"),
+              patch.object(nonblocking, "_same_user_runtime_dir", return_value=None)):
+            from gway_agent_ops.restore_issue import reconcile
+            root.mkdir(mode=0o700)
+            legacy = timestamp()
+            reconcile(root, ref, legacy)
+            old = timestamp()
+            self.assertEqual(submit(old), "awaiting_dispatch")
+            with patch("gway_agent_ops.upgrade_dispatch._write", side_effect=OSError), self.assertRaises(OSError):
+                self.install()
+            self.assertEqual(self.install()["discarded_pending"], 1)
+            self.assertEqual(submit(old), "discarded")
+            self.assertEqual(submit(legacy), "discarded")
+            self.assertFalse(list((root / "restored-issues").iterdir()))
+            self.assertEqual(submit(timestamp()), "awaiting_dispatch")
+            self.assertEqual(self.install()["discarded_pending"], 1)
+            self.assertFalse(list((root / "requests").glob("*.json")))
+            runner.assert_not_called()
+            fresh = timestamp()
+            self.assertEqual(submit(fresh), "awaiting_dispatch")
+            now = datetime.now(timezone.utc)
+            sample = {"available": True, "plan": "plus", "applicable": True,
+                      "source": "codex_app_server_rate_limits", "remaining_percent": 90,
+                      "observed_at": now.isoformat(), "resets_at": (now + timedelta(hours=1)).isoformat()}
+            nonblocking.tick_explicit(state_dir=root, runner=runner, now=now, maintenance=lambda: False,
+                                      budget_reader=lambda: dict(five_hour=sample, weekly=sample))
+            runner.assert_called_once()
+            self.assertIn(fresh, runner.call_args.args[0])
+            with admission(ref, fresh, state_dir=root):
+                enqueue(ref, fresh, state_dir=root, status="finished", exit_code=0)
+            self.assertEqual(observe(ref, fresh, state_dir=root)["state"], "finished")
+
     def test_new_release_and_repeat_keep_pinned_checkout_clean(self):
         git, sha = self.git, self.sha
         (self.releases / sha).rename(self.home / "unused-release")
@@ -396,11 +451,11 @@ class CanonicalDeployTests(unittest.TestCase):
         prior = self.entry.readlink()
         restore = activation._restore_links
 
-        def check_restore(snapshot):
+        def check_restore(snapshot, staged):
             with self.assertRaises(BlockingIOError):
                 deployment.prune(home=self.home)
             self.assertFalse(any((self.home / ".config/systemd/user").iterdir()))
-            restore(snapshot)
+            restore(snapshot, staged)
 
         with (patch.object(activation, "_restore_links", side_effect=check_restore) as rollback,
               patch.object(deployment, "_publish_mcp", side_effect=KeyboardInterrupt),
@@ -435,6 +490,70 @@ class CanonicalDeployTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.install(publish_mcp=True)
         self.assertEqual({link: link.readlink() for link in initial}, initial)
+        self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_rollback_preserves_unexpected_pointer_and_refuses_receipt(self):
+        active = self.root / "current"
+        prior = self.entry.readlink()
+        other = self.releases / ("c" * 40)
+        other.mkdir()
+
+        def drift(*args, **kwargs):
+            replacement = self.root / "other"
+            replacement.symlink_to(other)
+            replacement.replace(active)
+            raise InterruptedError
+
+        with patch.object(deployment, "_publish_mcp", side_effect=drift):
+            with self.assertRaisesRegex(RuntimeError, "rollback could not be confirmed"):
+                self.install(publish_mcp=True)
+        self.assertEqual(active.readlink(), other)
+        self.assertEqual(self.entry.readlink(), prior)
+        self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_drift_after_publisher_commit_never_reverts_only_local_half(self):
+        previous = self.root / "previous"
+
+        def drift(*args, **kwargs):
+            replacement = self.root / "other"
+            replacement.symlink_to(self.releases / self.sha)
+            replacement.replace(previous)
+
+        with patch.object(deployment, "_publish_mcp", side_effect=drift):
+            with self.assertRaisesRegex(ValueError, "changed during publication"):
+                self.install(publish_mcp=True)
+        self.assertEqual(self.entry.resolve(), self.releases / self.sha / "bin/agent")
+        self.assertEqual((self.root / "current").resolve(), self.releases / self.sha)
+        self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_unit_drift_during_probe_prevents_publication(self):
+        from gway_agent_ops import release_activation as activation
+        unit = self.home / ".config/systemd/user" / deployment.REPORT_UNITS[0]
+        prior = self.entry.readlink()
+
+        def drift(*args, **kwargs):
+            unit.write_text("independently changed")
+
+        with (patch.object(activation, "probe_cli", side_effect=drift),
+              patch.object(deployment, "_publish_mcp") as publisher,
+              self.assertRaisesRegex(RuntimeError, "unit rollback could not be confirmed")):
+            self.install(publish_mcp=True)
+        publisher.assert_not_called()
+        self.assertEqual(unit.read_text(), "independently changed")
+        self.assertEqual(self.entry.readlink(), prior)
+        self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_unit_drift_after_commit_blocks_acceptance_without_partial_rollback(self):
+        unit = self.home / ".config/systemd/user" / deployment.REPORT_UNITS[0]
+
+        def drift(*args, **kwargs):
+            unit.write_text("independently changed")
+
+        with patch.object(deployment, "_publish_mcp", side_effect=drift):
+            with self.assertRaisesRegex(ValueError, "user unit changed during publication"):
+                self.install(publish_mcp=True)
+        self.assertEqual(unit.read_text(), "independently changed")
+        self.assertEqual(self.entry.resolve(), self.releases / self.sha / "bin/agent")
         self.assertFalse((self.root / deployment.HISTORY).exists())
 
     def test_first_install_publication_failure_keeps_activation_absent(self):

@@ -30,8 +30,7 @@ def owner(tmp_path, monkeypatch):
     volatile = tmp_path / "volatile"
     volatile.mkdir(mode=0o700)
     home = tmp_path / "owner"
-    locks = [home / ".local/state/gway-remote/deploy.lock",
-             home / ".local/share/gway-agent-ops/.deploy.lock",
+    locks = [home / ".local/share/gway-agent-ops/.deploy.lock",
              home / ".local/share/gway-agent-ops/dispatch/quota-probe.lock"]
     for path in locks:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -128,11 +127,6 @@ def test_exclusion_lasts_through_read(owner, monkeypatch):
                 owner.tick()
     with display.reader_slot(), pytest.raises(BlockingIOError):
         owner.tick()
-    marker = owner.home / ".local/state/maintenance.uncertain"
-    marker.touch()
-    with pytest.raises(ValueError):
-        owner.tick()
-    marker.unlink()
     monkeypatch.setattr(refresh, "_ready", lambda: False)
     assert owner.tick() == "pressure"
     owner.rpc.assert_not_called()
@@ -142,7 +136,7 @@ def test_exclusion_lasts_through_read(owner, monkeypatch):
     assert owner.rpc.call_count == 1
 
 
-@pytest.mark.parametrize("index", [0, 1, 2])
+@pytest.mark.parametrize("index", [0, 1])
 def test_missing_owner_lock_is_never_created(owner, index):
     owner.locks[index].unlink()
     with pytest.raises(FileNotFoundError):
@@ -165,28 +159,7 @@ def test_unit_enforces_volatile_sandbox():
     assert "Persistent=false" in (root / "gway-agent-ops-quota-display.timer").read_text()
 
 
-def test_box_uncertainty_and_optional_maintenance(owner):
-    state = owner.home / ".local/state"
-    active = state / "gway-box-owner-reservation/active.json"
-    active.parent.mkdir(mode=0o700)
-    active.touch(mode=0o600)
-    with pytest.raises(ValueError):
-        owner.tick()
-    active.unlink()
-    optional = state / "maintenance.lock"
-    assert not optional.exists()
-    optional.touch(mode=0o600)
-    with optional.open() as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
-        with pytest.raises(BlockingIOError):
-            owner.tick()
-    owner.rpc.assert_not_called()
-    optional.unlink()
-    assert owner.tick() == "published"
-    assert not optional.exists()
-
-
-def test_remote_lock_must_be_canonical(owner):
+def test_release_lock_must_be_canonical(owner):
     lock = owner.locks[0]
     other = lock.rename(lock.with_name("other"))
     lock.symlink_to(other)
@@ -299,7 +272,7 @@ def test_zero_exit_alone_does_not_prove_refresh(service, owner, monkeypatch):
     owner.rpc.assert_called_once()
 
 
-@pytest.mark.parametrize("index,stage", enumerate(("operator_lock", "release_lock", "probe_lock")))
+@pytest.mark.parametrize("index,stage", enumerate(("release_lock", "probe_lock")))
 def test_busy_vs_missing_lock(service, owner, index, stage):
     with owner.locks[index].open() as held:
         fcntl.flock(held, fcntl.LOCK_EX)
@@ -310,13 +283,20 @@ def test_busy_vs_missing_lock(service, owner, index, stage):
     owner.rpc.assert_not_called()
 
 
-def test_maintenance_preserves_marker_and_does_not_start_reader(service, owner):
-    marker = owner.home / ".local/state/gway-box-owner-reservation/active.json"
-    marker.parent.mkdir()
+def test_unrelated_publication_and_stale_box_marker_do_not_gate_reader(service, owner):
+    state = owner.home / ".local/state"
+    marker = state / "gway-box-owner-reservation/active.json"
+    marker.parent.mkdir(parents=True)
     marker.write_bytes(b"private sentinel")
-    assert service() == (0, "deferred", "reservation", "maintenance")
+    remote = state / "gway-remote/deploy.lock"
+    remote.parent.mkdir()
+    (state/"maintenance.uncertain").touch()
+    with remote.open("w") as held, (state/"maintenance.lock").open("w") as maintenance:
+        for stream in (held,maintenance):
+            fcntl.flock(stream,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert service() == (0, "published", "publication", None)
     assert marker.read_bytes() == b"private sentinel"
-    owner.rpc.assert_not_called()
+    owner.rpc.assert_called_once()
 
 
 def test_account_mismatch_unavailable_then_backoff(service, owner):

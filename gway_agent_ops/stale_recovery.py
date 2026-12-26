@@ -17,6 +17,7 @@ import subprocess
 from .capacity import unresolved
 from .dispatch import DEFAULT_STATE
 from .runtime import systemd_user_environment
+from .restore_issue import recovered
 
 PENDING_GRACE = timedelta(minutes=5)
 ACCEPTED_GRACE = timedelta(minutes=65)
@@ -65,6 +66,8 @@ def reconcile_pending(*, state_dir: Path | None = None,
     retired = []
     unresolved_pending = []
     for ref, at, state in unresolved(root):
+        if recovered(root, ref, at):
+            continue
         if max_candidates is not None and len(retired) + len(unresolved_pending) >= max_candidates:
             break
         if state not in ("requested", "launch_unconfirmed", "provisioning", "accepted"):
@@ -171,6 +174,8 @@ def reconcile_orphan_grants(*, state_dir=None, now=None, exclude=None):
     for item in candidates:
         ref, at = item["ref"], item["at"]
         try:
+            if recovered(root, ref, at):
+                continue
             # A caller actively retrying the same frozen identity gets its
             # grant, even if an earlier observer considered it abandoned.
             if (exclude is not None and (ref.casefold(), at) == (exclude[0].casefold(), exclude[1])) or (observe(ref, at, state_dir=root)["state"] != "unknown"

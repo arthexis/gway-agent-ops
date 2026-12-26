@@ -69,7 +69,7 @@ def test_exact_scope_and_revocation(scope_fixture,monkeypatch):
 @pytest.mark.parametrize("revoked,resume_quota,preflight_error",[(False,False,False),(True,False,False),(False,True,False),(False,False,True)])
 def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,revoked,resume_quota,preflight_error):
     from gway_agent_ops import background_compute as compute
-    from test_quota_probe import diagnostic,decide
+    from test_quota_probe import diagnostic
     from unittest.mock import Mock
     root,path,box,issue,ctx,row=scope_fixture
     task=b._root()/TASK
@@ -80,8 +80,6 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,
             "compute_workspace":"a"*64,"created_at":1}
     record["digest"]=compute.request_digest(record)
     b._atomic(task/"record.json",record)
-    box.submission(REF,AT)
-    box.apply([{**box.snapshot()[0],"state":"reserved"}])
     monkeypatch.setenv("GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT",TOKEN)
     spec={"kind":"background","repository":REPO,"task_id":TASK}
     with admission(REF,AT,state_dir=root):
@@ -115,7 +113,7 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,
             q.reconcile(REF,AT,generation=0,root=root,retire=True)
         compute.receipt(task,record,"cancelled","cancelled")
         assert q.reconcile(REF,AT,generation=0,root=root,retire=True)["state"]=="interrupted"
-        assert box.submission(REF,AT,create=False)[0]=="terminal"
+        assert box.submission(REF,AT,create=False)[0]=="absent"
         assert (root/"accepted.jsonl").read_bytes()==original
         return
     assert s.demand(root) is None
@@ -131,15 +129,10 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,
     monkeypatch.setattr(probe,"_current",lambda:({**ctx,"codex_home":str(root/"wrong-home")},ACCOUNT))
     assert probe.tick(root,reader=reader)["state"]=="idle"
     monkeypatch.setattr(probe,"_current",lambda:(ctx,ACCOUNT))
-    assert probe.tick(root,reader=reader)["state"]=="pending"
-    reader.assert_not_called()
-    account,identity=c.quota_keys(ACCOUNT,row["probe_nonce"])
-    pending=next(r for r in box.snapshot() if r.get("kind")=="quota_probe")
-    assert (pending["repo"],pending["identity"])==(account,identity)
-    decide(box,"reserved")
-    assert probe.tick(root,reader=reader)["outcome"]=="eligible"
-    decide(box,"released")
-    assert probe.tick(root,reader=reader)["state"]=="released"
+    monkeypatch.setattr(box,"apply",lambda *a:pytest.fail("unexpected relay"))
+    view=probe.tick(root,reader=reader)
+    assert view["state"]=="released" and view["outcome"]=="eligible"
+    assert box.snapshot()==[]
     reader.assert_called_once()
     assert queue(root)["state"]=="queued"
     from pathlib import Path
@@ -161,23 +154,24 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,
         runner.assert_not_called()
         assert not q._segment(root,REF,AT,1).path.exists()
         assert q.record_for(REF,AT,root)["phase"]=="preflight"
-        assert box.submission(REF,AT,create=False)[0]=="reserved"
+        assert box.submission(REF,AT,create=False)[0]=="absent"
         assert observation.observe(REF,AT,state_dir=root)["state"]=="quota_resume_preflight"
         assert q.record_for(REF,AT,root)["diagnostic"]["stage"]=="workspace_fence"
         monkeypatch.setattr(s,"approved_file",lambda p: (_ for _ in ()).throw(FileNotFoundError()))
         monkeypatch.setattr("gway_agent_ops.direct_recovery._systemd_inactive",Mock())
         assert REF in q.sweep(root)["reconciled"]
         assert q.record_for(REF,AT,root)["phase"]=="retryable"
-        assert box.submission(REF,AT,create=False)[0]=="reserved"
+        assert box.submission(REF,AT,create=False)[0]=="absent"
         assert capacity.unresolved(root)==[]
         view=observation.observe(REF,AT,state_dir=root)
-        assert (view["state"],view["capacity_state"],view["reservation_state"])==("quota_resume_preflight_failed","released","retained")
+        assert (view["state"],view["capacity_state"])==("quota_resume_preflight_failed","released")
+        assert "reservation_state" not in view
         assert q.tick(root)["state"]=="disabled"
         with pytest.raises(ValueError,match="revoked"):
             queue(root)
         with pytest.raises(ValueError,match="workspace_background_active"):
             q.reconcile(REF,AT,generation=1,root=root,retire=True)
-        assert box.submission(REF,AT,create=False)[0]=="reserved"
+        assert box.submission(REF,AT,create=False)[0]=="absent"
         b._atomic(blocker/"record.json",{"state":"cancelled","target":str(path/"out")})
         assert q.reconcile(REF,AT,generation=1,root=root,retire=True)["state"]=="interrupted"
         assert e._load(root,WATCH)["state"]=="succeeded"
@@ -193,7 +187,7 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,
     else:
         assert worker((root,path,box,issue,ctx))["state"]=="finished"
     assert (root/"accepted.jsonl").read_bytes()==original
-    assert box.submission(REF,AT,create=False)[0]=="terminal"
+    assert box.submission(REF,AT,create=False)[0]=="absent"
     assert not q.enabled() and not e.enabled() and not m.enabled()
 
 
@@ -246,20 +240,19 @@ def test_scope_submission_marker_survives_revocation(scope_fixture,monkeypatch):
     runner=Mock(return_value=Mock(returncode=0))
     box.config["explicit_mcp_local_admission"]=True
     result=n.submit(REF,AT,state_dir=root,runner=runner,source="remote-api",trigger="mcp-submit")
-    assert result["state"]=="awaiting_grant"
+    assert result["state"]=="awaiting_dispatch"
     from gway_agent_ops.reporting import _key
     marker=root/"requests"/(_key(REF,AT)+".json")
     evidence=b._read(marker)
     assert evidence["scoped_continuation_digest"]==s.digest(row)
-    assert evidence.get("coordination_mode")!="node-local"
-    original=box.snapshot()[0]
+    assert evidence.get("coordination_mode")=="node-local"
+    assert box.snapshot()==[]
     monkeypatch.setattr(s,"approved_file",lambda p: (_ for _ in ()).throw(FileNotFoundError()))
     with pytest.raises(ValueError,match="revoked"):
         s.candidate(root,REF,AT)
-    box.apply([{**original,"state":"reserved"}])
     n.tick_explicit(state_dir=root,runner=runner)
     runner.assert_not_called()
-    assert box.snapshot()==[{**original,"state":"terminal"}]
+    assert box.snapshot()==[]
 
 
 def test_initial_quota_exhaustion_retirement(scope_fixture,monkeypatch):

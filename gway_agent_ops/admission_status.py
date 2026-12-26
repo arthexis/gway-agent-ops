@@ -10,11 +10,15 @@ from .observation import observe
 from .submission_states import DEFERRED
 
 
-def status(*, state_dir: Path | None = None, display_snapshot: bool = False) -> dict:
+def status(*, state_dir: Path | None = None, display_snapshot: bool = False, _gate_fd=None) -> dict:
     root = Path(state_dir or DEFAULT_STATE)
     requests = root / "requests"
     gate = requests / "submission.lock"
-    gate_busy = locked(gate)
+    gate_busy = locked(gate) if _gate_fd is None else False
+    if _gate_fd is not None:
+        import os
+        if not os.path.samestat(gate.lstat(), os.fstat(_gate_fd)):
+            raise ValueError("submission gate changed")
     deferred = []
     for path in sorted(requests.glob("*.json")):
         if path.is_symlink():

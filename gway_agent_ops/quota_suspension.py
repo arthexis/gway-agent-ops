@@ -102,7 +102,7 @@ def publish_external(journal,watch_id,spec_digest,*,expected_epoch=None):
             raise Unconfirmed("scoped_watch_identity_changed")
     if expected_epoch is not None and box.config["epoch"]!=expected_epoch:
         raise Unconfirmed("external_await_epoch_changed")
-    box.verify(journal.ref,journal.at,accepted["coordination_claim"])
+    quota_resume.coordination.verify_acceptance(box,journal.ref,journal.at,accepted)
     bound=workspace_binding(journal.ref,journal.at,root)
     if bound is None:
         raise Unconfirmed("external_await_workspace_unbound")

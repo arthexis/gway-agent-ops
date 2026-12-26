@@ -244,6 +244,9 @@ def tick(root=None, *, submitter=None, resolver=None, budget_reader=None, mainte
     with background._lock(folder / "wake.lock", nonblocking=True):
         for row in rows(root):
             ref, at = row["issue"], row["next_at"]
+            from .restore_issue import recovered
+            if recovered(base, ref, row["at"]) or recovered(base, ref, at):
+                continue
             if observe(ref, at, state_dir=root)["state"] != "unknown":
                 continue
             if row.get("stopped"):

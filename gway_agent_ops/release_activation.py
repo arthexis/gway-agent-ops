@@ -10,6 +10,14 @@ import uuid
 from .release_policy import approved_input, owner_directory, release_for
 
 
+def _sync_parent(path):
+    fd = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _switch(link, target):
     link.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     owner_directory(link.parent)
@@ -17,6 +25,7 @@ def _switch(link, target):
     try:
         temp.symlink_to(target)
         os.replace(temp, link)
+        _sync_parent(link)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -33,22 +42,24 @@ def link_snapshot(links):
     return snapshot
 
 
-def _restore_links(snapshot):
+def _restore_links(snapshot, staged):
     """Restore validated pointers exactly, including an absent first-install link."""
     failed = False
     for link, prior in snapshot.items():
         try:
-            if (link.readlink() if link.is_symlink() else None) == prior:
-                if prior is None and link.exists():
-                    raise ValueError("unexpected non-link activation")
+            current = link_snapshot((link,))[link]
+            if current == prior:
                 continue
+            if link not in staged or current != staged[link]:
+                raise ValueError("activation pointer changed during rollback")
             if prior is None:
                 link.unlink()
+                _sync_parent(link)
             else:
                 _switch(link, prior)
         except (OSError, ValueError):
             failed = True
-    if failed:
+    if failed or link_snapshot(snapshot) != snapshot:
         raise RuntimeError("Agent Ops release pointer rollback could not be confirmed")
 
 
@@ -106,11 +117,7 @@ def _write_unit(dest, data, mode=0o600):
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temp, dest)
-        fd = os.open(dest.parent, os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        _sync_parent(dest)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -136,16 +143,12 @@ def _user_unit_transaction(plan):
                     raise ValueError("user unit changed during rollback")
                 if prior is None:
                     dest.unlink()
-                    fd = os.open(dest.parent, os.O_DIRECTORY)
-                    try:
-                        os.fsync(fd)
-                    finally:
-                        os.close(fd)
+                    _sync_parent(dest)
                 else:
                     _write_unit(dest, *prior)
             except (OSError, ValueError):
                 failed = True
-        if failed:
+        if failed or any(_unit_snapshot(dest) != prior for dest, (prior, _) in plan.items()):
             raise RuntimeError("Agent Ops user unit rollback could not be confirmed")
         raise
 
@@ -175,21 +178,41 @@ class Activation:
         if link_snapshot(self.snapshot) != self.snapshot:
             raise ValueError("activation pointers changed during build")
         exe = destination / "bin/agent"
+        staged = {}
+
+        def publish(link, target):
+            if link_snapshot((link,))[link] != self.snapshot[link]:
+                raise ValueError("activation pointer changed during installation")
+            staged[link] = target
+            _switch(link, target)
+
+        def verify_staged():
+            for dest, (prior, data) in plan.items():
+                expected = prior if prior is not None and prior[0] == data else (data, 0o600)
+                if _unit_snapshot(dest) != expected:
+                    raise ValueError("user unit changed during publication, reconciliation required")
+            if link_snapshot(self.snapshot) != {**self.snapshot, **staged}:
+                raise ValueError("activation pointers changed during publication, reconciliation required")
+
         try:
             with _user_unit_transaction(plan):
                 if self.old is not None and self.old != destination:
-                    _switch(self.previous, self.old)
+                    publish(self.previous, self.old)
                 # Resolve the existing pointer before the two adjacent replacements.
                 change_current = not self.current.is_symlink() or self.current.resolve() != destination
                 if self.old != destination:
-                    _switch(self.entry, exe)
+                    publish(self.entry, exe)
                 if change_current:
-                    _switch(self.current, destination)
+                    publish(self.current, destination)
                 if (self.entry.resolve(strict=True) != exe
                         or self.current.resolve(strict=True) != destination):
                     raise ValueError("installed activation mismatch")
                 probe_cli(self.entry, run=run)
+                verify_staged()
                 yield
         except BaseException:
-            _restore_links(self.snapshot)
+            _restore_links(self.snapshot, staged)
             raise
+        # The external publisher may already have committed its manifest.
+        # Refuse acceptance, but never roll back just the local half now.
+        verify_staged()

@@ -25,7 +25,7 @@ CONFIG = {"schema": 1, "epoch": "1" * 32, "members": ["gway-001", "gway-004"],
 def lab(tmp_path, monkeypatch):
     def box():
         # Reopen SQLite on every call, including after simulated interruptions.
-        return coordination.Mailbox(tmp_path, CONFIG, node="gway-001")
+        return coordination.Mailbox(tmp_path, {**CONFIG, "explicit_mcp_local_admission": False}, node="gway-001")
 
     monkeypatch.setattr(coordination, "configured", lambda root: box())
     monkeypatch.setattr(nonblocking, "timestamp", lambda value=None: timestamp(value or NOW.isoformat()))
@@ -267,7 +267,7 @@ def test_destination_admits_without_a_central_grant(lab, on_node):
         assert tick() == {}
         runner.assert_called_once()
         with pytest.raises(coordination.CoordinationError), admission(REF, AT, state_dir=root, allow_local=False):
-            pytest.fail("managed App Server must not accept a local launch fence")
+            pytest.fail("a centrally scoped invocation must not accept a local launch fence")
         with admission(REF, AT, state_dir=root) as receipt:
             assert "coordination_claim" not in receipt
             assert observe(REF, AT, state_dir=root)["submission_trace_id"] == "a" * 32
@@ -345,22 +345,38 @@ def test_local_uncertain_launch_and_restart_never_replay(lab, on_node):
     runner.assert_not_called()
 
 
-def test_managed_app_server_stays_coordinated(lab, on_node, monkeypatch):
+def test_managed_app_server_uses_destination(lab, on_node, monkeypatch):
     from gway_agent_ops import managed_app_server
     root, _, runner, submit, tick, _ = lab
     monkeypatch.setattr(managed_app_server, "enabled", lambda: True)
-    assert submit()["state"] == "awaiting_grant"
-    assert len(coordination.configured(root).snapshot()) == 1
-    assert tick()["processed"][0]["state"] == "awaiting_grant"
-    runner.assert_not_called()
+    assert submit()["state"] == "awaiting_dispatch"
+    assert coordination.configured(root).snapshot() == []
+    assert tick()["processed"][0]["state"] == "requested"
+    runner.assert_called_once()
 
 
-def test_local_policy_never_enables_central_cli_bypass(lab, on_node):
+def test_default_mcp_dispatch_without_reservation(lab, on_node):
+    root, _, runner, submit, tick, _ = lab
+    del on_node["explicit_mcp_local_admission"]
+    assert submit()["state"] == "awaiting_dispatch"
+    assert tick()["processed"][0]["state"] == "requested"
+    runner.assert_called_once()
+    assert coordination.configured(root).snapshot() == []
+
+
+def test_cli_uses_destination_launch_and_rechecks_epoch(lab, on_node):
     root, _, runner, _, _, _ = lab
     result = nonblocking.submit(REF, AT, state_dir=root, runner=runner)
-    assert result["state"] == "busy"
-    assert len(coordination.configured(root).snapshot()) == 1
-    runner.assert_not_called()
+    assert result["state"] == "requested"
+    runner.assert_called_once()
+    epoch = on_node["epoch"]
+    on_node["epoch"] = "2" * 32
+    with pytest.raises(coordination.CoordinationError), admission(REF, AT, state_dir=root):
+        pytest.fail("changed node policy")
+    on_node["epoch"] = epoch
+    with admission(REF, AT, state_dir=root) as receipt:
+        assert "coordination_claim" not in receipt
+    assert coordination.configured(root).snapshot() == []
 
 
 def test_two_destinations_admit_distinct_issues_in_same_repo(lab, on_node, monkeypatch):
@@ -386,3 +402,229 @@ def test_two_destinations_admit_distinct_issues_in_same_repo(lab, on_node, monke
         assert coordination.configured(root).snapshot() == coordination.configured(other).snapshot() == []
     runner.assert_called_once()
     other_runner.assert_called_once()
+
+
+def test_surviving_effect_blocks_restored_queue_after_process_exit(lab, on_node):
+    import os
+
+    root, _, runner, submit, tick, _ = lab
+    submit()
+    marker = root / "requests" / (_key(REF, AT) + ".json")
+    before = marker.read_bytes()
+    effect = root / "effect"
+
+    def interrupted(*args, **kwargs):
+        with effect.open("ab") as stream:
+            stream.write(b"x")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os._exit(42)
+
+    pid = os.fork()
+    if pid == 0:
+        try:
+            tick(supervisor=interrupted)
+        finally:
+            os._exit(1)
+    assert os.waitpid(pid, 0)[1] == 42 << 8
+    pending, = (marker.parent / "unit-effects").glob("*.pending")
+    for evidence in (pending.read_bytes(), b"{"):
+        marker.write_bytes(before)
+        pending.write_bytes(evidence)
+        assert tick()["processed"][0]["state"] == "launch_unconfirmed"
+        assert submit()["state"] == "already_requested"
+        runner.assert_not_called()
+        assert effect.read_bytes() == b"x"
+
+
+def test_offline_restore_without_journal_never_replays_external_effect(lab, on_node):
+    import os
+    import shutil
+    import sys
+    from gway_agent_ops import quota_resume
+    from gway_agent_ops.dispatch import Duplicate
+
+    root, _, runner, submit, tick, _ = lab
+    submit()
+    requests = root / "requests"
+    marker = requests / (_key(REF, AT) + ".json")
+    original = marker.read_bytes()
+    effect = root / "destination"
+
+    def crash(*args, **kwargs):
+        with effect.open("ab") as stream:
+            stream.write(b"x")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os._exit(42)
+
+    pid = os.fork()
+    if not pid:
+        try:
+            tick(supervisor=crash)
+        finally:
+            os._exit(1)
+    assert os.waitpid(pid, 0)[1] == 42 << 8
+    shutil.move(requests, root / "surviving-original")
+    requests.mkdir(mode=0o700)
+    marker.write_bytes(original)
+    for _ in range(2):
+        result = subprocess.run([sys.executable, "-m", "gway_agent_ops.restore_issue",
+                                 str(root), REF, AT], check=True, capture_output=True, text=True)
+        assert json.loads(result.stdout) == dict(issue=REF, at=AT, producer_status="unknown",
+                                                 automatic_resume=False)
+        assert tick() == {}
+        assert submit()["state"] == "launch_unconfirmed"
+        runner.assert_not_called()
+    with pytest.raises(Duplicate):
+        with admission(REF, AT, state_dir=root):
+            pytest.fail("unexpected direct admission")
+    with pytest.raises(ValueError, match="restored_invocation_unknown"):
+        quota_resume.schedule(REF, AT, root=root, automatic=True)
+    with pytest.raises(ValueError, match="restored_invocation_unknown"):
+        quota_resume.execute(REF, AT, root=root, generation="1" * 32)
+    assert submit("arthexis/other#141")["state"] == "awaiting_dispatch"
+    assert tick()["processed"][0]["issue"] == "arthexis/other#141"
+    runner.assert_called_once()
+    assert effect.read_bytes() == b"x"
+
+
+def test_empty_destination_uses_only_bound_producer_evidence(lab, on_node, monkeypatch):
+    from gway_agent_ops.restore_issue import reconcile
+
+    root, _, runner, submit, tick, _ = lab
+    producer = root / "original-node"
+    producer.mkdir(mode=0o700)
+    monkeypatch.setattr(coordination, "configured",
+                        lambda _: coordination.Mailbox(root, on_node, node="gway-004"))
+    assert reconcile(root, REF, AT, producer=producer)["producer_status"] == "unknown"
+    enqueue(REF, AT, state_dir=producer, status="finished", exit_code=0, local_only=True)
+    assert reconcile(root, REF, AT, producer=producer)["producer_status"] == "finished"
+    report = producer / "local-reports" / (_key(REF, AT) + ".json")
+    report.write_text(json.dumps({**json.loads(report.read_text()), "issue": "arthexis/other#1"}))
+    assert reconcile(root, REF, AT, producer=producer)["producer_status"] == "unknown"
+    assert submit()["state"] == "launch_unconfirmed"
+    assert submit(REF.upper())["state"] == "launch_unconfirmed"
+    assert tick() == {}
+    runner.assert_not_called()
+
+
+def test_dispatch_recovery_cli_uses_later_inventory_without_replaying(lab, on_node):
+    import shutil
+    import sys
+    from tempfile import TemporaryDirectory
+
+    root, _, runner, submit, tick, _ = lab
+
+    def cli(*args, ok=True):
+        result = subprocess.run([sys.executable, "-m", "gway_agent_ops", "recover-dispatch",
+                                 *args], capture_output=True, text=True)
+        assert result.returncode == (0 if ok else 1), result.stderr
+        return json.loads(result.stdout)
+
+    with TemporaryDirectory() as folder:
+        archive = Path(folder) / "inventory"
+        earlier = Path(folder) / "earlier"
+        producer = Path(folder) / "producer"
+        assert submit()["state"] == "awaiting_dispatch"
+        shutil.copytree(root, producer)
+        first = cli("capture", producer, earlier)
+        later = "arthexis/later#2"
+        enqueue(later, AT, state_dir=producer, status="finished", exit_code=0, local_only=True)
+        captured = cli("capture", producer, archive)
+        assert captured["status"] == "inventory_captured"
+        assert captured["identities"] == 2
+        from gway_agent_ops import dispatch_recovery
+        empty = Path(folder) / "empty"
+        empty.mkdir(mode=0o700)
+        with patch.object(dispatch_recovery, "reconcile", return_value={}):
+            with pytest.raises(ValueError, match="inventory changed"):
+                dispatch_recovery.restore(empty, archive, captured["sha256"])
+        assert cli("capture", producer, archive, ok=False)["status"] == "unverified"
+        for path, digest in ((archive, first["sha256"]), (earlier, captured["sha256"])):
+            failed = cli("restore", root, path, "--expected-sha256", digest, ok=False)
+            assert failed["status"] == "unverified"
+            assert tick() == {}
+        for _ in range(2):
+            restored = cli("restore", root, archive, "--expected-sha256", captured["sha256"])
+            assert restored["status"] == "replay_suppressed"
+            assert restored["unknown_reports"] == 1
+            assert restored["automatic_resume"] is False
+            assert submit()["state"] == submit(later)["state"] == "launch_unconfirmed"
+            assert tick() == {}
+            runner.assert_not_called()
+        assert cli("restore", root, earlier, "--expected-sha256", first["sha256"],
+                   ok=False)["status"] == "unverified"
+        assert submit("arthexis/new#3")["state"] == "awaiting_dispatch"
+        assert tick()["processed"][0]["issue"] == "arthexis/new#3"
+        runner.assert_called_once()
+
+
+def test_empty_stage_accepts_resubmission_without_replaying_queue(lab, on_node, monkeypatch):
+    import sys
+    from gway_agent_ops.dispatch import Duplicate
+    from gway_agent_ops.restore_issue import CUTOFF
+
+    root, _, runner, submit, tick, _ = lab
+    command = [sys.executable, "-m", "gway_agent_ops", "recover-dispatch", "initialize", str(root)]
+    result = subprocess.run(command, check=True, capture_output=True, text=True)
+    cutoff = json.loads(result.stdout)["cutoff"]
+    assert [p.name for p in root.iterdir()] == [CUTOFF]
+    assert json.loads((root / CUTOFF).read_text()) == {"cutoff": cutoff}
+    assert tick() == {}
+    monkeypatch.setattr("gway_agent_ops.dispatch.DEFAULT_STATE", root)
+    received = submit()
+    assert received["state"] == "awaiting_dispatch"
+    assert received["at"] > cutoff
+    assert nonblocking.submit(REF, AT, state_dir=root)["state"] == "discarded"
+    with pytest.raises(Duplicate):
+        with admission(REF, cutoff, state_dir=root):
+            pytest.fail("old identity admitted")
+    runner.assert_not_called()
+    new_at = received["at"]
+    assert new_at > cutoff
+    monkeypatch.setitem(globals(), "AT", new_at)
+    assert submit()["state"] == "awaiting_dispatch"
+    assert tick()["processed"][0]["state"] == "requested"
+    with admission(REF, new_at, state_dir=root):
+        enqueue(REF, new_at, state_dir=root, status="finished", exit_code=0)
+    assert observe(REF, new_at, state_dir=root)["state"] == "finished"
+    assert submit()["state"] == "already_requested"
+    assert tick() == {}
+    runner.assert_called_once()
+    assert subprocess.run(command, capture_output=True).returncode != 0
+    assert observe(REF, new_at, state_dir=root)["state"] == "finished"
+    assert not (root / "restored-issues").exists()
+
+
+def test_upgrade_rejects_late_grant_without_launch(lab):
+    from gway_agent_ops.upgrade_dispatch import cut_pending
+    root, box, runner, submit, tick, decision = lab
+    assert submit()["state"] == "awaiting_grant"
+    original, = box().snapshot()
+    assert cut_pending(root, home=root) == 1
+    assert box().snapshot() == []
+    with pytest.raises(ValueError):
+        box().apply([{**original,"state":"reserved"}])
+    assert box().submission(REF, AT, create=False) == ("absent", None)
+    assert tick() == {}
+    runner.assert_not_called()
+
+
+def test_mobile_cli_authorized_resend_uses_provider_identity(tmp_path, monkeypatch, capsys):
+    from gway_agent_ops import cli, dispatch
+    from gway_agent_ops.restore_issue import initialize
+    cutoff = initialize(tmp_path)["cutoff"]
+    monkeypatch.setattr(dispatch, "DEFAULT_STATE", tmp_path)
+    monkeypatch.setattr(nonblocking, "DEFAULT_STATE", tmp_path)
+    monkeypatch.setattr(nonblocking, "resolve", lambda ref: {"labels": []})
+    monkeypatch.setattr(nonblocking, "_launch_prerequisites", lambda: "/fixture")
+    with patch.object(nonblocking, "_launch", side_effect=lambda ref, at, *args:
+                      dict(issue=ref, at=at, state="requested")) as launch:
+        assert cli.main(["submit", REF, "--at", AT, "--origin", "remote-api",
+                         "--execution-mode", "automatic", "--json"]) == 0
+        result = json.loads(capsys.readouterr().out)["data"]
+        assert result["at"] > cutoff
+        assert launch.call_args.args[:2] == (REF, result["at"])
+        assert nonblocking.submit(REF, AT, state_dir=tmp_path)["state"] == "discarded"
+        launch.assert_called_once()

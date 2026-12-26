@@ -72,9 +72,7 @@ def _workspace(ref):
 def _maintenance():
     from .daily_health_audit import maintenance_state
     home = Path.home()
-    return any(maintenance_state(p) == "held" for p in (
-        home / ".local/state/maintenance.lock",
-        home / ".local/share/gway-agent-ops/.deploy.lock"))
+    return maintenance_state(home / ".local/share/gway-agent-ops/.deploy.lock") == "held"
 
 
 def _overlap(ref, assigned, root, path):

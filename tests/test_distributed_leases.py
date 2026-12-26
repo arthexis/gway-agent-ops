@@ -15,7 +15,7 @@ EPOCH="b"*32
 
 
 @pytest.fixture
-def fixture(managed,monkeypatch):
+def native(managed,monkeypatch):
     _,path,root,_=managed
     _private_directory(root)
     p.mark_created(path,REPO)
@@ -25,6 +25,13 @@ def fixture(managed,monkeypatch):
         "general_pickup_accepted":False,"external_repository_leases":True},node="gway-001")
     monkeypatch.setattr(coordination,"configured",lambda *args:box)
     return path,root,box
+
+
+@pytest.fixture
+def fixture(native,monkeypatch):
+    # Reconstruct the pre-upgrade journal format for legacy settlement tests.
+    monkeypatch.setattr(d, "_new_binding", lambda box: {})
+    return native
 
 
 def request(root,token=TOKEN):
@@ -184,3 +191,19 @@ def test_live_grant_not_published_by_sweep(fixture):
     assert d.sweep(root)=={"recovered":[],"unresolved":[]}
     assert not r.path_for(root,REF).exists()
     assert r.manage("status",REPO,root=root)["state"]=="grant_pending_publication"
+
+def test_checkout_token_and_node_are_required(native,monkeypatch):
+    path,root,box=native
+    assert request(root)["scope"]=="checkout"
+    assert d.project(root,REPO)["state"]=="reserved"
+    assert coordination.local_invocation(box,"arthexis/other#1","2026-01-01T00:00:00Z")
+    with pytest.raises(ValueError):
+        with writer(REPO,actor="remote",root=root,token="c"*64,checkout=path):
+            pytest.fail("wrong token accepted")
+    with pytest.raises(Busy):
+        with admission(REF,timestamp(),state_dir=root):
+            pytest.fail("writer bypass")
+    assert not box.snapshot()
+    monkeypatch.setattr(box,"node","gway-004")
+    with pytest.raises(ValueError,match="epoch_unavailable"):
+        d.renew(root,REPO,token=TOKEN,ttl=60)

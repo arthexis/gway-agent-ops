@@ -40,7 +40,8 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run,
     sha = (expected_sha or "").lower()
     require_checkout(source, sha)
     with locked(home) as root:
-        require_idle()
+        dispatch = root / "dispatch"
+        require_idle(preparing_cut=True, state_dir=dispatch)
         returned = begin(root, "install", [sha])
         releases = root / "releases"
         releases.mkdir(mode=0o700, exist_ok=True)
@@ -57,7 +58,9 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run,
         plan = plan_user_units(source, home, sha)
         if publish_mcp:
             verify_playbook(source, sha)
-        require_idle()
+        from .upgrade_dispatch import cut_pending
+        discarded = cut_pending(dispatch, home=home)
+        require_idle(state_dir=dispatch)
         checkpoint("prepare_activation")
         with activation.activate(destination, plan, run=run):
             checkpoint("activate")
@@ -81,6 +84,7 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run,
             enabled = False
             print("Agent Ops: retention evidence unavailable", file=sys.stderr)
         receipt = {"installed_sha": sha, "active": str(destination), "prune_enabled": enabled}
+        receipt["discarded_pending"] = discarded
         if saved is not None:
             receipt["quarantined_build"] = str(saved)
         if verify_live:

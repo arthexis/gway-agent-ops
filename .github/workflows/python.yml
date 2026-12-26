@@ -28,6 +28,18 @@ jobs:
           cp tests/test_plan_quota.py "$fixture/"
           cd "$fixture"
           HOME="$fixture" python -I -m pytest -q test_plan_quota.py
+      - name: Exercise installed offline issue recovery
+        run: |
+          fixture=$(mktemp -d)
+          cd "$fixture"
+          export HOME="$fixture"
+          unset PYTHONPATH
+          mkdir -m 700 producer restored
+          python -I -c 'from gway_agent_ops.reporting import enqueue; from pathlib import Path; enqueue("owner/demo#1", "2025-01-01T00:00:00.000000Z", state_dir=Path.cwd()/"producer", status="finished", exit_code=0, local_only=True)'
+          agent recover-dispatch capture "$PWD/producer" "$PWD/inventory" > capture.json
+          digest=$(python -I -c 'import json; print(json.load(open("capture.json"))["sha256"])')
+          agent recover-dispatch restore "$PWD/restored" "$PWD/inventory" --expected-sha256 "$digest" > restored.json
+          python -I -c 'import json; r=json.load(open("restored.json")); assert r["status"]=="replay_suppressed" and r["identities"]==1 and r["unknown_reports"]==0 and r["automatic_resume"] is False'
       - name: Validate CLI
         run: |
           python -I -m gway_agent_ops.reservation_bundle

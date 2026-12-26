@@ -36,7 +36,7 @@ def arm(journal,token):
     if box is None or (box.config.get("quota_probe_coordination") is not True
                        and scoped.journal_scope(journal,box) is None):
         raise Unconfirmed("external_await_coordination_unavailable")
-    box.verify(journal.ref,journal.at,_accepted(root,journal.ref,journal.at)["coordination_claim"])
+    coordination.verify_acceptance(box,journal.ref,journal.at,_accepted(root,journal.ref,journal.at))
     path=path_for(root,journal.ref,journal.at)
     _private_directory(path.parent)
     if read(root,journal.ref,journal.at) is not None:

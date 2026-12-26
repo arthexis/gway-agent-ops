@@ -5,7 +5,7 @@ import pytest
 
 from gway_agent_ops import workspace_sessions as s, distributed_leases as d
 from gway_agent_ops import background, repository_leases as r, mcp_stdio
-from test_distributed_leases import fixture, managed, decision, REPO, REF
+from test_distributed_leases import native, fixture, managed, decision, REPO, REF
 
 SID="1"*32
 
@@ -244,3 +244,56 @@ def test_status_refuses_wal_without_creating_sidecars(enabled):
     with pytest.raises(ValueError, match="coordination_unavailable"):
         s.status(SID, root=root)
     assert not any(p.exists() for p in sidecars)
+
+def test_checkout_session_without_relay(native):
+    path,root,box=native
+    background._atomic(root/"workspace-sessions-enabled.json",
+                       {"schema":1,"repositories":[REPO]})
+    assert open_(root)["scope"]=="checkout"
+    assert s.status(SID,root=root)["state"]=="reserved"
+    assert s.run(SID,[sys.executable,"-c","open('session.txt','w').write('ok')"],root=root)==0
+    assert (path/"session.txt").read_text()=="ok"
+    assert s.renew(SID,ttl=120,root=root)["state"]=="reserved"
+    assert s.close(SID,root=root)["state"]=="closed"
+    assert not path.exists() and not r.present(root,REF)
+    assert not box.snapshot()
+
+def test_interrupted_legacy_open_binds_route_before_writer(native):
+    _,root,box=native
+    background._atomic(root/"workspace-sessions-enabled.json",
+                       {"schema":1,"repositories":[REPO]})
+    with patch.object(d,"_new_binding",return_value={}), patch.object(d,"request",side_effect=OSError):
+        with pytest.raises(OSError):
+            open_(root)
+    path=root/"workspace-sessions"/(SID+".json")
+    before=s._read(path)
+    assert "local_node" not in before
+    assert open_(root)["scope"]=="checkout"
+    assert s._read(path)["token"]==before["token"]
+    assert s.status(SID,root=root)["scope"]=="checkout"
+    background._atomic(path,before)
+    with pytest.raises(ValueError,match="route_conflict"):
+        open_(root)
+    assert not box.snapshot()
+
+@pytest.mark.parametrize("parked",[False,True])
+def test_install_cuts_unpublished_or_parked_writer(enabled,parked,monkeypatch):
+    from gway_agent_ops.upgrade_dispatch import cut_pending
+    path,root,box=enabled
+    assert open_(root)["state"]=="pending"
+    if parked:
+        decision(box,"reserved")
+        assert open_(root)["state"]=="reserved"
+        with pytest.raises(ValueError,match="admission not idle"):
+            cut_pending(root,home=root)
+        assert path.exists()
+        assert s.close(SID,root=root)["state"]=="release_pending"
+        assert not path.exists()
+    cut_pending(root,home=root)
+    assert not r.present(root,REF)
+    assert not box.snapshot()
+    assert not (root/"workspace-sessions"/(SID+".json")).exists()
+    if not parked:
+        monkeypatch.setattr(d,"_new_binding",lambda box:{"local_node":box.node})
+        assert open_(root)["scope"]=="checkout"
+        assert s.close(SID,root=root)["state"]=="closed"

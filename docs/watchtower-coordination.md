@@ -1,4 +1,43 @@
-# Watchtower reservation mailbox
+## Checkout writers
+
+Enabling external writers no longer routes ordinary dispatch through a
+Watchtower grant. New writer sessions bind to a single destination, epoch,
+secret and checkout snapshot. The allowlist, repository lock, live-token
+checks and parking before release still apply. Installation discards unopened sessions
+and parked writer requests under the existing session and submission gates.
+An issued checkout must be parked before switching versions. No Watchtower
+acknowledgment is needed for parked requests. Update each destination independently.
+After the local cut an authenticated empty decision batch can confirm that
+no former dispatch or writer intents remain. The confirmation carries no
+request identity. It never gates submission. Snapshot replies remain
+unchanged for older Watchtower instances.
+Rollback cannot restore discarded requests.
+Use independent working directories per node. Sharing a checkout between
+nodes with separate state directories is unsupported.
+
+### Destination quota policy
+
+AgentOps owns the reader, cooldown, private result and resume checks.
+The existing root-managed quota_probe_coordination switch enables ordinary
+local probes only for suspended demand. With it disabled only an explicitly
+authorized, unexpired local continuation with producer evidence qualifies.
+Neither case sends a quota request to Watchtower.
+
+AgentOps checks the node, account, home, policy and scope before and after
+the read. Uncertain process cleanup blocks replay. Only a fresh local result
+from the same node and epoch can support resume. Previous relay decisions,
+transport success and display cache entries cannot authorize it.
+
+Cooldown and exclusion apply within an installation. Independent machines
+sharing an account may read concurrently. The account provider remains
+responsible for its own limits. Do not rely on a fleet-wide reader limit.
+
+# Historical Watchtower reservation mailbox (pre-cut only)
+
+This is a compatibility inventory for existing deployments. The target
+[dispatch and recovery contract](../recovery/developer-continuation.md)
+retires global grants. Remaining grant paths below are migration work.
+Do not introduce new callers or use the mailbox as backup authorization.
 
 Replaces PR #131's GitHub coordination backend. No credential or GitHub
 coordination write. AgentOps keeps local owner-private SQLite intent state;
@@ -69,28 +108,19 @@ admission locks are deliberately unchanged until independent invocation
 workspaces are implemented and accepted. A legacy central coordinator can
 still defer distinct identities, so coordinate rollout with Watchtower.
 
-## Opt-in destination-owned admission for explicit MCP sends
+## Destination-owned dispatch
 
-The root-owned coordination configuration may set the optional boolean
-`explicit_mcp_local_admission` on the selected destination. Omitted or false
-preserves the existing grant flow. The setting applies only to the existing
-authenticated AgentOps MCP `submit` entry point on that destination, not CLI,
-Android's separate submission adapter, automatic pickup, scheduled work, or
-continuation. There is no request argument that selects this policy.
+Ordinary CLI, automatic and explicit MCP submissions use local workspace,
+capacity, trust and execution checks. Explicit MCP requests enter the
+destination queue by default. A root policy explicitly disabling local MCP
+admission remains effective. Existing grants keep their original route.
+Worker acceptance rechecks the destination, epoch, workspace and exact
+identity. Never fail over automatically to another destination.
 
-In node-local mode the provider records the authorized `(issue, at)` and
-returns `awaiting_dispatch` with `admission_owner: node`. The existing native
-tick rechecks issue trust, maintenance, quota, local capacity and workspace
-locks before recording a launch fence and starting a worker. It never creates
-a Watchtower grant for this path. A local read of the old mailbox checks exact
-identity ownership; any prior row or unavailable migration evidence fails
-closed. Existing centrally owned requests continue on their original path.
-
-Retry only against the same destination, issue and timestamp. A different
-destination has independent receipts and is not an automatic failover path.
-The worker still validates the local launch fence, policy, node, epoch,
-workspace and exact identity. Cancel/expiry of a queued local request does not
-release a central lease. Repository/workspace locks on the same node and
-existing physical-resource controls are unchanged. The managed App Server backend still needs central claims for native external
-receipts and quota resumption. While it is enabled, new sends use the existing
-coordinated path; already-local queued sends remain fenced. No configuration change or production rollout is part of this PR.
+Managed App Server suspension and ordinary resume verify the original local
+acceptance, node, epoch, workspace and native effect receipts. Scoped
+continuation, coordinated account quota probes
+and legacy writer grants still require compatible settlement.
+These paths cannot infer a successful effect from an absent receipt. Drain
+old workers before upgrading. A node-local invocation has no global replay
+or mutual exclusion guarantee across destinations.

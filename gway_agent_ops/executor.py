@@ -206,7 +206,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
             return False
 
     with admission(key, at, state_dir=state_dir, comment_baseline=issue['comments'],
-                   allow_local=not use_app_server) as accepted:
+                   allow_local=True) as accepted:
         try:
             workspace_bound=bind(key, accepted["at"], checkout=resolved, initial=initial_workspace, root=state_dir)
             if scope is not None and not workspace_bound:
@@ -225,9 +225,9 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                 if use_app_server:
                     from .app_server_journal import Journal
                     if scope is not None:
-                        if not accepted.get("coordination_claim") or accepted["at"]!=at:
-                            raise ExecutionError("scoped_continuation_claim_required")
-                        box.verify(key,at,accepted["coordination_claim"])
+                        if not accepted.get("local_destination") or accepted["at"]!=at:
+                            raise ExecutionError("scoped_continuation_acceptance_required")
+                        coordination.verify_acceptance(box,key,at,accepted)
                         scoped.bind(state_dir,key,at,scope)
                     journal = Journal(key, accepted["at"], root=state_dir).create(
                         workspace=resolved, codex_home=context["codex_home"],
@@ -235,7 +235,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                         prior=prior["thread"] if prior else None)
                     from . import external_receipts, quota_resume, initial_await
                     capture_await=lambda result: None
-                    if (scope is not None or (external_receipts.enabled() and quota_resume.enabled())) and accepted.get("coordination_claim"):
+                    if (scope is not None or (external_receipts.enabled() and quota_resume.enabled())) and (accepted.get("coordination_claim") or accepted.get("local_destination")):
                         environment={**environment,"GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT":token}
                         if scope is None:
                             prompt += external_receipts.instruction()
@@ -365,6 +365,9 @@ def _request_transition(ref: str, at: str | None, state_dir: Path | None, state:
     fd = os.open(gate, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        from .restore_issue import recovered
+        if recovered(root, ref, at):
+            raise Duplicate("restored invocation requires reconciliation")
         record = json.loads(marker.read_text(encoding="utf-8"))
         if record.get("issue") != ref or record.get("at") != at:
             raise ValueError("invalid request journal")
@@ -393,7 +396,11 @@ def execute(ref: str, *, repo: str | None = None, at: str | None = None,
         import json
         from .dispatch import DEFAULT_STATE
         from .reporting import _key
-        marker = Path(state_dir or DEFAULT_STATE) / "requests" / (_key(ref, timestamp(at)) + ".json")
+        from .restore_issue import recovered
+        root = Path(state_dir or DEFAULT_STATE)
+        if recovered(root, ref, timestamp(at)):
+            raise Duplicate("restored invocation requires reconciliation")
+        marker = root / "requests" / (_key(ref, timestamp(at)) + ".json")
         if marker.exists() and not marker.is_symlink():
             record = json.loads(marker.read_text(encoding="utf-8"))
             if record.get("source") == "self-select" and record.get("trigger") == "four-hour-budget":

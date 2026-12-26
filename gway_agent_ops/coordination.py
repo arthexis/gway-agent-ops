@@ -54,7 +54,7 @@ def issue_key(ref):
     return hashlib.sha256(("gway-issue-reservation-v1\n"+ref.casefold()).encode()).hexdigest()
 
 
-def issue_reservations_enabled():
+def isolated_issue_workspaces():
     config = load_config()
     return bool(config and config.get("issue_reservations") is True)
 
@@ -190,10 +190,10 @@ class Mailbox:
             require(db.execute("SELECT count(*) FROM intents").fetchone()[0] +
                     db.execute("SELECT count(*) FROM external_intents").fetchone()[0]<MAX_HISTORY)
             require(db.execute("SELECT 1 FROM external_intents WHERE identity=?", (identity,)).fetchone() is None)
-            scope = issue_key(ref) if self.config.get("issue_reservations") is True else None
-            db.execute("INSERT INTO intents(identity,repo,token,node,state,ref,at,issue_key) "
-                       "VALUES (?,?,?,?,'pending',?,?,?)",
-                       (identity,repo,secrets.token_hex(16),self.node,ref,at,scope))
+            # Preserve old labels for settlement, never request new issue exclusivity.
+            db.execute("INSERT INTO intents(identity,repo,token,node,state,ref,at) "
+                       "VALUES (?,?,?,?,'pending',?,?)",
+                       (identity,repo,secrets.token_hex(16),self.node,ref,at))
         return "pending", None
 
     def verify(self,ref,at,claim):
@@ -306,45 +306,6 @@ class Mailbox:
             if row["state"] == "reserved":
                 db.execute("UPDATE external_intents SET state='terminal' WHERE identity=?", (identity,))
 
-    def quota_submission(self,account,nonce,*,create=True):
-        repo,ident=quota_keys(account,nonce)
-        with self.tx() as db:
-            row=db.execute("SELECT * FROM quota_intents WHERE identity=?",(ident,)).fetchone()
-            if row:
-                require(row["repo"]==repo and row["node"]==self.node)
-                if row["state"]=="reserved":
-                    return "reserved",{**_claim(row),"kind":"quota_probe"}
-                if row["state"]=="pending":
-                    busy=db.execute("SELECT 1 FROM intent_contention WHERE identity=?",(ident,)).fetchone()
-                    return ("contended" if busy else "pending"),None
-                return row["state"],None
-            if not create:
-                return "absent",None
-            if self.config.get("quota_probe_coordination") is not True:
-                from . import scoped_continuation as scoped
-                scope=scoped.config()
-                require(scope is not None and scope["epoch"]==self.config["epoch"]
-                        and (scope["account"],scope["probe_nonce"])==(account,nonce)
-                        and scoped.bound(self.root,scope["issue"],scope["at"])==scope)
-            require(db.execute("SELECT count(*) FROM quota_intents").fetchone()[0]<MAX_HISTORY)
-            require(not any(db.execute("SELECT 1 FROM "+table+" WHERE identity=?",(ident,)).fetchone()
-                            for table in ("intents","external_intents")))
-            db.execute("INSERT INTO quota_intents VALUES (?,?,?,?,'pending',NULL)",
-                       (ident,repo,secrets.token_hex(16),self.node))
-            return "pending",None
-
-    def quota_terminal(self,account,nonce,claim,outcome):
-        repo,ident=quota_keys(account,nonce)
-        require(outcome in ("eligible","denied","unknown"))
-        with self.tx() as db:
-            row=db.execute("SELECT * FROM quota_intents WHERE identity=?",(ident,)).fetchone()
-            require(row is not None and row["repo"]==repo and row["node"]==self.node
-                    and {**_claim(row),"kind":"quota_probe"}==claim)
-            if row["state"]=="reserved":
-                db.execute("UPDATE quota_intents SET state='terminal',outcome=? WHERE identity=?",(outcome,ident))
-            else:
-                require(row["state"] in ("terminal","released") and row["outcome"]==outcome)
-
     def snapshot(self):
         with self.tx() as db:
             # Terminal releases first, then pending requests. Reserved rows
@@ -352,7 +313,6 @@ class Mailbox:
             rows=db.execute("""SELECT repo,identity,token,state,kind,outcome,issue_key FROM (
                 SELECT repo,identity,token,state,'issue' AS kind,rowid AS seq,NULL AS outcome,issue_key FROM intents
                 UNION ALL SELECT repo,identity,token,state,'external_repository' AS kind,rowid AS seq,NULL AS outcome,NULL AS issue_key FROM external_intents
-                UNION ALL SELECT repo,identity,token,state,'quota_probe' AS kind,rowid AS seq,outcome,NULL AS issue_key FROM quota_intents
                 ) WHERE state IN ('pending','terminal')
                 ORDER BY CASE state WHEN 'terminal' THEN 0 ELSE 1 END,seq,kind LIMIT ?""",(MAX_BATCH,)).fetchall()
             result=[]
@@ -362,25 +322,23 @@ class Mailbox:
                     del item["issue_key"]
                 if item["kind"]=="issue":
                     del item["kind"]
-                if item.get("kind")!="quota_probe" or item["state"]!="terminal":
-                    del item["outcome"]
+                del item["outcome"]
                 result.append(item)
-            return result
+        return result
 
     def apply(self,rows):
         require(type(rows) is list and len(rows)<=MAX_BATCH)
         require(all(type(r) is dict and (set(r)=={"repo","identity","token","state"}
                     or (set(r)=={"repo","identity","token","state","issue_key"} and matches(HEX,r["issue_key"]))
                     or (set(r)=={"repo","identity","token","state","kind"} and r["kind"]=="external_repository")
-                    or (r.get("kind")=="quota_probe" and set(r)=={"repo","identity","token","state","kind"} | ({"outcome"} if r.get("state")=="released" else set())
-                        and (r.get("state")!="released" or r["outcome"] in ("eligible","denied","unknown"))))
+                    )
                     and matches(HEX,r["repo"]) and matches(HEX,r["identity"])
                     and matches(TOKEN,r["token"]) and r["state"] in
                     ("reserved","busy","replayed","released") for r in rows))
         require(len({r["identity"] for r in rows})==len(rows))
         with self.tx() as db:
             for decision in rows:
-                table = {"external_repository":"external_intents","quota_probe":"quota_intents"}.get(decision.get("kind"),"intents")
+                table = {"external_repository":"external_intents"}.get(decision.get("kind"),"intents")
                 row=db.execute(f"SELECT * FROM {table} WHERE identity=?",(decision["identity"],)).fetchone()
                 require(row is not None and row["repo"]==decision["repo"] and row["token"]==decision["token"])
                 if table=="intents":
@@ -389,8 +347,6 @@ class Mailbox:
                 # Delayed grant or busy response cannot resurrect terminal work.
                 if state=="released":
                     require(row["state"] in ("terminal","released"))
-                    if table=="quota_intents":
-                        require(row["outcome"]==decision["outcome"])
                     db.execute(f"UPDATE {table} SET state='released' WHERE identity=?",(row["identity"],))
                 elif row["state"]=="pending" and state in ("reserved","replayed"):
                     db.execute(f"UPDATE {table} SET state=? WHERE identity=?",(state,row["identity"]))
@@ -411,6 +367,31 @@ def configured(root=DEFAULT_STATE):
         require(not path.exists() and not path.is_symlink())
         return None
     return Mailbox(root,config)
+
+
+def independent_dispatch(box):
+    """Ordinary invocations need only local workspace and launch authority."""
+    return box is not None
+
+
+def verify_acceptance(box, ref, at, accepted):
+    """Use the durable acceptance route; never convert a legacy claim."""
+    require(accepted.get("issue") == ref and accepted.get("at") == at)
+    if "coordination_claim" in accepted:
+        require("local_destination" not in accepted)
+        return box.verify(ref, at, accepted["coordination_claim"])
+    require(box is not None and accepted.get("local_destination") ==
+            {"node": box.node, "epoch": box.config["epoch"]}
+            and local_invocation(box, ref, at))
+    return True
+
+
+def local_invocation(box, ref, at):
+    if not independent_dispatch(box):
+        return False
+    # An old exact invocation must finish on its original route.
+    state, _ = box.submission(ref, at, create=False, exact_ref=True)
+    return state == "absent"
 
 
 def reserve_submission(ref,at,*,root):
@@ -436,18 +417,32 @@ def reserve_admission(ref,at,*,marker,allow_local=True):
             # marker. A pre-fence, revoked or legacy marker is not authority.
             from .nonblocking import _local_mailbox
             require(allow_local is True and claim is None
-                    and record["state"] in ("requested", "launch_unconfirmed")
+                    and record["state"] in ("requested", "launch_unconfirmed", "provisioning")
                     and record.get("workspace") == os.environ.get("GWAY_AGENT_WORKSPACE_ROOT")
                     and type(record.get("launch_attempted_at")) is str
                     and timestamp(record["launch_attempted_at"]) == record["launch_attempted_at"])
             require(_local_mailbox(marker.parent.parent, record) is not None)
             return None
         box=configured(marker.parent.parent)
+        if record.get("coordination_mode") == "local-worker":
+            from .submission_states import EXPLICIT
+            require(allow_local and claim is None and box is not None
+                    and (record.get("source"), record.get("trigger")) not in EXPLICIT
+                    and record.get("actor_uid") == os.getuid()
+                    and record.get("coordination_node") == box.node
+                    and record.get("coordination_epoch") == box.config["epoch"]
+                    and record.get("workspace") == os.environ.get("GWAY_AGENT_WORKSPACE_ROOT", "")
+                    and record["state"] in ("requested", "launch_unconfirmed", "provisioning")
+                    and timestamp(record["launch_attempted_at"]) == record["launch_attempted_at"]
+                    and local_invocation(box, ref, at))
+            return None
         if box is None:
             require(claim is None)
             return None
         box.verify(ref,at,claim)
         return claim
+    if allow_local and local_invocation(configured(marker.parent.parent), ref, at):
+        return None
     return reserve_submission(ref,at,root=marker.parent.parent)
 
 
@@ -502,6 +497,15 @@ def exchange(request,*,root=DEFAULT_STATE):
         result["intents"]=box.snapshot()
     else:
         result["applied"]=box.apply(request["decisions"])
+        if request["decisions"] == [] and box.root != CANARY_ROOT:
+            # Old relays never send an empty decision batch. Keep snapshots
+            # and ordinary replies unchanged for independently upgraded nodes.
+            from .restore_issue import read_cutoff
+            with box.tx() as db:
+                if (read_cutoff(box.root) is not None
+                        and not db.execute("SELECT 1 FROM intents LIMIT 1").fetchone()
+                        and not db.execute("SELECT 1 FROM external_intents LIMIT 1").fetchone()):
+                    result["dispatch_cut"]=True
     return result
 
 
@@ -520,6 +524,8 @@ def reconcile_terminal(ref,at,*,root=None,orphan_only=False,orphan_first_seen=No
     gate=os.open(requests/"submission.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     try:
         fcntl.flock(gate,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        from .restore_issue import recovered
+        require(not recovered(root,ref,at))
         fd=os.open(task_lock(root,ref),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         try:
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -535,6 +541,12 @@ def reconcile_terminal(ref,at,*,root=None,orphan_only=False,orphan_first_seen=No
             require(state.get("state") in ("unknown","released","preacceptance_failed") or
                     (state.get("state") in ("finished","codex_failed","yielded")
                      and type(state.get("exit_code")) is int))
+            if not orphan_only and state.get("state") in ("finished","codex_failed","yielded"):
+                from .quota_resume import _accepted
+                accepted = _accepted(root, ref, at)
+                if "local_destination" in accepted:
+                    verify_acceptance(box, ref, at, accepted)
+                    return {"state": "local_terminal"}
             repo,identity=keys(ref,at)
             with box.tx() as db:
                 row=db.execute("SELECT * FROM intents WHERE identity=?",(identity,)).fetchone()

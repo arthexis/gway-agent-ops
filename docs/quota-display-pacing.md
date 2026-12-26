@@ -9,29 +9,20 @@ The existing verified live quota reader publishes a private account-bound projec
 ## Optional 001 display producer (#252)
 
 The installer stages gway-agent-ops-quota-display.timer and its service
-without activation. Coordinate any later rollout with Box. Use the existing
+without activation. Use the existing
 owner account on gway-001 only. Verify that the user manager supports the
 read-only mount namespace and cgroup limits, /run/user/UID is private tmpfs,
 and the approved runtime can read the active account without modifying it.
 Before activation verify the existing owner-private regular lock files:
 
-- ~/.local/state/gway-remote/deploy.lock
 - ~/.local/share/gway-agent-ops/.deploy.lock
 - ~/.local/share/gway-agent-ops/dispatch/quota-probe.lock
 
-The producer holds all three shared nonblocking locks in that order
-through RPC and cleanup. Missing, unsafe or busy files defer the read.
-[Remote's operator installer](https://github.com/arthexis/gway-remote/blob/45e2af017c66dbda09c17eab65184317059f9d8e/scripts/operator-deploy-lock.sh)
-and [Box hold_selected_owner](https://github.com/arthexis/gway-box/blob/cc226550b8bba23d2279e5ae640a7caae3eec1f8/scripts/recovery-owner-reservation.py)
-take the first inode exclusively. AgentOps deployment takes the second.
-The AgentOps owner boundary takes the third exclusively. A remaining
-~/.local/state/gway-box-owner-reservation/active.json defers even after
-process death. Never open its contents or clear the marker. The separate
-maintenance.lock proposal is optional. Honor it when present and always
-defer on ~/.local/state/maintenance.uncertain. Never provision a placeholder.
-This covers cooperating owners only. Confirm actual Box coverage before use.
+The producer holds both shared nonblocking locks in that order through RPC
+and cleanup. Missing, unsafe or busy files defer the read. Remote publication
+and Box markers have no authority over this sandboxed, read-only projection.
 
-### Blocked until owner authorization and Box coordination
+### Blocked until owner authorization and sandbox verification
 
 CI parses the installed units with systemd-analyze --user verify and tests
 account matching with synthetic auth. Only a real smoke test can confirm
@@ -102,10 +93,10 @@ owner's monotonic clock and require the receipt's started_ns and finished_ns
 to fall inside that interval. Ignore old or missing records. Do not poll
 the RPC or clear cache, lock, retry or maintenance state. The fixed stage
 identifies the reader slot, protected runtime or sandbox, account, due
-check, owner lock, maintenance marker, pressure, RPC stage or publication.
+check, AgentOps lock, pressure, RPC stage or publication.
 
 * 0 can mean published, fresh, pressure, backoff or intentional deferral
-  for a busy lock or maintenance. A deferred invocation never proves a
+  for a busy AgentOps lock. A deferred invocation never proves a
   successful refresh. Require published and a matching new live observed_at
   when due, then fresh with that observation unchanged on the second check.
 * 75 means a failed prerequisite, changed account, failed RPC or unconfirmed

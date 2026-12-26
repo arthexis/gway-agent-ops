@@ -44,7 +44,53 @@ def identity(unit, nonce):
                 boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip())
 
 
-def begin(root, unit):
+def issue_attempt(root, digest):
+    """Reconcile one issue handoff while the caller holds submission.lock.
+
+    Keep the existing 32-hex journal format. A surviving fragment is enough
+    to prohibit replay. Only a matching ExecStartPre proves unit startup.
+    Neither a start nor a clean stop proves an issue result.
+    """
+    check(re.fullmatch("[0-9a-f]{64}", digest))
+    unit = "gway-agent-" + digest[:32]
+    nonce = hashlib.sha256(("issue-unit-v1/" + digest).encode()).hexdigest()[:32]
+    directory(root)
+    journal = root / "unit-effects"
+    try:
+        directory(journal)
+    except FileNotFoundError:
+        return begin(root, unit, nonce=nonce), None
+    found = {}
+    for phase in ("pending", "start", "settled", "intent"):
+        path = journal / (nonce + "." + phase)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > 4096):
+            return None, "launch_unconfirmed"
+        found[phase] = path
+    if not found:
+        return begin(root, unit, nonce=nonce), None
+    try:
+        source, = [found[k] for k in ("pending", "intent") if k in found]
+        data = source.read_bytes()
+        check(json.loads(data) == identity(unit, nonce))
+        start = json.loads(found["start"].read_bytes())
+        check(type(start) is dict and set(start) == {"operation", "invocation", "cgroup"}
+              and start["operation"] == hashlib.sha256(data).hexdigest()
+              and type(start["invocation"]) is str
+              and re.fullmatch("[0-9a-f]{32}", start["invocation"])
+              and type(start["cgroup"]) is int and start["cgroup"] > 0)
+        if "settled" in found or "intent" in found:
+            check(json.loads(found["settled"].read_bytes()) == start)
+    except (OSError, ValueError, KeyError, RecursionError):
+        return None, "launch_unconfirmed"
+    return None, "requested"
+
+
+def begin(root, unit, *, nonce=None):
     # Caller holds submission.lock (also for background scheduler handoff).
     directory(root)
     check(re.fullmatch("gway-(agent|background)-[0-9a-f]{32}", unit))
@@ -52,7 +98,7 @@ def begin(root, unit):
     journal.mkdir(exist_ok=True, mode=0o700)
     directory(journal)
     sync(root)
-    nonce = secrets.token_hex(16)
+    nonce = nonce or secrets.token_hex(16)
     script = Path(__file__).resolve(strict=True)
     check(all(re.fullmatch(r"/[a-zA-Z0-9_./+-]+", str(p)) for p in (journal, script)))
     command = f"/usr/bin/python3 -IBS {script} {journal} {unit} {nonce}"

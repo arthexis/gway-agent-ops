@@ -149,6 +149,7 @@ SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 
 
 def call_tool(name, args, *, trace_id=None):
+    from .restore_issue import incoming_at
     if trace_id is not None and (type(trace_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", trace_id)):
         raise ValueError("invalid_arguments")
     schema = SCHEMAS.get(name)
@@ -210,9 +211,7 @@ def call_tool(name, args, *, trace_id=None):
     if name == "preview":
         return {**issue_preview(args["ref"]), "execution_mode": args["execution_mode"]}
     if name == "submit":
-        if type(args["at"]) is not str:
-            raise ValueError("invalid_timestamp")
-        return issue_submit(args["ref"], args["at"],
+        return issue_submit(args["ref"], incoming_at(args["at"]),
                             source="remote-api", trigger="mcp-submit",
                             execution_mode=args["execution_mode"],
                             **({"trace_id": trace_id} if trace_id else {}))
@@ -227,7 +226,7 @@ def call_tool(name, args, *, trace_id=None):
         if name == "schedule":
             if type(args["run_at"]) is not str:
                 raise ValueError("invalid_run_at")
-            return scheduler.create(args["ref"], args["run_at"], request_at=args.get("at"),
+            return scheduler.create(args["ref"], args["run_at"], request_at=incoming_at(args["at"]) if "at" in args else None,
                                     execution_mode=args["execution_mode"],
                                     **({"trace_id": trace_id} if trace_id else {}))
         if name == "scheduled_list":

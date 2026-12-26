@@ -42,14 +42,20 @@ def _enabled(root, repository):
 
 
 @contextmanager
-def _gate(root, session_id):
-    session_id=_id(session_id)
+def registry(root):
     _private_directory(root)
     folder=root/"workspace-sessions"
     _private_directory(folder)
     # One gate covers session transitions, no long-lived lock across calls.
     # Never acquire this gate from a distributed lease or repository lock.
     with background._lock(folder/"registry.lock",nonblocking=True):
+        yield folder
+
+
+@contextmanager
+def _gate(root,session_id):
+    session_id=_id(session_id)
+    with registry(root) as folder:
         yield folder/(session_id+".json")
 
 
@@ -67,7 +73,7 @@ def _read(path,*,reader=None):
 
 def _view(row,state):
     return {"session_id":row["id"],"repository":row["repository"],"state":state,
-            "scope":"watchtower"}
+            "scope":"checkout" if "local_node" in row else "watchtower"}
 
 
 def _journal(root,row,*,readonly=False):
@@ -77,11 +83,15 @@ def _journal(root,row,*,readonly=False):
         if _retired(root,row,readonly=readonly):
             return None  # never touch a successor journal
         raise ValueError("workspace_session_identity_conflict")
+    if journal is not None and journal.get("local_node") != row.get("local_node"):
+        raise ValueError("workspace_session_route_conflict")
     return journal
 
 
 def _retired(root,row,*,readonly=False):
     box=d._box(root,row)
+    if "local_node" in row:
+        return row["phase"] in ("attached","closing","closed")
     nonce=d._digest(row["token"])
     if readonly:
         state=box.read_external_state(row["repository"],nonce)
@@ -106,13 +116,20 @@ def open_session(session_id,repository,*,ttl=1800,root=None):
         else:
             if sum(1 for _ in path.parent.glob("*.json"))>=MAX_SESSIONS:
                 raise ValueError("workspace_session_history_full")
-            row={"schema":1,"id":session_id,"repository":repo,"ttl":ttl,
+            row={**d._new_binding(box),"schema":1,"id":session_id,"repository":repo,"ttl":ttl,
                  "token":secrets.token_hex(32),"phase":"opening","epoch":box.config["epoch"]}
             background._atomic(path,row)
         journal=_journal(root,row)
         if journal is None and (row["phase"]=="attached" or _retired(root,row)):
             background._atomic(path,{**row,"phase":"closed"})
             return _view(row,"closed")
+        if journal is None and "local_node" not in row:
+            # Opening interrupted before a journal was written. Do not
+            # change routes for any previously submitted central intent.
+            if box.external_submission(repo,d._digest(row["token"]),create=False)[0] != "absent":
+                raise ValueError("workspace_session_route_conflict")
+            row={**row,**d._new_binding(box)}
+            background._atomic(path,row)
         view=d.request(root,repo,owner="mcp-session:"+session_id,ttl=ttl,token=row["token"])
         if view["state"]=="reserved":
             background._atomic(path,{**row,"phase":"attached"})
