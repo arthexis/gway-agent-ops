@@ -1206,7 +1206,13 @@ def tick():
                    "--property=MemoryMax=" + str(record["policy"].get("worker_memory_bytes", DEFAULTS["worker_memory_bytes"])),
                    "--property=RuntimeMaxSec=" + str(max(1, int(record["created_at"] + record["policy"]["deadline_seconds"] - time.time()) + (10 if record["operation"] == "compute" else 0))),
                    str(Path(sys.executable).absolute()), "-I", "-m", "gway_agent_ops.background", task_id]
-            result = subprocess.run(cmd, env=env, capture_output=True, timeout=10)
+            from .unit_effect import begin
+            requests = STATE.parent / "dispatch" / "requests"
+            _private_directory(requests.parent)
+            _private_directory(requests)
+            with _lock(requests / "submission.lock", nonblocking=True):
+                cmd[5:5] = begin(requests, unit)
+                result = subprocess.run(cmd, env=env, capture_output=True, timeout=10)
             return {"enabled": True, "task_id": task_id, "dispatched": result.returncode == 0}
         except BlockingIOError:
             return {"enabled": True, "dispatched": False, "reason": "worker_busy"}

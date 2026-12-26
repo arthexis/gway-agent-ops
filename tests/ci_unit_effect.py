@@ -1,0 +1,73 @@
+"""Disposable hosted runner only. No credentials, models or network tasks."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import time
+import zipfile
+
+from gway_agent_ops import background as b, nonblocking as n
+
+assert os.environ["GITHUB_ACTIONS"] == "true"
+requests = b.STATE.parent / "dispatch/requests"
+requests.mkdir(mode=0o700, parents=True, exist_ok=True)
+requests.parent.chmod(0o700)
+journal = requests / "unit-effects"
+
+
+def wait(test):
+    for _ in range(300):
+        if test():
+            return
+        time.sleep(.1)
+    raise AssertionError("unit lifecycle timeout")
+
+
+def handoff(script):
+    digest = secrets.token_hex(32)
+    executable = requests / digest
+    executable.write_text("#!/bin/sh\n" + script)
+    executable.chmod(0o700)
+    with n.os.fdopen(os.open(requests / "submission.lock", os.O_CREAT | os.O_RDWR, 0o600), "r+b") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        result = n._launch("demo/repo#1", "now", digest, str(executable),
+                           requests / (digest + ".json"), {"state": "requested"}, subprocess.run)
+        assert result["state"] == "requested", result
+        pending, = journal.glob("*.pending")
+        return pending
+
+
+try:
+    done = requests / "descendant"
+    p = handoff(f"(sleep 2; touch {done}) &\nexit 0\n")
+    wait(lambda: p.with_suffix(".start").exists())
+    assert p.exists() and not done.exists()
+    wait(lambda: p.with_suffix(".intent").exists())
+    assert done.exists() and p.with_suffix(".settled").exists()
+    output = requests / "output"
+    output.mkdir(mode=0o700)
+    b.CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with b.CONFIG.open("x") as f:
+        os.fchmod(f.fileno(), 0o600)
+        json.dump(dict(roots=[str(output)], policy=dict(min_disk_bytes=1, min_ram_bytes=1,
+                                                       max_load=10000, max_iowait=100)), f)
+    archive = output / "test.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("result.txt", "fixture")
+    task = b.start("extract", str(archive), str(output / "result"))
+    assert b.tick()["dispatched"]
+    wait(lambda: len(list(journal.glob("*.intent"))) == 2)
+    assert b.status(task["task_id"])["state"] == "succeeded"
+    assert len(list(journal.glob("*.settled"))) == 2
+    failed = handoff("exit 9\n")
+    wait(lambda: failed.with_suffix(".start").exists())
+    unit = json.loads(failed.read_bytes())["unit"]
+    wait(lambda: subprocess.run(["systemctl", "--user", "show", "-p", "ActiveState", "--value", unit],
+                                capture_output=True, text=True).stdout.strip() == "inactive")
+    assert failed.exists() and not failed.with_suffix(".settled").exists()
+    print("Real issue handoff, detached child, archive worker and failed unit verified")
+except Exception:
+    subprocess.run(["journalctl", "--user", "-u", "gway-agent-*", "-u", "gway-background-*", "-n", "35"])
+    raise

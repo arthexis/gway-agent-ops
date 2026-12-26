@@ -55,6 +55,12 @@ jobs:
           gway-reserve release audio:ci
           unset GWAY_RESERVATION
           gway-reserve status audio:ci | python -c 'import json,sys; assert json.load(sys.stdin)["state"] == "free"'
+      - name: Real transient service handoff on disposable runner
+        if: matrix.python-version == '3.11'
+        run: |
+          sudo systemctl start "user@$(id -u).service"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          python -I tests/ci_unit_effect.py
       - name: Check existing shell helper
         run: |
           bash -n scripts/gway/operator-log.sh
