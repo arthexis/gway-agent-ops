@@ -43,3 +43,29 @@ on any failure including exit. No sample survives either context.
 * Authenticate and fence all remaining external writers and leases separately.
   Keep the Repo #30 caller compatibility and LCD/Sound #153 external coverage
   and systemd review requirements independent of this checkpoint.
+
+## Current publication only
+
+The default observation still requires full build completion. For a narrower
+question, an independently authenticated coordinator can pass a frozen
+`publication_review.PublicationReview` to `release_observation.observe`.
+Pin the exact producer journal SHA-256 and a sorted tuple of relative name,
+device, inode, mtime_ns and ctime_ns for **every** retained staging root
+and release outside current and previous. Bind the inputs to the same
+protected review as the expected revisions, manifest and unit hashes.
+Never authorize a directory by copying a discovery result into the review.
+If independent inputs are unavailable, defer.
+
+Under the normal owner and release locks, every sample checks those identities,
+the paired event chain, local return, pending markers, current and rollback
+evidence, manifest, executable links and unit transitions. An unregistered
+stage, changed root, busy lock or incomplete transaction blocks the reading.
+A local return is evidence of a return only. History is bounded and absence
+from it proves neither activity nor cleanup.
+
+`publication_only=True` is explicitly unsuitable as a full inventory proof.
+`retained_unverified` counts roots, including inactive releases. Root identity
+does not cover nested writes or payload contents. Keep detached and external
+writers independently excluded and verify selected contents during capture.
+The reading never admits backup, resolves unknown effects, modifies files or
+authorizes removal. Existing callers retain their original strict mode.
