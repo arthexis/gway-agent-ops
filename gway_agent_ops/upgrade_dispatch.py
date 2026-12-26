@@ -82,6 +82,8 @@ def cut_pending(root, *, home):
         # account effects and checkout journals, which have separate owners.
         from .coordination import configured
         box = configured(root)
+        from .quota_probe import cut_legacy_probe
+        cut_legacy_probe(root, box)
         if box is not None:
             with box.tx() as db:
                 db.execute("DELETE FROM intent_contention WHERE identity IN (SELECT identity FROM intents)")

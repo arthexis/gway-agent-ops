@@ -133,6 +133,45 @@ def _remember(archive,previous):
                        {"account":previous["account"],"observed_at":previous["observed_at"]})
 
 
+def cut_legacy_probe(root, box):
+    """Installer only. Retire the previous transport, never a started reader."""
+    with background._lock(root/"quota-probe.lock",nonblocking=True):
+        row=_load(root)
+        if box is not None:
+            # Never-started requests and terminal observations need no
+            # authority from an older relay. Ambiguous reservations stay.
+            with box.tx() as db:
+                for item in db.execute("SELECT * FROM quota_intents WHERE state IN ('pending','terminal')").fetchall():
+                    if row and row["schema"]==1 and item["identity"]==c.quota_keys(row["account"],row["nonce"])[1]:
+                        continue
+                    c.require(item["node"]==box.node and c.matches(c.HEX,item["repo"])
+                              and c.matches(c.HEX,item["identity"]) and c.matches(c.TOKEN,item["token"])
+                              and (item["state"]=="pending" and item["outcome"] is None
+                                   or item["state"]=="terminal" and item["outcome"] in (*OUTCOMES,"withdraw")))
+                    db.execute("DELETE FROM intent_contention WHERE identity=?",(item["identity"],))
+                    db.execute("DELETE FROM quota_intents WHERE identity=?",(item["identity"],))
+        if not row or row["schema"]!=1 or row["phase"]=="started":
+            return
+        c.require(box is not None and row["epoch"]==box.config["epoch"])
+        account,identity=c.quota_keys(row["account"],row["nonce"])
+        if row["phase"] in ("completed","released"):
+            archive=root/"quota-observations"
+            _private_directory(archive)
+            _remember(archive,row)
+        with box.tx() as db:
+            old=db.execute("SELECT * FROM quota_intents WHERE identity=?",(identity,)).fetchone()
+            if old:
+                c.require(old["node"]==box.node and old["repo"]==account)
+                if row["phase"]=="requested":
+                    c.require(old["state"] in ("pending","reserved","replayed") or old["outcome"]=="withdraw")
+                else:
+                    c.require(row["claim"]["node"]==box.node and row["claim"]["token"]==old["token"])
+                db.execute("DELETE FROM intent_contention WHERE identity=?",(identity,))
+                db.execute("DELETE FROM quota_intents WHERE identity=?",(identity,))
+        (root/FILE).unlink()
+        background._sync_dir(root)
+
+
 def tick(root=None,*,reader=read_live_budgets_diagnostic):
     """One local read. A started effect is never retried on uncertain cleanup."""
     from . import scoped_continuation as scoped

@@ -130,3 +130,33 @@ def test_old_scoped_observation_cannot_be_repeated(setup,monkeypatch,phase):
     box.config["quota_probe_coordination"]=False
     assert p.tick(root,reader=reader)["state"]=="scoped_probe_consumed"
     reader.assert_not_called()
+
+@pytest.mark.parametrize("phase",["requested","started","completed"])
+def test_install_retires_only_inactive_probe_exchange(setup,phase):
+    from gway_agent_ops.upgrade_dispatch import cut_pending
+    root,box=setup
+    nonce="3"*64
+    account,identity=c.quota_keys(ACCOUNT,nonce)
+    token="5"*32
+    state={"requested":"pending","started":"reserved","completed":"terminal"}[phase]
+    with box.tx() as db:
+        db.execute("INSERT INTO quota_intents VALUES (?,?,?,?,?,?)",
+                   (identity,account,token,box.node,state,"eligible" if phase=="completed" else None))
+    row={"schema":1,"account":ACCOUNT,"epoch":EPOCH,"nonce":nonce,"phase":phase}
+    if phase!="requested":
+        row["claim"]={"kind":"quota_probe","node":box.node,"token":token,"identity":identity}
+    if phase=="completed":
+        row.update(outcome="eligible",observed_at=p.timestamp(),scope_digest="6"*64)
+    p._save(root,row)
+    with box.tx() as db:
+        db.execute("INSERT INTO quota_intents VALUES (?,?,?,?,?,?)",
+                   ("9"*64,account,"8"*32,box.node,"terminal","unknown"))
+    cut_pending(root,home=root)
+    with box.tx() as db:
+        assert db.execute("SELECT count(*) FROM quota_intents").fetchone()[0]==int(phase=="started")
+    reader=Mock(return_value=diagnostic())
+    result=p.tick(root,reader=reader)
+    assert result["state"]=={"requested":"released","started":"probe_unconfirmed","completed":"cooldown"}[phase]
+    assert reader.call_count==int(phase=="requested")
+    if phase=="completed":
+        assert (root/"quota-observations"/("scope-"+nonce)).is_file()
