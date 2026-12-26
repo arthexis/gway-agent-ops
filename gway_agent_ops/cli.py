@@ -676,7 +676,9 @@ def main(argv=None):
         from .nonblocking import submit
         from .github_issues import IssueRejected
         try:
-            data = submit(args.ref, args.at, execution_mode=args.execution_mode,
+            from .restore_issue import incoming_at
+            at = incoming_at(args.at) if args.origin == "remote-api" else args.at
+            data = submit(args.ref, at, execution_mode=args.execution_mode,
                           source=args.origin, trigger=("authenticated-agent-issue"
                           if args.origin == "remote-api" else "cli-submit"))
             result = envelope("submit", "ok", data=data)

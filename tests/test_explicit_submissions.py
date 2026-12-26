@@ -590,3 +590,22 @@ def test_upgrade_settles_late_grant_without_launch(lab):
     assert box().snapshot() == [{**original, "state": "terminal"}]
     assert tick() == {}
     runner.assert_not_called()
+
+
+def test_mobile_cli_authorized_resend_uses_provider_identity(tmp_path, monkeypatch, capsys):
+    from gway_agent_ops import cli, dispatch
+    from gway_agent_ops.restore_issue import initialize
+    cutoff = initialize(tmp_path)["cutoff"]
+    monkeypatch.setattr(dispatch, "DEFAULT_STATE", tmp_path)
+    monkeypatch.setattr(nonblocking, "DEFAULT_STATE", tmp_path)
+    monkeypatch.setattr(nonblocking, "resolve", lambda ref: {"labels": []})
+    monkeypatch.setattr(nonblocking, "_launch_prerequisites", lambda: "/fixture")
+    with patch.object(nonblocking, "_launch", side_effect=lambda ref, at, *args:
+                      dict(issue=ref, at=at, state="requested")) as launch:
+        assert cli.main(["submit", REF, "--at", AT, "--origin", "remote-api",
+                         "--execution-mode", "automatic", "--json"]) == 0
+        result = json.loads(capsys.readouterr().out)["data"]
+        assert result["at"] > cutoff
+        assert launch.call_args.args[:2] == (REF, result["at"])
+        assert nonblocking.submit(REF, AT, state_dir=tmp_path)["state"] == "discarded"
+        launch.assert_called_once()

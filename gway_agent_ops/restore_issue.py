@@ -24,6 +24,14 @@ def initialize(root):
             "cutoff": cutoff, "automatic_resume": False}
 
 
+def incoming_at(at):
+    """Only a new public submission can replace a pre-cut request time."""
+    from .dispatch import DEFAULT_STATE, timestamp
+    if type(at) is not str:
+        raise ValueError("invalid_timestamp")
+    return timestamp() if predates_cut(DEFAULT_STATE, at) else at
+
+
 def predates_cut(root, at):
     path = root / CUTOFF
     try:
