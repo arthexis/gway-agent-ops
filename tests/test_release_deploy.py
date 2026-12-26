@@ -396,11 +396,11 @@ class CanonicalDeployTests(unittest.TestCase):
         prior = self.entry.readlink()
         restore = activation._restore_links
 
-        def check_restore(snapshot):
+        def check_restore(snapshot, staged):
             with self.assertRaises(BlockingIOError):
                 deployment.prune(home=self.home)
             self.assertFalse(any((self.home / ".config/systemd/user").iterdir()))
-            restore(snapshot)
+            restore(snapshot, staged)
 
         with (patch.object(activation, "_restore_links", side_effect=check_restore) as rollback,
               patch.object(deployment, "_publish_mcp", side_effect=KeyboardInterrupt),
@@ -435,6 +435,40 @@ class CanonicalDeployTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.install(publish_mcp=True)
         self.assertEqual({link: link.readlink() for link in initial}, initial)
+        self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_rollback_preserves_unexpected_pointer_and_refuses_receipt(self):
+        active = self.root / "current"
+        prior = self.entry.readlink()
+        other = self.releases / ("c" * 40)
+        other.mkdir()
+
+        def drift(*args, **kwargs):
+            replacement = self.root / "other"
+            replacement.symlink_to(other)
+            replacement.replace(active)
+            raise InterruptedError
+
+        with patch.object(deployment, "_publish_mcp", side_effect=drift):
+            with self.assertRaisesRegex(RuntimeError, "rollback could not be confirmed"):
+                self.install(publish_mcp=True)
+        self.assertEqual(active.readlink(), other)
+        self.assertEqual(self.entry.readlink(), prior)
+        self.assertFalse((self.root / deployment.HISTORY).exists())
+
+    def test_drift_after_publisher_commit_never_reverts_only_local_half(self):
+        previous = self.root / "previous"
+
+        def drift(*args, **kwargs):
+            replacement = self.root / "other"
+            replacement.symlink_to(self.releases / self.sha)
+            replacement.replace(previous)
+
+        with patch.object(deployment, "_publish_mcp", side_effect=drift):
+            with self.assertRaisesRegex(ValueError, "changed during publication"):
+                self.install(publish_mcp=True)
+        self.assertEqual(self.entry.resolve(), self.releases / self.sha / "bin/agent")
+        self.assertEqual((self.root / "current").resolve(), self.releases / self.sha)
         self.assertFalse((self.root / deployment.HISTORY).exists())
 
     def test_first_install_publication_failure_keeps_activation_absent(self):

@@ -87,19 +87,16 @@ class StaleRecoveryTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
 
     def test_running_or_ambiguous_workers_never_released(self):
+        self.seed()
         for state in (ACTIVE, "LoadState=not-found\nActiveState=inactive\n",
                       ABSENT.replace("Job=0", "Job=9")):
             with self.subTest(state=state):
-                self.seed()
                 run, calls = self.runner(state)
                 self.assertEqual(reconcile_pending(state_dir=self.root,
                                  now=NOW, runner=run)["recovered"], [])
                 self.assertEqual(observe(REF, AT, state_dir=self.root)["state"],
                                  "requested")
                 self.assertFalse(any(argv[2] == "stop" for argv in calls))
-                # Reset the synthetic state, keeping all files local to test.
-                self.root.joinpath("requests").joinpath(next(
-                    p.name for p in (self.root / "requests").glob("*.json"))).unlink()
 
     def test_grace_period_and_accepted_worker_preserved(self):
         self.seed()
