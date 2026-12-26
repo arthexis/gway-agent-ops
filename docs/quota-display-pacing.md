@@ -53,8 +53,12 @@ Keep the timer disabled until all checks pass on 001.
    ExecMainStatus. Inspect effective CPU, memory and task limits. A zero
    exit can mean deferral. Require a new live observed_at within this run,
    coherent plan/windows and pacing on status, and no scratch directory
-   after exit. The child uses temporary HOME but keeps the verified
-   CODEX_HOME read-only. Publication requires the RPC account to match the
+   after exit. The child uses temporary HOME and CODEX_HOME. Codex 0.179
+   exited with EROFS during initialize with a read-only CODEX_HOME. Only
+   auth.json and config.toml from the canonical adopted home are mounted
+   into scratch. Both must be the original inodes on read-only mounts.
+   No credentials are copied. Seed overrides are unsupported for this unit.
+   Publication requires the RPC account to match the
    original auth partition before and after the read. Do not print auth,
    the cache, environment, lock contents or raw RPC.
 4. Repeat once while fresh. Require unchanged observed_at. If any step
@@ -81,7 +85,7 @@ still performs its required live RPC without waiting or trusting display data.
 Skip if available RAM is below 512 MiB or one-minute load reaches 80% of
 the CPU count. No thread, inference, login, session scan or retry loop.
 If the protected runtime needs credential renewal, use the existing owner
-procedure. Never make the Codex home writable for this timer.
+procedure. Never make the adopted Codex home writable for this timer.
 
 ### Distinguish a display refresh from a clean process exit
 

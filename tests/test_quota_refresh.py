@@ -158,6 +158,9 @@ def test_unit_enforces_volatile_sandbox():
                  "PrivateUsers=yes", "ReadWritePaths=%t", "StandardError=null", "StandardOutput=null",
                  "ConditionHost=gway-001", "MemoryMax=", "TimeoutStartSec="):
         assert item in service
+    for name in ("auth.json", "config.toml"):
+        assert (f"BindReadOnlyPaths=%h/.local/share/gway-agent-ops/codex-home/{name}:"
+                f"%t/{refresh.SCRATCH}/{name}") in service
     assert "schedule-tick" not in service
     assert "Persistent=false" in (root / "gway-agent-ops-quota-display.timer").read_text()
 
@@ -208,16 +211,33 @@ def test_sandbox_keeps_adopted_account_and_refuses_writable_home(tmp_path, monke
     scratch.mkdir(mode=0o700)
     monkeypatch.setattr(display, "_directory", lambda: tmp_path)
     monkeypatch.setattr(refresh, "runtime_context", lambda: runtime.runtime_context(root=root, env={}))
-    readonly = {home, str(codex), "/"}
+    # Simulate mount identity and flags without privileged mounts or copies.
+    bound = {scratch / name for name in ("auth.json", "config.toml")}
+    for path in bound:
+        path.touch(mode=0o600)
+    def samefile(target, source):
+        return target in bound and source == codex / target.name
+
+    monkeypatch.setattr(Path, "samefile", samefile)
+    readonly = {home, str(codex), "/", *bound}
     monkeypatch.setattr(os, "statvfs", lambda p: SimpleNamespace(
         f_flag=os.ST_RDONLY if p in readonly else 0))
     context = refresh._context(home)
     env = context["environment"]
     assert env["HOME"] == env["TMPDIR"] == str(scratch)
-    assert env["CODEX_HOME"] == context["codex_home"] == str(codex)
+    assert env["CODEX_HOME"] == str(scratch)
+    assert context["codex_home"] == str(codex)
     assert live.account_matches(reply(), context) is True
     assert live.account_matches(reply(account="foreign"), context) is False
-    assert not list(scratch.iterdir())
+    for path in list(bound):
+        readonly.remove(path)
+        with pytest.raises(ValueError):
+            refresh._context(home)
+        readonly.add(path)
+        bound.remove(path)
+        with pytest.raises(ValueError):
+            refresh._context(home)
+        bound.add(path)
     readonly.remove(str(codex))
     with pytest.raises(ValueError):
         refresh._context(home)

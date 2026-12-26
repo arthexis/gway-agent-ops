@@ -22,6 +22,8 @@ ReadWritePaths=%t
 TemporaryFileSystem=/tmp:nodev,nosuid,size=32M
 RuntimeDirectory=gway-agentops-quota-scratch
 RuntimeDirectoryMode=0700
+BindReadOnlyPaths=%h/.local/share/gway-agent-ops/codex-home/auth.json:%t/gway-agentops-quota-scratch/auth.json
+BindReadOnlyPaths=%h/.local/share/gway-agent-ops/codex-home/config.toml:%t/gway-agentops-quota-scratch/config.toml
 WorkingDirectory=%t/gway-agentops-quota-scratch
 LimitCORE=0
 StandardOutput=null
