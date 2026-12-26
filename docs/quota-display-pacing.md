@@ -82,3 +82,35 @@ Skip if available RAM is below 512 MiB or one-minute load reaches 80% of
 the CPU count. No thread, inference, login, session scan or retry loop.
 If the protected runtime needs credential renewal, use the existing owner
 procedure. Never make the Codex home writable for this timer.
+
+### Distinguish a display refresh from a clean process exit
+
+For the optional, already approved owner service only, the latest outcome
+is recorded in `$XDG_RUNTIME_DIR/gway-agentops-quota-refresh.json` in the
+same verified private tmpfs used for the display. A single mode-0600 file
+is replaced atomically. No environment, identity, path, exception text,
+quota values, RPC payload, account digest or credentials are included.
+No history or persistent fallback is created. This is operational telemetry,
+never admission authority or a substitute for a fresh display timestamp.
+
+For one coordinated acceptance invocation, bracket the start with the
+owner's monotonic clock and require the receipt's started_ns and finished_ns
+to fall inside that interval. Ignore old or missing records. Do not poll
+the RPC or clear cache, lock, retry or maintenance state. The fixed stage
+identifies the reader slot, protected runtime or sandbox, account, due
+check, owner lock, maintenance marker, pressure, RPC stage or publication.
+
+* 0 can mean published, fresh, pressure, backoff or intentional deferral
+  for a busy lock or maintenance. A deferred invocation never proves a
+  successful refresh. Require published and a matching new live observed_at
+  when due, then fresh with that observation unchanged on the second check.
+* 75 means a failed prerequisite, changed account, failed RPC or unconfirmed
+  publication. Use stage and reason only. Preserve all guards and backoff.
+* 74 means the volatile outcome itself could not be recorded. Do not use a
+  prior receipt. Check runtime and mount isolation before any new invocation.
+
+A unit unloaded after completion can lose its transient systemd properties.
+For acceptance, retain the user manager's unit reference during the test
+and verify actual execution, sandbox, cleanup and normal status separately.
+Do not treat a successful systemd job or an unloaded unit's default fields
+as proof. Keep the timer disabled if live verification is incomplete.

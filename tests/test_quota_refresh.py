@@ -221,3 +221,86 @@ def test_sandbox_keeps_adopted_account_and_refuses_writable_home(tmp_path, monke
     readonly.remove(str(codex))
     with pytest.raises(ValueError):
         refresh._context(home)
+
+
+@pytest.fixture
+def service(owner, monkeypatch):
+    # Exercise the production entry point, including its exit code and receipt.
+    monkeypatch.setattr(refresh.pwd, "getpwuid", lambda uid: SimpleNamespace(pw_dir=str(owner.home)))
+    monkeypatch.setenv("HOME", str(owner.home))
+    if os.getuid() == 0:
+        pytest.skip("owner user fixture required")
+
+    def run():
+        status = refresh.main()
+        path = owner.volatile / refresh.RECEIPT
+        assert path.stat().st_mode & 0o777 == 0o600
+        row = json.loads(path.read_bytes())
+        assert set(row) == {"schema", "started_ns", "finished_ns", "outcome", "stage", "reason"}
+        assert row["schema"] == 1 and 0 < row["started_ns"] <= row["finished_ns"]
+        assert owner.account not in path.read_text()
+        return status, row["outcome"], row["stage"], row["reason"]
+
+    return run
+
+
+def test_zero_exit_alone_does_not_prove_refresh(service, owner, monkeypatch):
+    monkeypatch.setattr(refresh, "_ready", lambda: False)
+    assert service() == (0, "pressure", "pressure", None)
+    owner.rpc.assert_not_called()
+    assert display.read(owner.account) is None
+    monkeypatch.setattr(refresh, "_ready", lambda: True)
+    assert service() == (0, "published", "publication", None)
+    assert service() == (0, "fresh", "cache", None)
+    owner.rpc.assert_called_once()
+
+
+@pytest.mark.parametrize("index,stage", enumerate(("operator_lock", "release_lock", "probe_lock")))
+def test_busy_vs_missing_lock(service, owner, index, stage):
+    with owner.locks[index].open() as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert service() == (0, "deferred", stage, "busy")
+    owner.locks[index].unlink()
+    assert service() == (75, "deferred", stage, "missing")
+    assert not owner.locks[index].exists()
+    owner.rpc.assert_not_called()
+
+
+def test_maintenance_preserves_marker_and_does_not_start_reader(service, owner):
+    marker = owner.home / ".local/state/gway-box-owner-reservation/active.json"
+    marker.parent.mkdir()
+    marker.write_bytes(b"private sentinel")
+    assert service() == (0, "deferred", "reservation", "maintenance")
+    assert marker.read_bytes() == b"private sentinel"
+    owner.rpc.assert_not_called()
+
+
+def test_account_mismatch_unavailable_then_backoff(service, owner):
+    owner.rpc.return_value = reply(account="other")
+    assert service() == (75, "unavailable", "quota_authority", "account_mismatch")
+    assert service() == (0, "backoff", "retry", None)
+    assert display.read(owner.account) is None
+    owner.rpc.assert_called_once()
+
+
+def test_dropped_publication_after_valid_rpc(service, owner, monkeypatch):
+    monkeypatch.setattr(display, "publish", lambda *a, **kw: False)
+    assert service() == (75, "unavailable", "publication", None)
+    assert display.read(owner.account) is None
+
+
+def test_untrusted_result_and_exception_never_enter_receipt(service, owner, monkeypatch):
+    secret = "private-sentinel"
+    monkeypatch.setattr(live, "_live_diagnostic", lambda **kw: dict(stage=secret, reason=secret))
+    assert service() == (75, "unavailable", "rpc", "unavailable")
+    monkeypatch.setattr(refresh, "_context", Mock(side_effect=refresh.SandboxUnavailable(secret)))
+    assert service() == (75, "deferred", "sandbox", "unsafe")
+    monkeypatch.setattr(refresh, "_context", Mock(side_effect=PermissionError(secret)))
+    assert service() == (75, "deferred", "runtime_context", "permission")
+
+
+def test_no_persistent_fallback_for_unavailable_runtime(service, owner, monkeypatch):
+    monkeypatch.setattr(display, "_directory", Mock(side_effect=ValueError("unsafe")))
+    assert refresh.main() == 74
+    assert not list(owner.volatile.iterdir())
+    owner.rpc.assert_not_called()
