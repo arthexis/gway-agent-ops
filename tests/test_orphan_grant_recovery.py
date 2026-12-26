@@ -54,3 +54,17 @@ def test_active_retry_resets_observation_grace(tmp_path, monkeypatch):
     assert box.submission(REF, AT, create=False)[0] == "reserved"
     assert reconcile_orphan_grants(state_dir=tmp_path,
         now=NOW+timedelta(minutes=17))["recovered"] == []
+
+
+def test_restore_after_first_observation_keeps_unknown_grant(tmp_path, monkeypatch):
+    import pytest
+    from gway_agent_ops.restore_issue import reconcile
+
+    box = mailbox(tmp_path, monkeypatch)
+    reconcile_orphan_grants(state_dir=tmp_path, now=NOW)
+    reconcile(tmp_path, REF, AT)
+    later = NOW + timedelta(minutes=16)
+    assert reconcile_orphan_grants(state_dir=tmp_path, now=later)["recovered"] == []
+    with pytest.raises(c.CoordinationError):
+        c.reconcile_terminal(REF, AT, root=tmp_path, orphan_only=True)
+    assert box.submission(REF, AT, create=False)[0] == "reserved"

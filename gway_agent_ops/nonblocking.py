@@ -224,7 +224,7 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
         raise ValueError("unsafe_dispatch_path")
     from .restore_issue import recovered
     if recovered(root, ref, at):
-        return {"issue": ref, "at": at, "state": "already_requested", "reason": "effect_unknown"}
+        return {"issue": ref, "at": at, "state": "launch_unconfirmed", "reason": "effect_unknown"}
     # A replay must not contact systemd. Read/validate its marker only after
     # acquiring the submission gate to avoid observing an unflushed JSON file.
     from .coordination import configured, reserve_submission
@@ -248,7 +248,7 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         if recovered(root, ref, at):
-            return {"issue": ref, "at": at, "state": "already_requested", "reason": "effect_unknown"}
+            return {"issue": ref, "at": at, "state": "launch_unconfirmed", "reason": "effect_unknown"}
         if marker.is_symlink():
             raise ValueError("unsafe_dispatch_path")
         if marker.exists():
@@ -598,6 +598,9 @@ def release(ref: str, at: str, *, state_dir: Path | None = None,
     descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
+        from .restore_issue import recovered
+        if automatic_absent and recovered(root, ref, at):
+            raise ValueError("restored_invocation_unknown")
         record = json.loads(marker.read_text(encoding="utf-8"))
         if record.get("issue") != ref or record.get("at") != at:
             raise ValueError("invalid request journal")

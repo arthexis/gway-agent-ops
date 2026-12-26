@@ -59,6 +59,27 @@ class StaleRecoveryTests(unittest.TestCase):
             raise AssertionError(argv)
         return run, calls
 
+    def test_absent_unit_after_restore_does_not_authorize_retirement(self):
+        from gway_agent_ops.restore_issue import reconcile
+        self.seed()
+        from gway_agent_ops import executor, nonblocking
+        from gway_agent_ops.dispatch import Duplicate
+        reconcile(self.root, REF, AT)
+        marker, = (self.root / "requests").glob("*.json")
+        original = marker.read_bytes()
+        with self.assertRaises(Duplicate):
+            executor.execute(REF, at=AT, state_dir=self.root, workspace_root=self.root,
+                             resolver=Mock(side_effect=AssertionError))
+        with self.assertRaisesRegex(ValueError, "restored_invocation_unknown"):
+            nonblocking.release(REF, AT, state_dir=self.root, automatic_absent=True,
+                                runner=Mock(side_effect=AssertionError))
+        self.assertEqual(marker.read_bytes(), original)
+        run, calls = self.runner(ABSENT)
+        outcome = reconcile_pending(state_dir=self.root, now=NOW, runner=run)
+        self.assertEqual(outcome["recovered"], [])
+        self.assertEqual(calls, [])
+        self.assertFalse((self.root / "released").exists())
+
     def test_absent_old_unit_released_once_and_same_identity_never_reused(self):
         self.seed()
         run, calls = self.runner(ABSENT)

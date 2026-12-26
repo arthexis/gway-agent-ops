@@ -520,6 +520,8 @@ def reconcile_terminal(ref,at,*,root=None,orphan_only=False,orphan_first_seen=No
     gate=os.open(requests/"submission.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     try:
         fcntl.flock(gate,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        from .restore_issue import recovered
+        require(not recovered(root,ref,at))
         fd=os.open(task_lock(root,ref),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         try:
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)

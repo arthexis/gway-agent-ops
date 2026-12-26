@@ -365,6 +365,9 @@ def _request_transition(ref: str, at: str | None, state_dir: Path | None, state:
     fd = os.open(gate, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        from .restore_issue import recovered
+        if recovered(root, ref, at):
+            raise Duplicate("restored invocation requires reconciliation")
         record = json.loads(marker.read_text(encoding="utf-8"))
         if record.get("issue") != ref or record.get("at") != at:
             raise ValueError("invalid request journal")
@@ -393,7 +396,11 @@ def execute(ref: str, *, repo: str | None = None, at: str | None = None,
         import json
         from .dispatch import DEFAULT_STATE
         from .reporting import _key
-        marker = Path(state_dir or DEFAULT_STATE) / "requests" / (_key(ref, timestamp(at)) + ".json")
+        from .restore_issue import recovered
+        root = Path(state_dir or DEFAULT_STATE)
+        if recovered(root, ref, timestamp(at)):
+            raise Duplicate("restored invocation requires reconciliation")
+        marker = root / "requests" / (_key(ref, timestamp(at)) + ".json")
         if marker.exists() and not marker.is_symlink():
             record = json.loads(marker.read_text(encoding="utf-8"))
             if record.get("source") == "self-select" and record.get("trigger") == "four-hour-budget":

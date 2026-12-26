@@ -458,7 +458,7 @@ def test_offline_restore_without_journal_never_replays_external_effect(lab, on_n
         assert json.loads(result.stdout) == dict(issue=REF, at=AT, producer_status="unknown",
                                                  automatic_resume=False)
         assert tick() == {}
-        assert submit()["state"] == "already_requested"
+        assert submit()["state"] == "launch_unconfirmed"
         runner.assert_not_called()
     with pytest.raises(Duplicate):
         with admission(REF, AT, state_dir=root):
@@ -487,7 +487,7 @@ def test_empty_destination_uses_only_bound_producer_evidence(lab, on_node, monke
     report = producer / "local-reports" / (_key(REF, AT) + ".json")
     report.write_text(json.dumps({**json.loads(report.read_text()), "issue": "arthexis/other#1"}))
     assert reconcile(root, REF, AT, producer=producer)["producer_status"] == "unknown"
-    assert submit()["state"] == "already_requested"
-    assert submit(REF.upper())["state"] == "already_requested"
+    assert submit()["state"] == "launch_unconfirmed"
+    assert submit(REF.upper())["state"] == "launch_unconfirmed"
     assert tick() == {}
     runner.assert_not_called()
