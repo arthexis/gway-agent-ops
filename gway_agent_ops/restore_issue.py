@@ -5,9 +5,40 @@ import os
 from pathlib import Path
 import stat
 
-from .dispatch import _private_directory, preparation_gate, timestamp
+from .dispatch import DEFAULT_STATE, _private_directory, preparation_gate, timestamp
 from .reporting import _key, _validate_report, _write
-from .unit_effect import directory, sync
+from .unit_effect import append, directory, sync
+
+
+CUTOFF = "dispatch-cutoff.json"
+
+
+def initialize(root):
+    """Only prepare a new private offline destination. Never reset an installation."""
+    directory(root)
+    if root == DEFAULT_STATE or any(root.iterdir()):
+        raise ValueError("expected an empty offline dispatch directory")
+    cutoff = timestamp()
+    append(root / CUTOFF, {"cutoff": cutoff})
+    return {"format": "agentops-dispatch-cut-v1", "status": "initialized",
+            "cutoff": cutoff, "automatic_resume": False}
+
+
+def predates_cut(root, at):
+    path = root / CUTOFF
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 128):
+        raise ValueError("unsafe dispatch cutoff")
+    record = json.loads(path.read_bytes())
+    if (type(record) is not dict or set(record) != {"cutoff"}
+            or not isinstance(record["cutoff"], str)
+            or timestamp(record["cutoff"]) != record["cutoff"]):
+        raise ValueError("invalid dispatch cutoff")
+    return timestamp(at) <= record["cutoff"]
 
 
 def _path(root, ref, at):
@@ -16,6 +47,8 @@ def _path(root, ref, at):
 
 def recovered(root, ref, at):
     """Even a damaged recovery record must prevent another invocation."""
+    if predates_cut(root, at):
+        return True
     path = _path(root, ref, at)
     try:
         _private_directory(path.parent, create=False)

@@ -8,7 +8,28 @@ SQLite manifests. Require identical normalized task states and explicit
 pending-only restart selections after recovery. A successful comparison
 does not schedule tasks, acquire leases or validate a live machine.
 
-## Restoring issue dispatch offline
+## New dispatch after a cut
+
+For a clean cut, exclude the old issue dispatch directory and pending
+scheduler inputs from the restored installation. Stop old workers and
+producers first. Send no previous request to the destination. Run as the
+installation owner on an empty private staging directory before activation.
+
+    agent recover-dispatch initialize /staged/dispatch
+
+This writes one UTC time boundary and no per-request history. It requires
+neither an inventory nor manual reconciliation. A frozen request time at or
+before the boundary is discarded. A new authorized submission for the same
+issue uses its new timestamp and normal trust, capacity and admission checks.
+Do not restore old queue files, delayed messages, schedules or job receipts
+into the new destination. Preserve enrollment, configuration and application
+security independently. A clock alone cannot identify a future-dated message
+from an old producer. Isolate the old inputs at cutover.
+
+The command refuses an installed or populated destination. It never erases a
+live installation or certifies that an external effect has been undone.
+
+## Legacy offline recovery of retained dispatch state
 
 ### AgentOps issue inventory v1
 

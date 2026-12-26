@@ -222,7 +222,9 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
     lock = requests / "submission.lock"
     if lock.is_symlink() or marker.is_symlink():
         raise ValueError("unsafe_dispatch_path")
-    from .restore_issue import recovered
+    from .restore_issue import predates_cut, recovered
+    if predates_cut(root, at):
+        return {"issue": ref, "at": at, "state": "discarded", "reason": "before_cutoff"}
     if recovered(root, ref, at):
         return {"issue": ref, "at": at, "state": "launch_unconfirmed", "reason": "effect_unknown"}
     # A replay must not contact systemd. Read/validate its marker only after

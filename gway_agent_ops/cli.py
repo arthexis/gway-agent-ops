@@ -72,6 +72,8 @@ def build_parser():
     release_parser.add_argument("--park", action="store_true", help="Preserve an AgentOps-created checkout before release")
     recovery = sub.add_parser("recover-dispatch", help="Offline AgentOps issue inventory")
     operations = recovery.add_subparsers(dest="operation", required=True)
+    operations.add_parser("initialize", help="Fence pre-cut requests in empty offline staging").add_argument(
+        "root", type=Path)
     for operation in ("capture", "restore"):
         command = operations.add_parser(operation)
         command.add_argument("root", type=Path)

@@ -542,3 +542,36 @@ def test_dispatch_recovery_cli_uses_later_inventory_without_replaying(lab, on_no
         assert submit("arthexis/new#3")["state"] == "awaiting_dispatch"
         assert tick()["processed"][0]["issue"] == "arthexis/new#3"
         runner.assert_called_once()
+
+
+def test_empty_stage_rejects_old_time_and_dispatches_next_issue(lab, on_node, monkeypatch):
+    import sys
+    from gway_agent_ops.dispatch import Duplicate
+    from gway_agent_ops.restore_issue import CUTOFF
+
+    root, _, runner, submit, tick, _ = lab
+    command = [sys.executable, "-m", "gway_agent_ops", "recover-dispatch", "initialize", str(root)]
+    result = subprocess.run(command, check=True, capture_output=True, text=True)
+    cutoff = json.loads(result.stdout)["cutoff"]
+    assert [p.name for p in root.iterdir()] == [CUTOFF]
+    assert json.loads((root / CUTOFF).read_text()) == {"cutoff": cutoff}
+    assert tick() == {}
+    assert submit()["state"] == "discarded"
+    with pytest.raises(Duplicate):
+        with admission(REF, cutoff, state_dir=root):
+            pytest.fail("old identity admitted")
+    runner.assert_not_called()
+    new_at = timestamp()
+    assert new_at > cutoff
+    monkeypatch.setitem(globals(), "AT", new_at)
+    assert submit()["state"] == "awaiting_dispatch"
+    assert tick()["processed"][0]["state"] == "requested"
+    with admission(REF, new_at, state_dir=root):
+        enqueue(REF, new_at, state_dir=root, status="finished", exit_code=0)
+    assert observe(REF, new_at, state_dir=root)["state"] == "finished"
+    assert submit()["state"] == "already_requested"
+    assert tick() == {}
+    runner.assert_called_once()
+    assert subprocess.run(command, capture_output=True).returncode != 0
+    assert observe(REF, new_at, state_dir=root)["state"] == "finished"
+    assert not (root / "restored-issues").exists()

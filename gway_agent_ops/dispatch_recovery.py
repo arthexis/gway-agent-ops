@@ -111,6 +111,10 @@ def restore(root, archive, expected):
 
 def run(args):
     try:
+        if args.operation == "initialize":
+            from .restore_issue import initialize
+            print(json.dumps(initialize(args.root)))
+            return 0
         if args.operation == "capture":
             result = capture(args.root, args.archive)
         else:
