@@ -29,6 +29,59 @@ def _held(root, fd):
     return [info.st_dev, info.st_ino]
 
 
+def _archived(root, raw):
+    """Require an independently sealed byte-for-byte checkpoint before rotation."""
+    import hashlib
+    import stat
+
+    tip = hashlib.sha256(raw).hexdigest()
+    archive = Path("/var/lib/gway-box/release-checkpoints") / root.name / tip
+    for parent in archive.parents:
+        info = parent.lstat()
+        if info.st_uid or not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o022:
+            raise ValueError("unsafe checkpoint authority")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(archive, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not (
+            stat.S_ISREG(info.st_mode)
+            and info.st_nlink == 1
+            and info.st_uid == 0
+            and stat.S_IMODE(info.st_mode) == 0o440
+            and info.st_gid == os.getegid()
+            and stream.read(4194305) == raw
+            and os.path.samestat(archive.lstat(), info)
+        ):
+            raise ValueError("unverified checkpoint")
+    chain = hashlib.sha256()
+    start = None
+    generation = None
+    for seq, line in enumerate(raw.splitlines(keepends=True), 1):
+        row = json.loads(line)
+        if generation is None:
+            generation = row["generation"]
+        if not (
+            row.pop("seq") == seq
+            and row.pop("previous") == chain.hexdigest()
+            and row["generation"] == generation
+            and row["uid"] == os.geteuid()
+            and row["resource"] == root.name
+            and row["node"] == os.uname().nodename
+            and row.pop("kind") == ("intent" if seq % 2 else "returned")
+        ):
+            raise ValueError("checkpoint discontinuity")
+        if seq % 2:
+            start = row
+        elif start != row:
+            raise ValueError("unmatched checkpoint entry")
+        else:
+            start = None
+        chain.update(line)
+    if start is not None or not raw:
+        raise ValueError("incomplete checkpoint")
+    return tip
+
+
 def _record(root, operation, targets, intent=None):
     """Record local facts only. A sealed independent checkpoint is still required."""
     import hashlib
@@ -76,7 +129,25 @@ def _record(root, operation, targets, intent=None):
         # Reserve space for the matching return before any mutation.
         space = len(data) if intent else 2 * len(data) + 16
         if seq > (8192 if intent else 8191) or len(raw) + space > 4194304:
-            raise ValueError("release checkpoint required")
+            if intent:
+                raise ValueError("release checkpoint required")
+            # No inference about cleanup. Only rotate after a separate root
+            # authority preserved and validated every byte under exclusion.
+            event["generation"] = _archived(root, raw)
+            event["seq"] = 1
+            event["previous"] = hashlib.sha256(b"").hexdigest()
+            data = json.dumps(event, sort_keys=True, separators=(",", ":")).encode()
+            tmp = root / (".release-next-" + os.urandom(16).hex())
+            flags = os.O_CREAT | os.O_WRONLY | os.O_EXCL | os.O_NOFOLLOW
+            with os.fdopen(os.open(tmp, flags, 0o600), "wb") as out:
+                out.write(data + b"\n")
+                out.flush()
+                os.fsync(out.fileno())
+            if not os.path.samestat(info, path.lstat()):
+                raise ValueError("release sequence replaced")
+            os.replace(tmp, path)
+            _sync(root)
+            return hashlib.sha256(data + b"\n").hexdigest()
         if stream.write(data) != len(data):
             raise OSError("incomplete release event")
         os.fsync(stream.fileno())
