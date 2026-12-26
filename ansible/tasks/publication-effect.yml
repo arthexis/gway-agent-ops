@@ -19,8 +19,10 @@
         info = os.fstat(root)
         if info.st_uid or info.st_mode & 0o022:
             raise SystemExit(3)
-        fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if phase == "begin":
+            # Mark first, then release the directory. A reader admitting no
+            # pending intents must never prevent an earlier writer finishing.
+            fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
             token = secrets.token_hex(16)
         if not re.fullmatch("[a-f0-9]{32}", token):
             raise SystemExit(4)
