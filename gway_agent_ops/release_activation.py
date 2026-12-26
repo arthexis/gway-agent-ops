@@ -186,6 +186,14 @@ class Activation:
             staged[link] = target
             _switch(link, target)
 
+        def verify_staged():
+            for dest, (prior, data) in plan.items():
+                expected = prior if prior is not None and prior[0] == data else (data, 0o600)
+                if _unit_snapshot(dest) != expected:
+                    raise ValueError("user unit changed during publication, reconciliation required")
+            if link_snapshot(self.snapshot) != {**self.snapshot, **staged}:
+                raise ValueError("activation pointers changed during publication, reconciliation required")
+
         try:
             with _user_unit_transaction(plan):
                 if self.old is not None and self.old != destination:
@@ -200,15 +208,11 @@ class Activation:
                         or self.current.resolve(strict=True) != destination):
                     raise ValueError("installed activation mismatch")
                 probe_cli(self.entry, run=run)
+                verify_staged()
                 yield
         except BaseException:
             _restore_links(self.snapshot, staged)
             raise
         # The external publisher may already have committed its manifest.
         # Refuse acceptance, but never roll back just the local half now.
-        for dest, (prior, data) in plan.items():
-            expected = prior if prior is not None and prior[0] == data else (data, 0o600)
-            if _unit_snapshot(dest) != expected:
-                raise ValueError("user unit changed during publication, reconciliation required")
-        if link_snapshot(self.snapshot) != {**self.snapshot, **staged}:
-            raise ValueError("activation pointers changed during publication, reconciliation required")
+        verify_staged()

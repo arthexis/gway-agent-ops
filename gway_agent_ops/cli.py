@@ -70,6 +70,14 @@ def build_parser():
     release_parser.add_argument("--at", required=True)
     release_parser.add_argument("--json", action="store_true")
     release_parser.add_argument("--park", action="store_true", help="Preserve an AgentOps-created checkout before release")
+    recovery = sub.add_parser("recover-dispatch", help="Offline AgentOps issue inventory")
+    operations = recovery.add_subparsers(dest="operation", required=True)
+    for operation in ("capture", "restore"):
+        command = operations.add_parser(operation)
+        command.add_argument("root", type=Path)
+        command.add_argument("archive", type=Path)
+        if operation == "restore":
+            command.add_argument("--expected-sha256", required=True)
     recover_parser = sub.add_parser("recover-direct",
                                    help="Reconcile a crashed CLI worker only with verified systemd evidence")
     recover_parser.add_argument("ref")
@@ -238,6 +246,9 @@ def main(argv=None):
         return voice_main(argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "recover-dispatch":
+        from .dispatch_recovery import run
+        return run(args)
     try:
         load_runtime_environment()
     except (OSError, UnicodeError, ValueError):

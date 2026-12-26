@@ -471,6 +471,23 @@ class CanonicalDeployTests(unittest.TestCase):
         self.assertEqual((self.root / "current").resolve(), self.releases / self.sha)
         self.assertFalse((self.root / deployment.HISTORY).exists())
 
+    def test_unit_drift_during_probe_prevents_publication(self):
+        from gway_agent_ops import release_activation as activation
+        unit = self.home / ".config/systemd/user" / deployment.REPORT_UNITS[0]
+        prior = self.entry.readlink()
+
+        def drift(*args, **kwargs):
+            unit.write_text("independently changed")
+
+        with (patch.object(activation, "probe_cli", side_effect=drift),
+              patch.object(deployment, "_publish_mcp") as publisher,
+              self.assertRaisesRegex(RuntimeError, "unit rollback could not be confirmed")):
+            self.install(publish_mcp=True)
+        publisher.assert_not_called()
+        self.assertEqual(unit.read_text(), "independently changed")
+        self.assertEqual(self.entry.readlink(), prior)
+        self.assertFalse((self.root / deployment.HISTORY).exists())
+
     def test_unit_drift_after_commit_blocks_acceptance_without_partial_rollback(self):
         unit = self.home / ".config/systemd/user" / deployment.REPORT_UNITS[0]
 

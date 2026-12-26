@@ -491,3 +491,48 @@ def test_empty_destination_uses_only_bound_producer_evidence(lab, on_node, monke
     assert submit(REF.upper())["state"] == "launch_unconfirmed"
     assert tick() == {}
     runner.assert_not_called()
+
+
+def test_dispatch_recovery_cli_uses_later_inventory_without_replaying(lab, on_node):
+    import shutil
+    import sys
+    from tempfile import TemporaryDirectory
+
+    root, _, runner, submit, tick, _ = lab
+
+    def cli(*args, ok=True):
+        result = subprocess.run([sys.executable, "-m", "gway_agent_ops", "recover-dispatch",
+                                 *args], capture_output=True, text=True)
+        assert result.returncode == (0 if ok else 1), result.stderr
+        return json.loads(result.stdout)
+
+    with TemporaryDirectory() as folder:
+        archive = Path(folder) / "inventory"
+        earlier = Path(folder) / "earlier"
+        producer = Path(folder) / "producer"
+        assert submit()["state"] == "awaiting_dispatch"
+        shutil.copytree(root, producer)
+        first = cli("capture", producer, earlier)
+        later = "arthexis/later#2"
+        enqueue(later, AT, state_dir=producer, status="finished", exit_code=0, local_only=True)
+        captured = cli("capture", producer, archive)
+        assert captured["status"] == "inventory_captured"
+        assert captured["identities"] == 2
+        assert cli("capture", producer, archive, ok=False)["status"] == "unverified"
+        for path, digest in ((archive, first["sha256"]), (earlier, captured["sha256"])):
+            failed = cli("restore", root, path, "--expected-sha256", digest, ok=False)
+            assert failed["status"] == "unverified"
+            assert tick() == {}
+        for _ in range(2):
+            restored = cli("restore", root, archive, "--expected-sha256", captured["sha256"])
+            assert restored["status"] == "replay_suppressed"
+            assert restored["unknown_reports"] == 1
+            assert restored["automatic_resume"] is False
+            assert submit()["state"] == submit(later)["state"] == "launch_unconfirmed"
+            assert tick() == {}
+            runner.assert_not_called()
+        assert cli("restore", root, earlier, "--expected-sha256", first["sha256"],
+                   ok=False)["status"] == "unverified"
+        assert submit("arthexis/new#3")["state"] == "awaiting_dispatch"
+        assert tick()["processed"][0]["issue"] == "arthexis/new#3"
+        runner.assert_called_once()

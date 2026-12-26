@@ -10,11 +10,50 @@ does not schedule tasks, acquire leases or validate a live machine.
 
 ## Restoring issue dispatch offline
 
-Keep schedulers, workers and automatic imports stopped on the isolated target.
-Inventory frozen issue references and UTC timestamps from the surviving
-producer and the independently retained submission history, including requests
-newer than the backup. Include each continuation identity. For each affected
-identity run the following as the installation owner before enabling dispatch.
+### AgentOps issue inventory v1
+
+Keep the source and restored staging directory offline, with writers,
+schedulers, workers and imports stopped. Never start a restored service
+directly from backup. Use absolute paths and private owner directories.
+Run the installed provider against the surviving producer after the last
+possible submission, independently of the earlier backup.
+
+    agent recover-dispatch capture /verified/producer/dispatch /private/archive/issue-inventory
+
+Capture writes a new opaque, private artifact. Retain its SHA-256 separately
+in the authenticated recovery record. Confirm coverage against independent
+submission history, including later requests, other nodes and continuations.
+A matching digest proves byte identity only. This command inventories
+accepted issues, requests, local reports, outbox, releases, prior recovery
+records, quota journals and continuation identities. It cannot discover
+requests missing from all those sources or attest to producer freshness.
+No authoritative independent inventory is provisioned by this repository.
+
+Before enabling any service on the staged target, import the verified
+inventory, using the separately retained digest.
+
+    agent recover-dispatch restore /staged/dispatch /private/archive/issue-inventory --expected-sha256 "$VERIFIED_DIGEST"
+
+For automation, require exit zero, a single JSON object with format
+`agentops-issue-inventory-v1`, matching sha256 and identities, and status
+`inventory_captured` or `replay_suppressed` for the respective operation.
+Restore must return automatic_resume false. unknown_reports counts missing
+producer outcomes. Neither result grants permission to activate, establishes
+a complete backup or proves external effect success. Box can carry the
+artifact and validate these fields without reading the dispatch model.
+The broader developer group still needs its existing offline controls.
+
+A mismatch, interruption or unverified result leaves the target offline.
+Visible identities can already be suppressed on failure. Repeat the full
+import with verified evidence before proceeding. Keep the directory offline
+if completeness cannot be established. The normal submit, worker, quota,
+continuation and stale recovery paths enforce the imported non-replay records.
+Only separately authorized new identities can run after recovery checks.
+
+### Investigating a single identity
+
+For a specific frozen issue and timestamp, check the producer report again
+or add non-replay evidence for an independently discovered request.
 
     python -m gway_agent_ops.restore_issue /absolute/target/dispatch 'owner/repo#123' 2026-01-01T00:00:00Z --producer /absolute/verified/source/dispatch
 
