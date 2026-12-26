@@ -3,6 +3,8 @@ import fcntl
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import threading
@@ -417,11 +419,11 @@ class MaintenanceBoundaryTests(unittest.TestCase):
             entered.set()
             if not finish.wait(3):
                 raise AssertionError("fixture retirement not released")
-            return CompletedProcess(argv,7)
+            return subprocess.run(argv, **kwargs)
 
         def run():
             try:
-                results.append(workspace_access.run(repo,["fixture"],actor="remote",
+                results.append(workspace_access.run(repo,[sys.executable, "-c", "raise SystemExit(7)"],actor="remote",
                                 cwd=self.root,root=self.root,runner=runner))
             except BaseException as exc:
                 errors.append(exc)
