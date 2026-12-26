@@ -107,3 +107,21 @@ def test_revoked_before_read_with_late_decision(setup,monkeypatch):
     assert p.tick(root,reader=reader)["state"]=="pending"
     assert box.snapshot()[0]["identity"]!=pending["identity"]
     reader.assert_not_called()
+
+def test_confirmed_revocation_uses_standard_terminal_receipt(setup,monkeypatch):
+    root,box=setup
+    reader=Mock()
+    assert p.tick(root,reader=reader)["state"]=="pending"
+    pending,=box.snapshot()
+    decide(box,"reserved")
+    monkeypatch.setattr(p,"_demand",lambda root:set())
+    assert p.tick(root,reader=reader)["state"]=="release_pending"
+    terminal={**pending,"state":"terminal","outcome":"unknown"}
+    assert box.snapshot()==[terminal]
+    assert p.tick(root,reader=reader)["state"]=="release_pending"
+    assert box.snapshot()==[terminal]
+    with pytest.raises(ValueError):
+        box.apply([{**terminal,"state":"released","token":"invalid"}])
+    decide(box,"released")
+    assert p.tick(root,reader=reader)["state"]=="idle"
+    reader.assert_not_called()

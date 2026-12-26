@@ -20,7 +20,10 @@ nodes with separate state directories is unsupported.
 The destination verifies the original local acceptance, immutable scope,
 producer receipt, account and workspace before attesting the issue identity
 on the authenticated pending probe. Revocation before the reader starts
-withdraws the exact token even when a decision was lost. Never retry a
+settles a confirmed token using the standard unknown receipt, which older
+relays can verify. A pending token without a confirmed decision uses an
+explicit withdrawal. No account read occurs in either case. A relay without
+withdrawal support cannot confirm the absence of a lost grant. Never retry a
 started reader with unknown effects. A disabled local admission policy
 denies requests after installation. It cannot activate central dispatch.
 

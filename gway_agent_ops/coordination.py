@@ -313,10 +313,15 @@ class Mailbox:
             row=db.execute("SELECT * FROM quota_intents WHERE identity=?",(ident,)).fetchone()
             require(row is not None and row["repo"]==repo and row["node"]==self.node)
             if row["state"] in ("pending","reserved"):
-                db.execute("UPDATE quota_intents SET state='terminal', outcome='withdraw' WHERE identity=?",(ident,))
+                # A confirmed authorization has an exact remote token.
+                # Every relay accepts its ordinary unknown terminal receipt.
+                # If the grant reply was lost, only an explicit withdrawal
+                # can safely close a possibly nonexistent remote record.
+                outcome = "unknown" if row["state"] == "reserved" else "withdraw"
+                db.execute("UPDATE quota_intents SET state='terminal', outcome=? WHERE identity=?",(outcome,ident))
                 db.execute("DELETE FROM intent_contention WHERE identity=?",(ident,))
                 return False
-            require(row["outcome"]=="withdraw" and row["state"] in ("terminal","released"))
+            require(row["outcome"] in ("withdraw","unknown") and row["state"] in ("terminal","released"))
             return row["state"]=="released"
 
     def quota_submission(self,account,nonce,*,create=True):
