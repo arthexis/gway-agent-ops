@@ -567,6 +567,15 @@ def exchange(request,*,root=DEFAULT_STATE):
         result["intents"]=box.snapshot()
     else:
         result["applied"]=box.apply(request["decisions"])
+        if request["decisions"] == [] and box.root != CANARY_ROOT:
+            # Old relays never send an empty decision batch. Keep snapshots
+            # and ordinary replies unchanged for independently upgraded nodes.
+            from .restore_issue import read_cutoff
+            with box.tx() as db:
+                if (read_cutoff(box.root) is not None
+                        and not db.execute("SELECT 1 FROM intents LIMIT 1").fetchone()
+                        and not db.execute("SELECT 1 FROM external_intents LIMIT 1").fetchone()):
+                    result["dispatch_cut"]=True
     return result
 
 

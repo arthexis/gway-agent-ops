@@ -32,12 +32,12 @@ def incoming_at(at):
     return timestamp() if predates_cut(DEFAULT_STATE, at) else at
 
 
-def predates_cut(root, at):
+def read_cutoff(root):
     path = root / CUTOFF
     try:
         info = path.lstat()
     except FileNotFoundError:
-        return False
+        return None
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
             or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 128):
         raise ValueError("unsafe dispatch cutoff")
@@ -46,7 +46,12 @@ def predates_cut(root, at):
             or not isinstance(record["cutoff"], str)
             or timestamp(record["cutoff"]) != record["cutoff"]):
         raise ValueError("invalid dispatch cutoff")
-    return timestamp(at) <= record["cutoff"]
+    return record["cutoff"]
+
+
+def predates_cut(root, at):
+    cutoff = read_cutoff(root)
+    return cutoff is not None and timestamp(at) <= cutoff
 
 
 def _path(root, ref, at):

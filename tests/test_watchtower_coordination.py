@@ -210,3 +210,25 @@ def test_direct_local_worker_without_mailbox_grant(tmp_path, monkeypatch):
         with admission(REF, AT, state_dir=tmp_path) as accepted:
             assert "coordination_claim" not in accepted
         assert box.snapshot() == []
+
+def test_only_installed_destination_confirms_cut_to_new_watchtower(mailbox):
+    from gway_agent_ops.upgrade_dispatch import cut_pending
+    root=mailbox.root
+    query={"operation":"apply","epoch":CONFIG["epoch"],"decisions":[]}
+    old={"epoch":CONFIG["epoch"],"node":mailbox.node,"applied":0}
+    assert c.exchange(query,root=root)==old
+    mailbox.reserve(REF,AT)
+    stale,=mailbox.snapshot()
+    assert c.exchange(query,root=root)==old
+    cut_pending(root,home=root)
+    # Older Watchtower callers still see the original snapshot contract.
+    assert c.exchange({"operation":"snapshot","epoch":CONFIG["epoch"]},root=root)=={
+        "epoch":CONFIG["epoch"],"node":mailbox.node,"intents":[]}
+    for _ in range(2):
+        assert c.exchange(query,root=root)=={**old,"dispatch_cut":True}
+    with pytest.raises(ValueError):
+        c.exchange({**query,"decisions":[{**stale,"state":"reserved"}]},root=root)
+    assert mailbox.snapshot()==[]
+    (root/"dispatch-cutoff.json").write_text("{}")
+    with pytest.raises(ValueError):
+        c.exchange(query,root=root)

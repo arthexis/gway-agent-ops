@@ -6,7 +6,11 @@ secret and checkout snapshot. The allowlist, repository lock, live-token
 checks and parking before release still apply. Installation discards unopened sessions
 and parked writer requests under the existing session and submission gates.
 An issued checkout must be parked before switching versions. No Watchtower
-acknowledgment is needed for parked requests. Install the pair offline.
+acknowledgment is needed for parked requests. Update each destination independently.
+After the local cut an authenticated empty decision batch can confirm that
+no former dispatch or writer intents remain. The confirmation carries no
+request identity. It never gates submission. Snapshot replies remain
+unchanged for older Watchtower instances.
 Rollback cannot restore discarded requests.
 Use independent working directories per node. Sharing a checkout between
 nodes with separate state directories is unsupported.
