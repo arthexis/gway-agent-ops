@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 from . import background, capacity, workspace
 from .dispatch import DEFAULT_STATE, _private_directory, timestamp
@@ -120,11 +121,25 @@ def run(repository, command, *, actor, cwd=None, root=None, runner=subprocess.ru
         workspace._validate(path, repository)
         # Keep the descriptor in the immediate child as well as the wrapper.
         # An abrupt wrapper exit must not instantly unlock a live child.
-        kwargs = {"cwd": path, "pass_fds": (fd,), "check": False}
+        kwargs = {"cwd": path, "check": False}
         if token is not None or "GWAY_RESERVATION" in os.environ:
             kwargs["env"] = {k: v for k,v in os.environ.items() if k != "GWAY_RESERVATION"}
-        result = runner(command, **kwargs)
-        return result.returncode if result.returncode >= 0 else 128 - result.returncode
+        # Retain the existing writer context through the last adopted child.
+        # A supervisor fault raises inside writer(), preserving durable intent.
+        read_fd, write_fd = os.pipe()
+        try:
+            with os.fdopen(write_fd, "wb") as send:
+                supervisor = Path(__file__).resolve().with_name("workspace_supervisor.py")
+                argv = [sys.executable, "-IBS", str(supervisor), str(fd), str(send.fileno()), *command]
+                kwargs["pass_fds"] = (fd, send.fileno())
+                result = runner(argv, **kwargs)
+            os.set_blocking(read_fd, False)
+            code = os.read(read_fd, 2)
+            if result.returncode or len(code) != 1:
+                raise RuntimeError("workspace_descendants_unconfirmed")
+            return code[0]
+        finally:
+            os.close(read_fd)
 
 
 def active(root=None):
