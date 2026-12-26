@@ -6,7 +6,7 @@ import stat
 
 from .dispatch import ISSUE, timestamp
 from .reporting import _key
-from .restore_issue import _producer_status, reconcile
+from .restore_issue import _producer_status, reconcile, recovered
 from .unit_effect import append, directory
 
 FORMAT = "agentops-issue-inventory-v1"
@@ -39,7 +39,7 @@ def inventory(root):
         row = json.loads(line)
         result.add(_identity(row["issue"], row["at"]))
     for name in ("requests", "continuations", "quota-resumes", "quota-suspensions",
-                 "restored-issues", "local-reports", "outbox", "released"):
+                 "initial-await-intents", "restored-issues", "local-reports", "outbox", "released"):
         folder = root / name
         try:
             directory(folder)
@@ -101,7 +101,8 @@ def restore(root, archive, expected):
         raise ValueError("incomplete issue inventory")
     for ref, at in sorted(rows.keys() - local):
         reconcile(root, ref, at)
-    if not inventory(root) <= rows.keys():
+    if (not inventory(root) <= rows.keys()
+            or not all(recovered(root, ref, at) for ref, at in rows)):
         raise ValueError("inventory changed during recovery")
     return dict(status="replay_suppressed", sha256=expected, identities=len(rows),
                 unknown_reports=sum(value == "unknown" for value in rows.values()),

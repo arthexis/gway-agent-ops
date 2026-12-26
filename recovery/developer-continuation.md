@@ -25,7 +25,7 @@ in the authenticated recovery record. Confirm coverage against independent
 submission history, including later requests, other nodes and continuations.
 A matching digest proves byte identity only. This command inventories
 accepted issues, requests, local reports, outbox, releases, prior recovery
-records, quota journals and continuation identities. It cannot discover
+records, initial waits, quota journals and continuation identities. It cannot discover
 requests missing from all those sources or attest to producer freshness.
 No authoritative independent inventory is provisioned by this repository.
 

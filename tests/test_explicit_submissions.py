@@ -518,6 +518,12 @@ def test_dispatch_recovery_cli_uses_later_inventory_without_replaying(lab, on_no
         captured = cli("capture", producer, archive)
         assert captured["status"] == "inventory_captured"
         assert captured["identities"] == 2
+        from gway_agent_ops import dispatch_recovery
+        empty = Path(folder) / "empty"
+        empty.mkdir(mode=0o700)
+        with patch.object(dispatch_recovery, "reconcile", return_value={}):
+            with pytest.raises(ValueError, match="inventory changed"):
+                dispatch_recovery.restore(empty, archive, captured["sha256"])
         assert cli("capture", producer, archive, ok=False)["status"] == "unverified"
         for path, digest in ((archive, first["sha256"]), (earlier, captured["sha256"])):
             failed = cli("restore", root, path, "--expected-sha256", digest, ok=False)
