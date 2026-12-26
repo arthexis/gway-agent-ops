@@ -222,6 +222,9 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
     lock = requests / "submission.lock"
     if lock.is_symlink() or marker.is_symlink():
         raise ValueError("unsafe_dispatch_path")
+    from .restore_issue import recovered
+    if recovered(root, ref, at):
+        return {"issue": ref, "at": at, "state": "already_requested", "reason": "effect_unknown"}
     # A replay must not contact systemd. Read/validate its marker only after
     # acquiring the submission gate to avoid observing an unflushed JSON file.
     from .coordination import configured, reserve_submission
@@ -244,6 +247,8 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
     descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
+        if recovered(root, ref, at):
+            return {"issue": ref, "at": at, "state": "already_requested", "reason": "effect_unknown"}
         if marker.is_symlink():
             raise ValueError("unsafe_dispatch_path")
         if marker.exists():
@@ -467,8 +472,10 @@ def tick_explicit(*, state_dir=None, runner=subprocess.run, budget_reader=None, 
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {"state": "submission_gate_busy"}
+        from .restore_issue import recovered
         entries = [(path, record) for path, record in _request_files(requests)
-                   if record.get("state") in DEFERRED and _is_explicit(record)]
+                   if record.get("state") in DEFERRED and _is_explicit(record)
+                   and not recovered(root, record["issue"], record["at"])]
         if len(entries) > MAX_PENDING:
             raise ValueError("explicit_queue_limit")
         if not entries:

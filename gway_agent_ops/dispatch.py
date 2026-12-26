@@ -93,6 +93,9 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
     gate_fd = os.open(gate_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(gate_fd, fcntl.LOCK_EX)
+        from .restore_issue import recovered
+        if recovered(directory, issue, at):
+            raise Duplicate("restored invocation requires reconciliation")
         descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     except BaseException:
         os.close(gate_fd)

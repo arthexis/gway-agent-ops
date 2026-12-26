@@ -341,6 +341,9 @@ def schedule(ref,at,*,root=None,runner=subprocess.run,automatic=False):
     if not ISSUE.fullmatch(ref):
         raise ValueError("invalid_issue_ref")
     with _locks(root,ref):
+        from .restore_issue import recovered
+        if recovered(root,ref,at):
+            raise ValueError("restored_invocation_unknown")
         old=record_for(ref,at,root)
         # Recheck under admission locks: a scheduler snapshot may predate
         # reconciliation. Explicit scheduling is not an automatic retry.
@@ -420,6 +423,9 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
     root=Path(root or DEFAULT_STATE)
     at=timestamp(at)
     with _locks(root,ref) as release_gate:
+        from .restore_issue import recovered
+        if recovered(root,ref,at):
+            raise ValueError("restored_invocation_unknown")
         row=record_for(ref,at,root)
         if (row is None or row.get("generation")!=generation or row["phase"]!="queued"
                 or observe(ref,at,state_dir=root)["state"]!="quota_resume_queued"):

@@ -148,7 +148,7 @@ def _user_unit_transaction(plan):
                     _write_unit(dest, *prior)
             except (OSError, ValueError):
                 failed = True
-        if failed:
+        if failed or any(_unit_snapshot(dest) != prior for dest, (prior, _) in plan.items()):
             raise RuntimeError("Agent Ops user unit rollback could not be confirmed")
         raise
 
@@ -206,5 +206,9 @@ class Activation:
             raise
         # The external publisher may already have committed its manifest.
         # Refuse acceptance, but never roll back just the local half now.
+        for dest, (prior, data) in plan.items():
+            expected = prior if prior is not None and prior[0] == data else (data, 0o600)
+            if _unit_snapshot(dest) != expected:
+                raise ValueError("user unit changed during publication, reconciliation required")
         if link_snapshot(self.snapshot) != {**self.snapshot, **staged}:
             raise ValueError("activation pointers changed during publication, reconciliation required")

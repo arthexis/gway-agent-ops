@@ -471,6 +471,19 @@ class CanonicalDeployTests(unittest.TestCase):
         self.assertEqual((self.root / "current").resolve(), self.releases / self.sha)
         self.assertFalse((self.root / deployment.HISTORY).exists())
 
+    def test_unit_drift_after_commit_blocks_acceptance_without_partial_rollback(self):
+        unit = self.home / ".config/systemd/user" / deployment.REPORT_UNITS[0]
+
+        def drift(*args, **kwargs):
+            unit.write_text("independently changed")
+
+        with patch.object(deployment, "_publish_mcp", side_effect=drift):
+            with self.assertRaisesRegex(ValueError, "user unit changed during publication"):
+                self.install(publish_mcp=True)
+        self.assertEqual(unit.read_text(), "independently changed")
+        self.assertEqual(self.entry.resolve(), self.releases / self.sha / "bin/agent")
+        self.assertFalse((self.root / deployment.HISTORY).exists())
+
     def test_first_install_publication_failure_keeps_activation_absent(self):
         self.entry.unlink()
         failure = subprocess.CalledProcessError(1, "publisher")

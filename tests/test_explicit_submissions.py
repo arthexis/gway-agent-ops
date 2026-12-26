@@ -419,3 +419,75 @@ def test_surviving_effect_blocks_restored_queue_after_process_exit(lab, on_node)
         assert submit()["state"] == "already_requested"
         runner.assert_not_called()
         assert effect.read_bytes() == b"x"
+
+
+def test_offline_restore_without_journal_never_replays_external_effect(lab, on_node):
+    import os
+    import shutil
+    import sys
+    from gway_agent_ops import quota_resume
+    from gway_agent_ops.dispatch import Duplicate
+
+    root, _, runner, submit, tick, _ = lab
+    submit()
+    requests = root / "requests"
+    marker = requests / (_key(REF, AT) + ".json")
+    original = marker.read_bytes()
+    effect = root / "destination"
+
+    def crash(*args, **kwargs):
+        with effect.open("ab") as stream:
+            stream.write(b"x")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os._exit(42)
+
+    pid = os.fork()
+    if not pid:
+        try:
+            tick(supervisor=crash)
+        finally:
+            os._exit(1)
+    assert os.waitpid(pid, 0)[1] == 42 << 8
+    shutil.move(requests, root / "surviving-original")
+    requests.mkdir(mode=0o700)
+    marker.write_bytes(original)
+    for _ in range(2):
+        result = subprocess.run([sys.executable, "-m", "gway_agent_ops.restore_issue",
+                                 str(root), REF, AT], check=True, capture_output=True, text=True)
+        assert json.loads(result.stdout) == dict(issue=REF, at=AT, producer_status="unknown",
+                                                 automatic_resume=False)
+        assert tick() == {}
+        assert submit()["state"] == "already_requested"
+        runner.assert_not_called()
+    with pytest.raises(Duplicate):
+        with admission(REF, AT, state_dir=root):
+            pytest.fail("unexpected direct admission")
+    with pytest.raises(ValueError, match="restored_invocation_unknown"):
+        quota_resume.schedule(REF, AT, root=root, automatic=True)
+    with pytest.raises(ValueError, match="restored_invocation_unknown"):
+        quota_resume.execute(REF, AT, root=root, generation="1" * 32)
+    assert submit("arthexis/other#141")["state"] == "awaiting_dispatch"
+    assert tick()["processed"][0]["issue"] == "arthexis/other#141"
+    runner.assert_called_once()
+    assert effect.read_bytes() == b"x"
+
+
+def test_empty_destination_uses_only_bound_producer_evidence(lab, on_node, monkeypatch):
+    from gway_agent_ops.restore_issue import reconcile
+
+    root, _, runner, submit, tick, _ = lab
+    producer = root / "original-node"
+    producer.mkdir(mode=0o700)
+    monkeypatch.setattr(coordination, "configured",
+                        lambda _: coordination.Mailbox(root, on_node, node="gway-004"))
+    assert reconcile(root, REF, AT, producer=producer)["producer_status"] == "unknown"
+    enqueue(REF, AT, state_dir=producer, status="finished", exit_code=0, local_only=True)
+    assert reconcile(root, REF, AT, producer=producer)["producer_status"] == "finished"
+    report = producer / "local-reports" / (_key(REF, AT) + ".json")
+    report.write_text(json.dumps({**json.loads(report.read_text()), "issue": "arthexis/other#1"}))
+    assert reconcile(root, REF, AT, producer=producer)["producer_status"] == "unknown"
+    assert submit()["state"] == "already_requested"
+    assert submit(REF.upper())["state"] == "already_requested"
+    assert tick() == {}
+    runner.assert_not_called()
