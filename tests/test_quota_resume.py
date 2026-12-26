@@ -480,3 +480,16 @@ def test_local_resume_rejects_changed_destination(ready):
     with patch.object(box, "node", "gway-004"), pytest.raises(ValueError):
         queue(root)
     assert q.record_for(REF, AT, root) is None
+
+def test_resume_rejects_other_node_and_legacy_eligibility(ready):
+    root,_,box,_,_=ready
+    row=probe._load(root)
+    probe._save(root,{**row,"node":"gway-004"})
+    with pytest.raises(ValueError,match="probe_unavailable"):
+        queue(root)
+    legacy={**row,"schema":1,"claim":{"node":box.node,"token":"e"*32,"kind":"quota_probe",
+                   "identity":coordination.quota_keys(ACCOUNT,row["nonce"])[1]}}
+    legacy.pop("node")
+    probe._save(root,legacy)
+    with pytest.raises(ValueError,match="probe_unavailable"):
+        queue(root)

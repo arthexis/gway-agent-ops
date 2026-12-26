@@ -101,3 +101,32 @@ def test_disabled_and_epoch_fence(setup):
         box.config["epoch"]="c"*32
         return diagnostic()
     assert p.tick(root,reader=change)["outcome"]=="unknown"
+
+@pytest.mark.parametrize("phase",["completed","released"])
+def test_old_scoped_observation_cannot_be_repeated(setup,monkeypatch,phase):
+    from gway_agent_ops import scoped_continuation as scoped
+    root,box=setup
+    root.mkdir(mode=0o700)
+    nonce="7"*64
+    scope={"account":ACCOUNT,"epoch":EPOCH,"node":box.node,"probe_nonce":nonce,
+           "codex_home":str(p.Path("fixture").resolve())}
+    box.config["quota_probe_coordination"]=False
+    monkeypatch.setattr(scoped,"demand",lambda root:scope)
+    p._save(root,{"schema":1,"phase":phase,"nonce":nonce,"account":ACCOUNT,"epoch":EPOCH,
+                  "scope_digest":scoped.digest(scope),"outcome":"eligible",
+                  "observed_at":(p._now()-timedelta(days=1)).isoformat(),
+                  "claim":{"node":box.node,"token":"e"*32,"kind":"quota_probe",
+                           "identity":c.quota_keys(ACCOUNT,nonce)[1]}})
+    reader=Mock()
+    assert p.tick(root,reader=reader)["state"]=="scoped_probe_consumed"
+    reader.assert_not_called()
+    # Even after switching to an unrelated account and back, no retry.
+    box.config["quota_probe_coordination"]=True
+    with monkeypatch.context() as mp:
+        mp.setattr(p,"_current",lambda:({"codex_home":"fixture"},"8"*64))
+        mp.setattr(p,"context_id",lambda **kw:"8"*64)
+        mp.setattr(p,"_demand",lambda root:{"8"*64})
+        assert p.tick(root,reader=lambda **kw:diagnostic())["outcome"]=="eligible"
+    box.config["quota_probe_coordination"]=False
+    assert p.tick(root,reader=reader)["state"]=="scoped_probe_consumed"
+    reader.assert_not_called()

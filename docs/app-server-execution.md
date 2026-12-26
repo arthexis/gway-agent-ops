@@ -360,27 +360,23 @@ all writer entrypoints and members are migrated. No config or rollout here.
 Session journals also pin the Watchtower epoch; changes fail closed. The scheduler separately rotates up to four session records per pass to finish durable close intents or mark acknowledged sessions closed, without granting or renewing work. Closed session references are retained as tombstones.
 
 
-### P3.3b.3 — account-scoped coordinated recovery probe
+### Local account recovery probe
 
-Separate quota_probe mailbox kind, account key domain-separated from the
-private account digest and independent of repository reservations. One
-active claim per account at Watchtower; terminal outcome is eligible,
-denied or unknown, no raw account ID or quota percentages on the wire.
-A terminal result is evidence only and cannot authorize a new Codex turn.
-The node must verify the local runtime account before and after the read,
-both fresh windows and explicit ordinary usage permission. A durable
-started probe without a cleanup receipt remains fenced; never infer
-termination from elapsed time, node loss or a restarted process.
-New claims require explicit quota_probe_coordination configuration.
-No activation, resume or deployment.
+The AgentOps scheduler reads its own policy and pending suspension evidence.
+A local quota_probe_coordination opt-in enables ordinary probes. An exact
+administrator-approved continuation can use its one-shot scope instead.
+No Watchtower permission, mailbox entry or release acknowledgment is needed.
+The account, node, epoch, policy and provider evidence must remain valid.
+A reader with uncertain cleanup cannot run again. Cooldowns and local
+reader exclusion do not serialize separate installations.
 
 
 ### P3.4a — first same-thread quota recovery segment (disabled)
 
 The owner-local quota-resume.enabled file is additionally required, as are
-managed App Server, an active exact Watchtower repository claim, an unchanged
+managed App Server, the original destination acceptance, an unchanged
 implementation issue policy, the original account/CODEX_HOME and enrolled
-checkout, and a centrally acknowledged eligible quota probe after suspension
+checkout, and a locally verified eligible quota probe after suspension
 (max age 120 seconds). The scheduler can queue one fixed transient systemd
 worker under the original repository and capacity locks. Its durable queued
 intent counts against inference capacity and fences stale/manual legacy release;
@@ -481,8 +477,8 @@ exact schema-1 fields are:
   24 hours after at).
 
 Only the exact manually managed eligible initial issue may select the
-scoped runner, subject to ordinary admission and the existing retained
-Watchtower claim. The private dispatch journal pins the complete authority
+scoped runner, subject to ordinary admission and its verified local
+acceptance. The private dispatch journal pins the complete authority
 digest once. No legacy fallback after binding; expiry, changed or missing
 authority fences execution. Only the approved compute receipt and exact
 armed context/watch are accepted. No legacy yield, native questions,
@@ -491,16 +487,9 @@ The resumed turn must be the exact original thread with a new turn ID.
 Existing durable cleanup, reporting, release and uncertain recovery remain
 authoritative. Do not remove the pin or infer successful cleanup on expiry.
 
-With global quota coordination false, the node may request only the
-scope's exact nonce after the terminal watch is observed. The companion
-GWay Remote PR #1026 adds the corresponding central allowlist. Derive its
-issue identity with coordination.keys(issue,at)[1], account partition and
-probe identity with coordination.quota_keys(account,probe_nonce). Match
-the enrolled node and UTC expiry. No new wire shape. The scope-tagged probe
-cannot authorize an unrelated resume. The ordinary account exclusivity,
-cooldowns, fresh quota and exact grant/release checks still apply.
-A revoked or uncertain grant must settle under existing rules, never replay.
-Explicit separate approval is required for central configuration and rollout.
+With ordinary probes disabled, only the exact scoped nonce can be used
+after the terminal producer receipt is observed. Old scoped results cannot
+authorize new work or allow the same one-shot permission to be reused.
 
 Scoped protocol selection requires exactly codex-cli 0.177.3 or 0.177.4; legacy
 runner selection is unchanged. On the development canary, experimental

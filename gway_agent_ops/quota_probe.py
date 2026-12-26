@@ -51,7 +51,7 @@ def _load(root,*,reader=None):
         row=(reader or background._read)(root/FILE)
     except FileNotFoundError:
         return None
-    if (type(row) is not dict or row.get("schema") not in (1,2)
+    if (type(row) is not dict or type(row.get("schema")) is not int or row["schema"] not in (1,2)
             or not c.matches(c.HEX,row.get("account")) or not c.matches(c.HEX,row.get("nonce"))
             or not c.matches(c.TOKEN,row.get("epoch"))
             or ("scope_digest" in row and not c.matches(c.HEX,row["scope_digest"]))
@@ -122,6 +122,17 @@ def _permission(root):
     return (box.node,box.config["epoch"],account,home,scope),ctx
 
 
+def _remember(archive,previous):
+    # An old scoped read consumed its single authorization even when the
+    # original relay did not acknowledge the result. Never export its token.
+    if previous.get("scope_digest"):
+        used=archive/("scope-"+previous["nonce"])
+        if not used.exists() and not used.is_symlink():
+            background._atomic(used,{"scope_digest":previous["scope_digest"]})
+    background._atomic(archive/previous["account"],
+                       {"account":previous["account"],"observed_at":previous["observed_at"]})
+
+
 def tick(root=None,*,reader=read_live_budgets_diagnostic):
     """One local read. A started effect is never retried on uncertain cleanup."""
     from . import scoped_continuation as scoped
@@ -140,12 +151,15 @@ def tick(root=None,*,reader=read_live_budgets_diagnostic):
         # a resume. Archived observations are never used for eligibility.
         archive=root/"quota-observations"
         _private_directory(archive)
-        if previous and previous["phase"] in ("completed","released"):
-            background._atomic(archive/previous["account"],previous)
-        try:
-            last=background._read(archive/account)
-        except FileNotFoundError:
-            last=None
+        if previous and previous["phase"] in ("completed","released") and previous["account"]==account:
+            last=previous
+            if previous.get("scope_digest") and scope and previous["nonce"]==scope["probe_nonce"]:
+                return {"state":"scoped_probe_consumed"}
+        else:
+            try:
+                last=background._read(archive/account)
+            except FileNotFoundError:
+                last=None
         if last:
             if last.get("account")!=account:
                 raise ValueError("quota_probe_account_changed")
@@ -162,6 +176,8 @@ def tick(root=None,*,reader=read_live_budgets_diagnostic):
         current=_permission(root)
         if not current or current[0]!=binding:
             return {"state":"disabled"}
+        if previous and previous["phase"] in ("completed","released"):
+            _remember(archive,previous)
         if scope:
             background._atomic(used,{"scope_digest":row["scope_digest"]})
         _save(root,row)
