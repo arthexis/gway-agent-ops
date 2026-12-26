@@ -121,3 +121,17 @@ def test_preflight_defers_when_new_read_loses_authority(tmp_path):
     args["budget_reader"] = lambda: next(reads)
     assert runtime.tick(**args)["state"] == "deferred"
     assert not calls
+
+def test_only_agentops_publication_pauses_pickup(tmp_path,monkeypatch):
+    import fcntl
+    monkeypatch.setattr(Path,"home",lambda:tmp_path)
+    other=tmp_path/".local/state/maintenance.lock"
+    release=tmp_path/".local/share/gway-agent-ops/.deploy.lock"
+    for path in (other,release):
+        path.parent.mkdir(parents=True)
+        path.touch(mode=0o600)
+    with other.open() as unrelated, release.open() as own:
+        fcntl.flock(unrelated,fcntl.LOCK_EX)
+        assert not runtime._maintenance()
+        fcntl.flock(own,fcntl.LOCK_EX)
+        assert runtime._maintenance()

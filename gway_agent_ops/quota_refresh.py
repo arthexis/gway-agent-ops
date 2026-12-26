@@ -50,42 +50,14 @@ def _shared(path):
 
 @contextmanager
 def _available(home, trace=None):
-    state = home / ".local/state"
     root = home / ".local/share/gway-agent-ops"
     trace = {} if trace is None else trace
     with ExitStack() as locks:
-        # Box hold_selected_owner takes Remote's operator inode first,
-        # then the AgentOps owner scope (including the quota probe lock).
-        for stage, path in (("operator_lock", state / "gway-remote/deploy.lock"),
-                            ("release_lock", root / ".deploy.lock"),
+        for stage, path in (("release_lock", root / ".deploy.lock"),
                             ("probe_lock", root / "dispatch/quota-probe.lock")):
             trace["stage"] = stage
             locks.enter_context(_shared(path))
-        # Optional proposal only. Never initialize a parallel authority.
-        trace["stage"] = "maintenance_lock"
-        optional = state / "maintenance.lock"
-        try:
-            optional.lstat()
-        except FileNotFoundError:
-            pass
-        else:
-            locks.enter_context(_shared(optional))
-        # A crashed reservation can outlive its flock. Never read its token.
-        trace["stage"] = "reservation"
-        reservation = state / "gway-box-owner-reservation"
-        if reservation.resolve() != reservation:
-            raise ValueError("unsafe reservation path")
-        for marker in (reservation / "active.json", state / "maintenance.uncertain"):
-            try:
-                marker.lstat()
-            except FileNotFoundError:
-                continue
-            raise MaintenancePending("maintenance uncertain")
         yield
-
-
-class MaintenancePending(ValueError):
-    pass
 
 
 class SandboxUnavailable(ValueError):
@@ -219,8 +191,6 @@ def tick(trace=None):
         return _tick(home, trace)
     except BlockingIOError:
         trace["reason"] = "busy"
-    except MaintenancePending:
-        trace["reason"] = "maintenance"
     except quota_owner.IdentityUnavailable as exc:
         trace.update(stage="reader_identity", reason=_known(
             exc.args[0], {"missing", "unsafe", "account_mismatch"}, "invalid"))
@@ -260,7 +230,7 @@ def main():
                 pass
     if outcome in ("fresh", "published", "backoff", "pressure"):
         return 0
-    if outcome == "deferred" and trace["reason"] in ("busy", "maintenance"):
+    if outcome == "deferred" and trace["reason"] == "busy":
         return 0
     return 75
 

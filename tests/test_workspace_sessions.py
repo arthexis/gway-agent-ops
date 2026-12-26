@@ -257,3 +257,21 @@ def test_checkout_session_without_relay(native):
     assert s.close(SID,root=root)["state"]=="closed"
     assert not path.exists() and not r.present(root,REF)
     assert not box.snapshot()
+
+def test_interrupted_legacy_open_binds_route_before_writer(native):
+    _,root,box=native
+    background._atomic(root/"workspace-sessions-enabled.json",
+                       {"schema":1,"repositories":[REPO]})
+    with patch.object(d,"_new_binding",return_value={}), patch.object(d,"request",side_effect=OSError):
+        with pytest.raises(OSError):
+            open_(root)
+    path=root/"workspace-sessions"/(SID+".json")
+    before=s._read(path)
+    assert "local_node" not in before
+    assert open_(root)["scope"]=="checkout"
+    assert s._read(path)["token"]==before["token"]
+    assert s.status(SID,root=root)["scope"]=="checkout"
+    background._atomic(path,before)
+    with pytest.raises(ValueError,match="route_conflict"):
+        open_(root)
+    assert not box.snapshot()
