@@ -74,28 +74,17 @@ admission locks are deliberately unchanged until independent invocation
 workspaces are implemented and accepted. A legacy central coordinator can
 still defer distinct identities, so coordinate rollout with Watchtower.
 
-## Opt-in destination-owned admission for explicit MCP sends
+## Destination-owned dispatch
 
-The root-owned coordination configuration may set the optional boolean
-`explicit_mcp_local_admission` on the selected destination. Omitted or false
-preserves the existing grant flow. The setting applies only to the existing
-authenticated AgentOps MCP `submit` entry point on that destination, not CLI,
-Android's separate submission adapter, automatic pickup, scheduled work, or
-continuation. There is no request argument that selects this policy.
+Ordinary CLI, automatic and explicit MCP submissions use local workspace,
+capacity, trust and execution checks. Explicit MCP requests enter the
+destination queue by default. A root policy explicitly disabling local MCP
+admission remains effective. Existing grants keep their original route.
+Worker acceptance rechecks the destination, epoch, workspace and exact
+identity. Never fail over automatically to another destination.
 
-In node-local mode the provider records the authorized `(issue, at)` and
-returns `awaiting_dispatch` with `admission_owner: node`. The existing native
-tick rechecks issue trust, maintenance, quota, local capacity and workspace
-locks before recording a launch fence and starting a worker. It never creates
-a Watchtower grant for this path. A local read of the old mailbox checks exact
-identity ownership; any prior row or unavailable migration evidence fails
-closed. Existing centrally owned requests continue on their original path.
-
-Retry only against the same destination, issue and timestamp. A different
-destination has independent receipts and is not an automatic failover path.
-The worker still validates the local launch fence, policy, node, epoch,
-workspace and exact identity. Cancel/expiry of a queued local request does not
-release a central lease. Repository/workspace locks on the same node and
-existing physical-resource controls are unchanged. The managed App Server backend still needs central claims for native external
-receipts and quota resumption. While it is enabled, new sends use the existing
-coordinated path; already-local queued sends remain fenced. No configuration change or production rollout is part of this PR.
+Managed App Server suspension, scoped continuation, coordinated quota probes
+and external repository writers still require compatible claim settlement.
+These paths cannot infer a successful effect from an absent receipt. Drain
+old workers before upgrading. A node-local invocation has no global replay
+or mutual exclusion guarantee across destinations.

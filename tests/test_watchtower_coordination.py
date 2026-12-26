@@ -19,7 +19,7 @@ CONFIG={"schema":1,"epoch":"a"*32,"members":["gway-001","gway-004"],
 
 @pytest.fixture
 def mailbox(tmp_path,monkeypatch):
-    box=c.Mailbox(tmp_path,CONFIG,node="gway-001")
+    box=c.Mailbox(tmp_path,{**CONFIG,"external_repository_leases":True},node="gway-001")
     monkeypatch.setattr(c,"configured",lambda root=c.DEFAULT_STATE:box)
     return box
 
@@ -172,7 +172,7 @@ def test_coordination_configuration_is_outside_provider_manifest_directory():
     assert c.CONFIG.name == "coordination.json"
     assert c.CANARY_CONFIG.name == "coordination-canary.json"
 
-def test_issue_claims_are_stable_across_nodes_and_request_times(tmp_path):
+def test_isolated_workspaces_do_not_request_remote_issue_exclusivity(tmp_path):
     config = {**CONFIG, "issue_reservations": True}
     first = c.Mailbox(tmp_path / "a", config, node="gway-001")
     second = c.Mailbox(tmp_path / "b", config, node="gway-004")
@@ -182,10 +182,10 @@ def test_issue_claims_are_stable_across_nodes_and_request_times(tmp_path):
     a, = first.snapshot()
     same, other = second.snapshot()
     assert a["repo"] == same["repo"] == other["repo"]
-    assert a["issue_key"] == same["issue_key"] != other["issue_key"]
+    assert all("issue_key" not in row for row in (a, same, other))
     assert a["identity"] != same["identity"]
     with pytest.raises(c.CoordinationError):
-        first.apply([{**a, "issue_key": other["issue_key"], "state":"reserved"}])
+        first.apply([{**a, "issue_key": c.issue_key(REF), "state":"reserved"}])
     first.apply([{**a, "state":"reserved"}])
     first.terminal(REF, AT, first.reserve(REF, AT))
     assert first.snapshot() == [{**a, "state":"terminal"}]
@@ -198,3 +198,13 @@ def test_existing_unscoped_intent_is_not_rewritten(tmp_path):
     a, = old.snapshot()
     new = c.Mailbox(tmp_path, {**CONFIG, "issue_reservations":True}, node="gway-001")
     assert new.snapshot() == [a]
+
+def test_direct_local_worker_without_mailbox_grant(tmp_path, monkeypatch):
+    box = c.Mailbox(tmp_path, {**CONFIG, "issue_reservations": True}, node="gway-001")
+    monkeypatch.setattr(c, "configured", lambda root: box)
+    monkeypatch.setattr("gway_agent_ops.managed_app_server.enabled", lambda: False)
+    with patch("gway_agent_ops.capacity.issue_mode", return_value=True), \
+         patch.object(box, "reserve", side_effect=AssertionError("unexpected grant")):
+        with admission(REF, AT, state_dir=tmp_path) as accepted:
+            assert "coordination_claim" not in accepted
+        assert box.snapshot() == []

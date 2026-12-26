@@ -61,8 +61,8 @@ def writer_record_present(root: Path, ref: str) -> bool:
 
 
 def issue_mode() -> bool:
-    from .coordination import issue_reservations_enabled
-    return issue_reservations_enabled()
+    from .coordination import isolated_issue_workspaces
+    return isolated_issue_workspaces()
 
 
 def same_scope(left: str, right: str, *, issue_scoped: bool) -> bool:

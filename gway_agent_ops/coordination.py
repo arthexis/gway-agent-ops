@@ -54,7 +54,7 @@ def issue_key(ref):
     return hashlib.sha256(("gway-issue-reservation-v1\n"+ref.casefold()).encode()).hexdigest()
 
 
-def issue_reservations_enabled():
+def isolated_issue_workspaces():
     config = load_config()
     return bool(config and config.get("issue_reservations") is True)
 
@@ -190,10 +190,10 @@ class Mailbox:
             require(db.execute("SELECT count(*) FROM intents").fetchone()[0] +
                     db.execute("SELECT count(*) FROM external_intents").fetchone()[0]<MAX_HISTORY)
             require(db.execute("SELECT 1 FROM external_intents WHERE identity=?", (identity,)).fetchone() is None)
-            scope = issue_key(ref) if self.config.get("issue_reservations") is True else None
-            db.execute("INSERT INTO intents(identity,repo,token,node,state,ref,at,issue_key) "
-                       "VALUES (?,?,?,?,'pending',?,?,?)",
-                       (identity,repo,secrets.token_hex(16),self.node,ref,at,scope))
+            # Preserve old labels for settlement, never request new issue exclusivity.
+            db.execute("INSERT INTO intents(identity,repo,token,node,state,ref,at) "
+                       "VALUES (?,?,?,?,'pending',?,?)",
+                       (identity,repo,secrets.token_hex(16),self.node,ref,at))
         return "pending", None
 
     def verify(self,ref,at,claim):
@@ -417,6 +417,22 @@ def configured(root=DEFAULT_STATE):
     return Mailbox(root,config)
 
 
+def independent_dispatch(box):
+    """Ordinary invocations need only local workspace and launch authority."""
+    from .managed_app_server import enabled
+    return (box is not None and not enabled()
+            and not box.config.get("external_repository_leases", False)
+            and not box.config.get("quota_probe_coordination", False))
+
+
+def local_invocation(box, ref, at):
+    if not independent_dispatch(box):
+        return False
+    # An old exact invocation must finish on its original route.
+    state, _ = box.submission(ref, at, create=False, exact_ref=True)
+    return state == "absent"
+
+
 def reserve_submission(ref,at,*,root):
     box=configured(root)
     if box is None:
@@ -447,11 +463,25 @@ def reserve_admission(ref,at,*,marker,allow_local=True):
             require(_local_mailbox(marker.parent.parent, record) is not None)
             return None
         box=configured(marker.parent.parent)
+        if record.get("coordination_mode") == "local-worker":
+            from .submission_states import EXPLICIT
+            require(allow_local and claim is None and box is not None
+                    and (record.get("source"), record.get("trigger")) not in EXPLICIT
+                    and record.get("actor_uid") == os.getuid()
+                    and record.get("coordination_node") == box.node
+                    and record.get("coordination_epoch") == box.config["epoch"]
+                    and record.get("workspace") == os.environ.get("GWAY_AGENT_WORKSPACE_ROOT", "")
+                    and record["state"] in ("requested", "launch_unconfirmed")
+                    and timestamp(record["launch_attempted_at"]) == record["launch_attempted_at"]
+                    and local_invocation(box, ref, at))
+            return None
         if box is None:
             require(claim is None)
             return None
         box.verify(ref,at,claim)
         return claim
+    if allow_local and local_invocation(configured(marker.parent.parent), ref, at):
+        return None
     return reserve_submission(ref,at,root=marker.parent.parent)
 
 

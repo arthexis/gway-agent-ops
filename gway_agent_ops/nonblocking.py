@@ -158,12 +158,8 @@ def _bound_mailbox(root, record):
 
 
 def _local_mode(box):
-    from .managed_app_server import enabled as app_server_enabled
-
-    # The managed backend can suspend an invocation whose resumption still
-    # requires a central claim. Do not create an unrecoverable local wait.
-    return (box is not None and box.config.get("explicit_mcp_local_admission") is True
-            and not app_server_enabled())
+    from .coordination import independent_dispatch
+    return independent_dispatch(box) and box.config.get("explicit_mcp_local_admission", True)
 
 
 def _local_mailbox(root, record):
@@ -347,6 +343,19 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
                 # Durable authorization precedes any coordinator-visible intent.
                 _write(marker, request_record)
                 return _outcome(_refresh_explicit(root, marker, request_record)[0])
+        if (source, trigger) not in EXPLICIT:
+            from .coordination import local_invocation
+            destination = configured(root)
+            if local_invocation(destination, ref, at):
+                if _case_variant_owned(root, ref, at):
+                    return {"issue": ref, "at": at, "state": "already_requested"}
+                request_record.update(coordination_mode="local-worker", actor_uid=os.getuid(),
+                                      coordination_node=destination.node,
+                                      coordination_epoch=destination.config["epoch"],
+                                      workspace=os.environ.get("GWAY_AGENT_WORKSPACE_ROOT", ""),
+                                      launch_attempted_at=timestamp())
+                _write(marker, request_record)
+                return _launch(ref, at, digest, executable, marker, request_record, runner)
         try:
             claim = reserve_submission(ref, at, root=root)
         except Busy:

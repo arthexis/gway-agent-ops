@@ -25,7 +25,7 @@ CONFIG = {"schema": 1, "epoch": "1" * 32, "members": ["gway-001", "gway-004"],
 def lab(tmp_path, monkeypatch):
     def box():
         # Reopen SQLite on every call, including after simulated interruptions.
-        return coordination.Mailbox(tmp_path, CONFIG, node="gway-001")
+        return coordination.Mailbox(tmp_path, {**CONFIG, "explicit_mcp_local_admission": False}, node="gway-001")
 
     monkeypatch.setattr(coordination, "configured", lambda root: box())
     monkeypatch.setattr(nonblocking, "timestamp", lambda value=None: timestamp(value or NOW.isoformat()))
@@ -355,12 +355,28 @@ def test_managed_app_server_stays_coordinated(lab, on_node, monkeypatch):
     runner.assert_not_called()
 
 
-def test_local_policy_never_enables_central_cli_bypass(lab, on_node):
+def test_default_mcp_dispatch_without_reservation(lab, on_node):
+    root, _, runner, submit, tick, _ = lab
+    del on_node["explicit_mcp_local_admission"]
+    assert submit()["state"] == "awaiting_dispatch"
+    assert tick()["processed"][0]["state"] == "requested"
+    runner.assert_called_once()
+    assert coordination.configured(root).snapshot() == []
+
+
+def test_cli_uses_destination_launch_and_rechecks_epoch(lab, on_node):
     root, _, runner, _, _, _ = lab
     result = nonblocking.submit(REF, AT, state_dir=root, runner=runner)
-    assert result["state"] == "busy"
-    assert len(coordination.configured(root).snapshot()) == 1
-    runner.assert_not_called()
+    assert result["state"] == "requested"
+    runner.assert_called_once()
+    epoch = on_node["epoch"]
+    on_node["epoch"] = "2" * 32
+    with pytest.raises(coordination.CoordinationError), admission(REF, AT, state_dir=root):
+        pytest.fail("changed node policy")
+    on_node["epoch"] = epoch
+    with admission(REF, AT, state_dir=root) as receipt:
+        assert "coordination_claim" not in receipt
+    assert coordination.configured(root).snapshot() == []
 
 
 def test_two_destinations_admit_distinct_issues_in_same_repo(lab, on_node, monkeypatch):

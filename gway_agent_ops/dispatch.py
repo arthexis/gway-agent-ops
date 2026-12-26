@@ -155,8 +155,6 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
                 from .reporting import _key
                 marker = requests / (_key(issue, at) + ".json")
                 claim = reserve_admission(issue, at, marker=marker, allow_local=allow_local)
-                if scoped and claim is None:
-                    raise Busy("issue reservation requires Watchtower coordination")
                 record = {"issue": issue, "at": at, "accepted_at": timestamp()}
                 if claim is not None:
                     record["coordination_claim"] = claim
