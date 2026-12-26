@@ -18,6 +18,11 @@
     path: "{{ agentops_manifest_path }}"
     state: absent
   when: not (existing_manifest.stat.exists | default(false))
+- name: Check restored publication against this attempt's original bytes
+  ansible.builtin.import_tasks: publication-effect.yml
+  vars:
+    publication_phase: rolled-back
+    publication_nonce: "{{ publication_attempt }}"
 - name: Fail closed after rollback
   ansible.builtin.fail:
     msg: AgentOps MCP publication failed; previous manifest restored
