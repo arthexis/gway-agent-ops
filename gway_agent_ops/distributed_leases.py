@@ -1,7 +1,7 @@
-"""Staged trusted adapter for external Watchtower claims.
+"""Checkout-local writer admission with settlement for existing Watchtower claims.
 
 The caller supplies a stable secret before any request. No secret is stored
-or echoed. One per-repo journal fences admission until release acknowledgement.
+or echoed. One per-repo journal fences admission until checkout parking completes.
 All transitions run under the submission gate and canonical repository flock.
 CLI routing requires explicit migration activation; no default enablement.
 """
@@ -68,7 +68,9 @@ def _drop(path):
 
 def _box(root, row=None, *, create=False):
     box = coordination.configured(root)
-    if box is None or (row is not None and row["epoch"] != box.config["epoch"]):
+    if box is None or (row is not None and (
+            row["epoch"] != box.config["epoch"] or row.get("local_node", box.node) != box.node
+            or ("local_node" in row and "claim" in row))):
         raise ValueError("distributed_lease_epoch_unavailable")
     if create:
         marker = Path(root) / "repository-leases-enabled.json"
@@ -91,8 +93,18 @@ def _locked(root, repository):
             yield shared
 
 
-def _view(repository, state, **extra):
-    return {"resource":"repo:"+repository,"state":state,"scope":"watchtower",**extra}
+def _new_binding(box):
+    return {"local_node": box.node}
+
+
+def _verify(box, repository, row):
+    # _box has checked the destination and epoch under the repository lock.
+    if "local_node" not in row:
+        box.external_verify(repository, row["digest"], row["claim"])
+
+
+def _view(repository, state, row=None, **extra):
+    return {"resource":"repo:"+repository,"state":state,"scope":"checkout" if row and "local_node" in row else "watchtower",**extra}
 
 
 def _identity(row, token):
@@ -129,12 +141,13 @@ def request(root, repository, *, owner, ttl, token):
             _available(root, repository)
             if shared._read("repo:"+repository) is not None:
                 raise ValueError("distributed_lease_local_conflict")
-            if box.external_submission(repository,digest,create=False)[0] != "absent":
+            if (box.external_submission(repository,digest,create=False)[0] != "absent"
+                    or recovery.binding(root,repository,digest) is not None):
                 raise ValueError("distributed_lease_identity_retired")
             snapshot = recovery.candidate(repository)
             if snapshot is None:
                 raise ValueError("distributed_lease_workspace_unbound")
-            row = {"schema":1,"repository":repository,"digest":digest,
+            row = {**_new_binding(box),"schema":1,"repository":repository,"digest":digest,
                    "epoch":box.config["epoch"],"owner":owner,"ttl":ttl,
                    "request_clock":clock,"snapshot":snapshot,"phase":"requested"}
             _save(root, repository, row)
@@ -144,28 +157,30 @@ def request(root, repository, *, owner, ttl, token):
         if row["phase"] in ("cancelled","retiring"):
             raise ValueError("distributed_lease_retiring")
         if row["phase"] == "active":
-            claim = row["claim"]
-            box.external_verify(repository,digest,claim)
+            _verify(box, repository, row)
             lease = _local(shared,repository,row)
             _bound(root,repository,row)
             if lease is None:
                 raise ValueError("distributed_lease_local_missing")
-            return _view(repository,shared._state(lease))
+            return _view(repository,shared._state(lease),row)
         if row["phase"] == "requested" and shared._state(row["request_clock"]) != "reserved":
             raise ValueError("distributed_lease_request_expired")
-        state, claim = box.external_submission(repository,digest)
-        if state != "reserved":
-            if row["phase"] != "requested":
-                raise ValueError("distributed_lease_grant_unconfirmed")
-            return _view(repository,state)
+        if "local_node" not in row:
+            state, claim = box.external_submission(repository,digest)
+            if state != "reserved":
+                if row["phase"] != "requested":
+                    raise ValueError("distributed_lease_grant_unconfirmed")
+                return _view(repository,state)
+            if row["phase"] == "requested":
+                row = {**row, "claim": claim}
         _available(root,repository)
         if row["phase"] == "requested":
             if recovery.candidate(repository) != row["snapshot"]:
                 raise ValueError("distributed_lease_checkout_changed")
-            row = {**row,"phase":"issuing","claim":claim,"lease":{
+            row = {**row,"phase":"issuing","lease":{
                 "schema":1,"resource":"repo:"+repository,"owner":owner,"digest":digest,**clock}}
             _save(root,repository,row)
-        box.external_verify(repository,digest,row["claim"])
+        _verify(box, repository, row)
         if shared._state(row["lease"]) != "reserved":
             raise ValueError("distributed_lease_issue_expired")
         if recovery.candidate(repository) != row["snapshot"]:
@@ -182,17 +197,17 @@ def request(root, repository, *, owner, ttl, token):
         elif local != row["lease"]:
             raise ValueError("distributed_lease_local_conflict")
         _save(root,repository,{**row,"phase":"active"})
-        return _view(repository,"reserved")
+        return _view(repository,"reserved",row)
 
 
 def authorize_locked(root, repository, token, checkout, shared):
-    """Writer already holds both locks; verify the central and local identity."""
+    """Writer already holds both locks; verify the original admission route."""
     row = _load(root,repository)
     if row is None or row["phase"] != "active":
         raise ValueError("distributed_lease_not_active")
     _identity(row,token)
     box = _box(root,row,create=True)
-    box.external_verify(repository,row["digest"],row["claim"])
+    _verify(box, repository, row)
     _bound(root,repository,row)
     shared.authorize_locked("repo:"+repository,token=token)
     recovery.authorize_checkout(root,repository,row["digest"],checkout)
@@ -205,7 +220,7 @@ def renew(root, repository, *, token, ttl):
         if row is None or row["phase"] != "active":
             raise ValueError("distributed_lease_not_active")
         _identity(row,token)
-        _box(root,row,create=True).external_verify(repository,row["digest"],row["claim"])
+        _verify(_box(root,row,create=True), repository, row)
         _available(root,repository)
         _bound(root,repository,row)
         if recovery.candidate(repository) != row["snapshot"]:
@@ -215,11 +230,11 @@ def renew(root, repository, *, token, ttl):
             raise ValueError("distributed_lease_not_live")
         from .repository_leases import path_for as lease_path
         _atomic(lease_path(root,repository),{**lease,**shared._ttl(ttl)})
-        return _view(repository,"reserved")
+        return _view(repository,"reserved",row)
 
 
 def retire(root, repository, *, token=None):
-    """Cancel pending work or park granted work; finish only after central ack.
+    """Cancel pending work or park granted work; legacy grants also require central ack.
 
     Automatic retirement requires same-boot expiry. Explicit owner cancellation
     also parks a granted checkout, even if the lease is not expired.
@@ -233,12 +248,13 @@ def retire(root, repository, *, token=None):
             _identity(row,token)
         box = _box(root,row)
         digest = row["digest"]
-        state,claim = box.external_submission(repository,digest,create=False)
+        if "local_node" not in row:
+            state,claim = box.external_submission(repository,digest,create=False)
         local = _local(shared,repository,row)
         if row["phase"] not in ("cancelled","retiring"):
             clock = local or row.get("lease") or row["request_clock"]
             if token is None and shared._state(clock) != "expired":
-                return _view(repository,"reconcile_required" if shared._state(clock)=="reconcile_required" else "reserved")
+                return _view(repository,"reconcile_required" if shared._state(clock)=="reconcile_required" else "reserved",row)
             _available(root,repository)
             if row["phase"] == "requested":
                 if local is not None:
@@ -246,7 +262,7 @@ def retire(root, repository, *, token=None):
                 row = {**row,"phase":"cancelled"}
                 _save(root,repository,row)
             else:
-                box.external_verify(repository,digest,row["claim"])
+                _verify(box, repository, row)
                 if local is not None:
                     _bound(root,repository,row)
                 # Issuing may have crashed before local publication; preserve
@@ -259,16 +275,19 @@ def retire(root, repository, *, token=None):
         if row["phase"] == "cancelled":
             if local is not None:
                 raise ValueError("distributed_lease_local_conflict")
-            if state == "absent":
+            if "local_node" in row or state == "absent":
                 # Durable cancellation before mailbox creation is safe.
                 _drop(path_for(root,repository))
-                return _view(repository,"released")
+                return _view(repository,"released",row)
             if state in ("pending","contended"):
                 return _view(repository,"cancelling")
         else:
             if local is not None:
                 from .repository_leases import path_for as lease_path
                 _drop(lease_path(root,repository))
+            if "local_node" in row:
+                _drop(path_for(root,repository))
+                return _view(repository,"released",row)
             if state == "absent" or state == "replayed":
                 raise ValueError("distributed_lease_grant_unconfirmed")
         if state == "reserved":
@@ -280,7 +299,7 @@ def retire(root, repository, *, token=None):
             return _view(repository,"release_pending")
         if state == "released" or (state == "replayed" and row["phase"] == "cancelled"):
             _drop(path_for(root,repository))
-            return _view(repository,"released")
+            return _view(repository,"released",row)
         raise ValueError("distributed_lease_grant_unconfirmed")
 
 
@@ -301,7 +320,7 @@ def _project_state(repository, row, shared, local, state):
         result = "grant_pending_publication"
     else:
         result = state if state in ("pending", "contended") else "pending"
-    return {**_view(repository, result), "repository": repository, "owner": row["owner"]}
+    return {**_view(repository, result,row), "repository": repository, "owner": row["owner"]}
 
 
 def project(root, repository):
@@ -317,7 +336,10 @@ def project(root, repository):
                 return _view(repository, "absent")
             box = _box(root, row)
             local = _local(shared, repository, row)
-            state, _ = box.external_submission(repository, row["digest"], create=False)
+            if "local_node" in row:
+                state = shared._state(local) if local else "absent"
+            else:
+                state, _ = box.external_submission(repository, row["digest"], create=False)
             return _project_state(repository, row, shared, local, state)
     except Busy:
         return {**_view(repository, "locked"), "repository": repository}
@@ -359,7 +381,10 @@ def project_session(root, repository, *, epoch, digest):
                 raise ValueError("workspace_session_identity_conflict")
             box = _box(root, row)
             local = _readonly_local(shared, repository, row)
-            state = box.read_external_state(repository, digest)
+            if "local_node" in row:
+                state = shared._state(local) if local else "absent"
+            else:
+                state = box.read_external_state(repository, digest)
             return _project_state(repository, row, shared, local, state)
     except BlockingIOError:
         return {**_view(repository, "locked"), "repository": repository}

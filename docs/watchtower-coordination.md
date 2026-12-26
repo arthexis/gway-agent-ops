@@ -1,3 +1,13 @@
+## Checkout writers
+
+Enabling external writers no longer routes ordinary dispatch through a
+Watchtower grant. New writer sessions bind to a single destination, epoch,
+secret and checkout snapshot. The allowlist, repository lock, live-token
+checks and parking before release still apply. Existing distributed journals
+finish via their original authority. Drain them before switching versions.
+Use independent working directories per node. Sharing a checkout between
+nodes with separate state directories is unsupported.
+
 # Legacy Watchtower reservation mailbox
 
 This is a compatibility inventory for existing deployments. The target

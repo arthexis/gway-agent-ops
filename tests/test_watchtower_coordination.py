@@ -31,6 +31,7 @@ def grant(box):
 
 
 def test_prelaunch_requires_grant_and_keeps_trace(mailbox):
+    mailbox.reserve(REF,AT)  # Existing intent must finish via its original route.
     root=mailbox.root
     runner=Mock(return_value=Mock(returncode=0))
     with patch("gway_agent_ops.nonblocking.resolve",return_value={"labels":[]}), \
@@ -57,6 +58,7 @@ def test_prelaunch_requires_grant_and_keeps_trace(mailbox):
 
 
 def test_direct_worker_requires_same_fence(mailbox):
+    mailbox.reserve(REF,AT)
     with pytest.raises(Busy):
         with admission(REF,AT,state_dir=mailbox.root):
             pytest.fail("ungranted worker")

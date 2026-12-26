@@ -5,7 +5,7 @@ import pytest
 
 from gway_agent_ops import workspace_sessions as s, distributed_leases as d
 from gway_agent_ops import background, repository_leases as r, mcp_stdio
-from test_distributed_leases import fixture, managed, decision, REPO, REF
+from test_distributed_leases import native, fixture, managed, decision, REPO, REF
 
 SID="1"*32
 
@@ -244,3 +244,16 @@ def test_status_refuses_wal_without_creating_sidecars(enabled):
     with pytest.raises(ValueError, match="coordination_unavailable"):
         s.status(SID, root=root)
     assert not any(p.exists() for p in sidecars)
+
+def test_checkout_session_without_relay(native):
+    path,root,box=native
+    background._atomic(root/"workspace-sessions-enabled.json",
+                       {"schema":1,"repositories":[REPO]})
+    assert open_(root)["scope"]=="checkout"
+    assert s.status(SID,root=root)["state"]=="reserved"
+    assert s.run(SID,[sys.executable,"-c","open('session.txt','w').write('ok')"],root=root)==0
+    assert (path/"session.txt").read_text()=="ok"
+    assert s.renew(SID,ttl=120,root=root)["state"]=="reserved"
+    assert s.close(SID,root=root)["state"]=="closed"
+    assert not path.exists() and not r.present(root,REF)
+    assert not box.snapshot()

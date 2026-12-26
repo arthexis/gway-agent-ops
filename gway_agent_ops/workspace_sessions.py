@@ -67,7 +67,7 @@ def _read(path,*,reader=None):
 
 def _view(row,state):
     return {"session_id":row["id"],"repository":row["repository"],"state":state,
-            "scope":"watchtower"}
+            "scope":"checkout" if "local_node" in row else "watchtower"}
 
 
 def _journal(root,row,*,readonly=False):
@@ -82,6 +82,8 @@ def _journal(root,row,*,readonly=False):
 
 def _retired(root,row,*,readonly=False):
     box=d._box(root,row)
+    if "local_node" in row:
+        return row["phase"] in ("attached","closing","closed")
     nonce=d._digest(row["token"])
     if readonly:
         state=box.read_external_state(row["repository"],nonce)
@@ -106,7 +108,7 @@ def open_session(session_id,repository,*,ttl=1800,root=None):
         else:
             if sum(1 for _ in path.parent.glob("*.json"))>=MAX_SESSIONS:
                 raise ValueError("workspace_session_history_full")
-            row={"schema":1,"id":session_id,"repository":repo,"ttl":ttl,
+            row={**d._new_binding(box),"schema":1,"id":session_id,"repository":repo,"ttl":ttl,
                  "token":secrets.token_hex(32),"phase":"opening","epoch":box.config["epoch"]}
             background._atomic(path,row)
         journal=_journal(root,row)

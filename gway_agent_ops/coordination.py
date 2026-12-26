@@ -419,7 +419,7 @@ def configured(root=DEFAULT_STATE):
 
 def independent_dispatch(box):
     """Ordinary invocations need only local workspace and launch authority."""
-    return box is not None and not box.config.get("external_repository_leases", False)
+    return box is not None
 
 
 def verify_acceptance(box, ref, at, accepted):
