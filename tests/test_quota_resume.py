@@ -29,6 +29,7 @@ def ready(managed,monkeypatch,request):
     if getattr(request, "param", None) != "local":
         box.submission(REF,AT)
         box.apply([{**box.snapshot()[0],"state":"reserved"}])
+    root.mkdir(mode=0o700, exist_ok=True)
     home=root/"codex"
     home.mkdir(mode=0o700)
     (home / "config.toml").write_text('approval_policy = "never"\n')
