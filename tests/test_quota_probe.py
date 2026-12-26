@@ -160,3 +160,21 @@ def test_install_retires_only_inactive_probe_exchange(setup,phase):
     assert reader.call_count==int(phase=="requested")
     if phase=="completed":
         assert (root/"quota-observations"/("scope-"+nonce)).is_file()
+
+@pytest.mark.parametrize("state",["terminal","released"])
+def test_install_after_confirmed_probe_cancelled_before_read(setup,state):
+    from gway_agent_ops.upgrade_dispatch import cut_pending
+    root,box=setup
+    nonce="6"*64
+    account,identity=c.quota_keys(ACCOUNT,nonce)
+    with box.tx() as db:
+        db.execute("INSERT INTO quota_intents VALUES (?,?,?,?,?,?)",
+                   (identity,account,"8"*32,box.node,state,"unknown"))
+    p._save(root,{"schema":1,"account":ACCOUNT,"epoch":EPOCH,"nonce":nonce,"phase":"requested"})
+    cut_pending(root,home=root)
+    assert p._load(root) is None
+    with box.tx() as db:
+        assert not db.execute("SELECT 1 FROM quota_intents").fetchone()
+    reader=Mock(return_value=diagnostic())
+    assert p.tick(root,reader=reader)["outcome"]=="eligible"
+    reader.assert_called_once()

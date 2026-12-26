@@ -163,7 +163,9 @@ def cut_legacy_probe(root, box):
             if old:
                 c.require(old["node"]==box.node and old["repo"]==account)
                 if row["phase"]=="requested":
-                    c.require(old["state"] in ("pending","reserved","replayed") or old["outcome"]=="withdraw")
+                    c.require(old["state"] in ("pending","reserved","replayed") or
+                              (old["state"] in ("terminal","released")
+                               and old["outcome"] in ("withdraw","unknown")))
                 else:
                     c.require(row["claim"]["node"]==box.node and row["claim"]["token"]==old["token"])
                 db.execute("DELETE FROM intent_contention WHERE identity=?",(identity,))
