@@ -10,7 +10,7 @@ import stat
 import time
 import tempfile
 
-from . import pickup_budget, quota_display
+from . import pickup_budget, quota_display, quota_owner
 from .app_server_transport import DIAGNOSTIC_REASONS
 from .adaptive_budget import context_id
 from .quota_pacing import MAX_AGE_SECONDS
@@ -111,12 +111,20 @@ def _context(home):
     original = Path(context["codex_home"])
     if original != home / ".local/share/gway-agent-ops/codex-home":
         raise SandboxUnavailable("canonical adopted runtime required")
-    for name in ("auth.json", "config.toml"):
+    mode = os.environ.get(quota_owner.MODE, "adopted")
+    if mode not in ("adopted", "owner"):
+        raise quota_owner.IdentityUnavailable("invalid")
+    selected = quota_owner.owner_path(home, os.environ) if mode == "owner" else original
+    for name, source in (("auth.json", selected), ("config.toml", original)):
         target = scratch / name
         if (not stat.S_ISREG(target.lstat().st_mode)
                 or not os.statvfs(target).f_flag & os.ST_RDONLY
-                or not target.samefile(original / name)):
+                or not target.samefile(source / name)):
             raise SandboxUnavailable("read-only runtime binding required")
+    if mode == "owner":
+        # Verify the actual read-only mount, not just a pathname before launch.
+        # Keep the original partition for RPC matching and display publication.
+        quota_owner.require_match(original, scratch)
     env = dict(context["environment"], CODEX_HOME=str(scratch), HOME=str(scratch), TMPDIR=str(scratch),
                XDG_CACHE_HOME=str(scratch), CODEX_SQLITE_HOME=str(scratch))
     return dict(context, environment=env)
@@ -213,6 +221,9 @@ def tick(trace=None):
         trace["reason"] = "busy"
     except MaintenancePending:
         trace["reason"] = "maintenance"
+    except quota_owner.IdentityUnavailable as exc:
+        trace.update(stage="reader_identity", reason=_known(
+            exc.args[0], {"missing", "unsafe", "account_mismatch"}, "invalid"))
     except SandboxUnavailable:
         trace.update(stage="sandbox", reason="unsafe")
     except FileNotFoundError:

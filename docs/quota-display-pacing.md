@@ -118,3 +118,35 @@ For acceptance, retain the user manager's unit reference during the test
 and verify actual execution, sandbox, cleanup and normal status separately.
 Do not treat a successful systemd job or an unloaded unit's default fields
 as proof. Keep the timer disabled if live verification is incomplete.
+
+
+### Optional owner identity for the display reader only
+
+Default mode is adopted. A bare CODEX_HOME in the manager environment does
+not select an account. The service uses its original adopted bindings unless
+GWAY_AGENT_QUOTA_IDENTITY=owner is explicitly set. In owner mode require an
+absolute canonical CODEX_HOME below the verified user's home. The directory
+must be private, with owned non-symlink parents protected from other writers.
+The account partition must match the existing AgentOps partition. A missing
+variable, invalid mode, mismatched account or conflicting mount defers without
+fallback. Check reader_identity or sandbox in the private diagnostic receipt.
+
+After approval, with the timer stopped and no competing maintenance, use the
+installation owner's explicitly authorized CODEX_HOME from their environment.
+Do not source shell files or import a login environment into systemd. Run
+`~/.local/share/gway-agent-ops/current/bin/python -IB -m gway_agent_ops.quota_owner --print-dropin`
+and only on success install the rendered text in a new owner-only 0600
+`~/.config/systemd/user/gway-agent-ops-quota-display.service.d/50-owner.conf`.
+Reject other overrides. This captures the approved variable's value for
+the service even if the user manager lacks the interactive environment.
+Re-render on a path change. Verify the effective pair, reload the user
+manager and repeat the authorized smoke procedure above before activation.
+To revert, stop the display timer and service, remove only that drop-in,
+reload and confirm the original bindings.
+
+The selected authentication file is mounted read-only into fresh tmpfs.
+The configuration stays bound to the adopted file. No copy or global
+environment change. The child sees scratch as HOME and CODEX_HOME. The
+application verifies the bound identity against the original account and
+retains the original RPC and publication checks. Workers, manual diagnostics,
+pickup, scheduling and admission keep their original authentication.
