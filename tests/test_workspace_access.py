@@ -158,11 +158,11 @@ def test_timeout_or_cancel_preserves_intent(state, tmp_path, cancel):
               actor="remote", cwd=path, root=state, runner=supervise)
     assert not (path / "done").exists()
     assert list((state / "workspace-writers").iterdir())
-    with pytest.raises(ValueError, match="reconciliation_required"):
-        with a.writer("arthexis/example", actor="remote", root=state):
-            pytest.fail("unsettled writer admitted")
     limit = time.monotonic() + 3
     while not (path / "done").exists() and time.monotonic() < limit:
         time.sleep(.02)
     assert (path / "done").exists()
     assert list((state / "workspace-writers").iterdir())
+    with pytest.raises(ValueError, match="reconciliation_required"):
+        with a.writer("arthexis/example", actor="remote", root=state):
+            pytest.fail("unsettled writer admitted")
