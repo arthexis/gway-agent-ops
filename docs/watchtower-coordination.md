@@ -15,17 +15,22 @@ Rollback cannot restore discarded requests.
 Use independent working directories per node. Sharing a checkout between
 nodes with separate state directories is unsupported.
 
-### Restricted quota reads
+### Destination quota policy
 
-The destination verifies the original local acceptance, immutable scope,
-producer receipt, account and workspace before attesting the issue identity
-on the authenticated pending probe. Revocation before the reader starts
-settles a confirmed token using the standard unknown receipt, which older
-relays can verify. A pending token without a confirmed decision uses an
-explicit withdrawal. No account read occurs in either case. A relay without
-withdrawal support cannot confirm the absence of a lost grant. Never retry a
-started reader with unknown effects. A disabled local admission policy
-denies requests after installation. It cannot activate central dispatch.
+AgentOps owns the reader, cooldown, private result and resume checks.
+The existing root-managed quota_probe_coordination switch enables ordinary
+local probes only for suspended demand. With it disabled only an explicitly
+authorized, unexpired local continuation with producer evidence qualifies.
+Neither case sends a quota request to Watchtower.
+
+AgentOps checks the node, account, home, policy and scope before and after
+the read. Uncertain process cleanup blocks replay. Only a fresh local result
+from the same node and epoch can support resume. Previous relay decisions,
+transport success and display cache entries cannot authorize it.
+
+Cooldown and exclusion apply within an installation. Independent machines
+sharing an account may read concurrently. The account provider remains
+responsible for its own limits. Do not rely on a fleet-wide reader limit.
 
 # Historical Watchtower reservation mailbox (pre-cut only)
 

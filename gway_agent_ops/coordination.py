@@ -306,63 +306,6 @@ class Mailbox:
             if row["state"] == "reserved":
                 db.execute("UPDATE external_intents SET state='terminal' WHERE identity=?", (identity,))
 
-    def withdraw_probe(self,account,nonce):
-        """Called under the probe lock only before starting an RPC."""
-        repo,ident=quota_keys(account,nonce)
-        with self.tx() as db:
-            row=db.execute("SELECT * FROM quota_intents WHERE identity=?",(ident,)).fetchone()
-            require(row is not None and row["repo"]==repo and row["node"]==self.node)
-            if row["state"] in ("pending","reserved"):
-                # A confirmed authorization has an exact remote token.
-                # Every relay accepts its ordinary unknown terminal receipt.
-                # If the grant reply was lost, only an explicit withdrawal
-                # can safely close a possibly nonexistent remote record.
-                outcome = "unknown" if row["state"] == "reserved" else "withdraw"
-                db.execute("UPDATE quota_intents SET state='terminal', outcome=? WHERE identity=?",(outcome,ident))
-                db.execute("DELETE FROM intent_contention WHERE identity=?",(ident,))
-                return False
-            require(row["outcome"] in ("withdraw","unknown") and row["state"] in ("terminal","released"))
-            return row["state"]=="released"
-
-    def quota_submission(self,account,nonce,*,create=True):
-        repo,ident=quota_keys(account,nonce)
-        with self.tx() as db:
-            row=db.execute("SELECT * FROM quota_intents WHERE identity=?",(ident,)).fetchone()
-            if row:
-                require(row["repo"]==repo and row["node"]==self.node)
-                if row["state"]=="reserved":
-                    return "reserved",{**_claim(row),"kind":"quota_probe"}
-                if row["state"]=="pending":
-                    busy=db.execute("SELECT 1 FROM intent_contention WHERE identity=?",(ident,)).fetchone()
-                    return ("contended" if busy else "pending"),None
-                return row["state"],None
-            if not create:
-                return "absent",None
-            if self.config.get("quota_probe_coordination") is not True:
-                from . import scoped_continuation as scoped
-                scope=scoped.config()
-                require(scope is not None and scope["epoch"]==self.config["epoch"]
-                        and (scope["account"],scope["probe_nonce"])==(account,nonce)
-                        and scoped.bound(self.root,scope["issue"],scope["at"])==scope)
-            require(db.execute("SELECT count(*) FROM quota_intents").fetchone()[0]<MAX_HISTORY)
-            require(not any(db.execute("SELECT 1 FROM "+table+" WHERE identity=?",(ident,)).fetchone()
-                            for table in ("intents","external_intents")))
-            db.execute("INSERT INTO quota_intents VALUES (?,?,?,?,'pending',NULL)",
-                       (ident,repo,secrets.token_hex(16),self.node))
-            return "pending",None
-
-    def quota_terminal(self,account,nonce,claim,outcome):
-        repo,ident=quota_keys(account,nonce)
-        require(outcome in ("eligible","denied","unknown"))
-        with self.tx() as db:
-            row=db.execute("SELECT * FROM quota_intents WHERE identity=?",(ident,)).fetchone()
-            require(row is not None and row["repo"]==repo and row["node"]==self.node
-                    and {**_claim(row),"kind":"quota_probe"}==claim)
-            if row["state"]=="reserved":
-                db.execute("UPDATE quota_intents SET state='terminal',outcome=? WHERE identity=?",(outcome,ident))
-            else:
-                require(row["state"] in ("terminal","released") and row["outcome"]==outcome)
-
     def snapshot(self):
         with self.tx() as db:
             # Terminal releases first, then pending requests. Reserved rows
@@ -370,7 +313,6 @@ class Mailbox:
             rows=db.execute("""SELECT repo,identity,token,state,kind,outcome,issue_key FROM (
                 SELECT repo,identity,token,state,'issue' AS kind,rowid AS seq,NULL AS outcome,issue_key FROM intents
                 UNION ALL SELECT repo,identity,token,state,'external_repository' AS kind,rowid AS seq,NULL AS outcome,NULL AS issue_key FROM external_intents
-                UNION ALL SELECT repo,identity,token,state,'quota_probe' AS kind,rowid AS seq,outcome,NULL AS issue_key FROM quota_intents
                 ) WHERE state IN ('pending','terminal')
                 ORDER BY CASE state WHEN 'terminal' THEN 0 ELSE 1 END,seq,kind LIMIT ?""",(MAX_BATCH,)).fetchall()
             result=[]
@@ -380,22 +322,8 @@ class Mailbox:
                     del item["issue_key"]
                 if item["kind"]=="issue":
                     del item["kind"]
-                if item.get("kind")!="quota_probe" or item["state"]!="terminal":
-                    del item["outcome"]
-                if item.get("outcome")=="withdraw":
-                    item.update(withdraw=True,outcome="unknown")
+                del item["outcome"]
                 result.append(item)
-        # Demand reads durable acceptance and may open its own transaction.
-        # Never assert an issue from configuration alone.
-        if not self.config.get("quota_probe_coordination", False):
-            for item in result:
-                if item.get("kind") == "quota_probe" and item["state"] == "pending":
-                    from . import scoped_continuation as scoped
-                    scope = scoped.demand(self.root)
-                    if (scope is not None and scope["epoch"] == self.config["epoch"]
-                            and quota_keys(scope["account"],scope["probe_nonce"]) ==
-                                (item["repo"],item["identity"])):
-                        item["issue_identity"] = keys(scope["issue"],scope["at"])[1]
         return result
 
     def apply(self,rows):
@@ -403,15 +331,14 @@ class Mailbox:
         require(all(type(r) is dict and (set(r)=={"repo","identity","token","state"}
                     or (set(r)=={"repo","identity","token","state","issue_key"} and matches(HEX,r["issue_key"]))
                     or (set(r)=={"repo","identity","token","state","kind"} and r["kind"]=="external_repository")
-                    or (r.get("kind")=="quota_probe" and set(r)=={"repo","identity","token","state","kind"} | ({"outcome"} if r.get("state")=="released" else set())
-                        and (r.get("state")!="released" or r["outcome"] in ("eligible","denied","unknown"))))
+                    )
                     and matches(HEX,r["repo"]) and matches(HEX,r["identity"])
                     and matches(TOKEN,r["token"]) and r["state"] in
                     ("reserved","busy","replayed","released") for r in rows))
         require(len({r["identity"] for r in rows})==len(rows))
         with self.tx() as db:
             for decision in rows:
-                table = {"external_repository":"external_intents","quota_probe":"quota_intents"}.get(decision.get("kind"),"intents")
+                table = {"external_repository":"external_intents"}.get(decision.get("kind"),"intents")
                 row=db.execute(f"SELECT * FROM {table} WHERE identity=?",(decision["identity"],)).fetchone()
                 require(row is not None and row["repo"]==decision["repo"] and row["token"]==decision["token"])
                 if table=="intents":
@@ -420,8 +347,6 @@ class Mailbox:
                 # Delayed grant or busy response cannot resurrect terminal work.
                 if state=="released":
                     require(row["state"] in ("terminal","released"))
-                    if table=="quota_intents":
-                        require(("unknown" if row["outcome"]=="withdraw" else row["outcome"])==decision["outcome"])
                     db.execute(f"UPDATE {table} SET state='released' WHERE identity=?",(row["identity"],))
                 elif row["state"]=="pending" and state in ("reserved","replayed"):
                     db.execute(f"UPDATE {table} SET state=? WHERE identity=?",(state,row["identity"]))

@@ -25,36 +25,48 @@ def diagnostic():
         "budgets":{k:dict(plan="plus", applicable=True, **budget_window(remaining_percent=50,resets_at=(now+timedelta(hours=1)).isoformat(),
         observed_at=now.isoformat(),source="codex_app_server_rate_limits")) for k in ("five_hour","weekly")}}
 
-def decide(box,state):
-    row=next(r for r in box.snapshot() if r.get("kind")=="quota_probe")
-    row.pop("issue_identity",None)
-    row.pop("withdraw",None)
-    box.apply([{**row,"state":state}])
-
-def test_grant_before_read_and_release_ack(setup):
+def test_local_read_without_mailbox_and_cooldown(setup,monkeypatch):
     root,box=setup
+    monkeypatch.setattr(box,"tx",lambda:pytest.fail("unexpected mailbox transaction"))
     reader=Mock(side_effect=lambda **kw:diagnostic())
-    assert p.tick(root,reader=reader)["state"]=="pending"
-    reader.assert_not_called()
-    decide(box,"busy")
-    assert p.tick(root,reader=reader)["state"]=="contended"
-    reader.assert_not_called()
-    decide(box,"reserved")
     view=p.tick(root,reader=reader)
-    assert view["state"]=="release_pending" and view["outcome"]=="eligible"
+    assert view["state"]=="released" and view["outcome"]=="eligible"
     assert ACCOUNT not in str(view)
-    assert box.snapshot()[0]["outcome"]=="eligible"
-    assert p.tick(root,reader=reader)["state"]=="release_pending"
-    reader.assert_called_once()
-    decide(box,"released")
-    assert p.tick(root,reader=reader)["state"]=="released"
     assert p.tick(root,reader=reader)["state"]=="cooldown"
+    assert not box.path.exists()
     reader.assert_called_once()
+
+
+def test_revocation_before_read(setup,monkeypatch):
+    root,box=setup
+    reader=Mock()
+    def change():
+        box.config["quota_probe_coordination"]=False
+        return ({"codex_home":"fixture"},ACCOUNT)
+    monkeypatch.setattr(p,"_current",change)
+    assert p.tick(root,reader=reader)["state"]=="disabled"
+    reader.assert_not_called()
+
+
+def test_revocation_during_read(setup):
+    root,box=setup
+    def read(**kw):
+        box.config["quota_probe_coordination"]=False
+        return diagnostic()
+    assert p.tick(root,reader=read)["outcome"]=="unknown"
+
+
+def test_single_local_reader(setup):
+    root,box=setup
+    def read(**kw):
+        with pytest.raises(BlockingIOError):
+            p.tick(root)
+        return diagnostic()
+    assert p.tick(root,reader=read)["outcome"]=="eligible"
+
 
 def test_unreaped_and_interrupted_probe_never_replay(setup):
     root,box=setup
-    p.tick(root)
-    decide(box,"reserved")
     reader=Mock(return_value={"stage":"cleanup","reason":"unreaped_child"})
     assert p.tick(root,reader=reader)["state"]=="probe_unconfirmed"
     assert p.tick(root,reader=reader)["state"]=="probe_unconfirmed"
@@ -63,8 +75,6 @@ def test_unreaped_and_interrupted_probe_never_replay(setup):
 
 def test_account_change_after_read_never_eligible(setup,monkeypatch):
     root,box=setup
-    p.tick(root)
-    decide(box,"reserved")
     def reader(**kw):
         monkeypatch.setattr(p,"_current",lambda:({}, "c"*64))
         return diagnostic()
@@ -87,41 +97,7 @@ def test_disabled_and_epoch_fence(setup):
     box.config["quota_probe_coordination"]=False
     assert p.tick(root)["state"]=="disabled"
     box.config["quota_probe_coordination"]=True
-    p.tick(root)
-    box.config["epoch"]="c"*32
-    with pytest.raises(ValueError,match="epoch"):
-        p.tick(root)
-
-def test_revoked_before_read_with_late_decision(setup,monkeypatch):
-    root,box=setup
-    reader=Mock()
-    assert p.tick(root,reader=reader)["state"]=="pending"
-    pending,=box.snapshot()
-    monkeypatch.setattr(p,"_demand",lambda root:set())
-    assert p.tick(root,reader=reader)["state"]=="release_pending"
-    box.apply([{**pending,"state":"reserved"}])
-    assert box.snapshot()==[{**pending,"state":"terminal","outcome":"unknown","withdraw":True}]
-    decide(box,"released")
-    assert p.tick(root,reader=reader)["state"]=="idle"
-    monkeypatch.setattr(p,"_demand",lambda root:{ACCOUNT})
-    assert p.tick(root,reader=reader)["state"]=="pending"
-    assert box.snapshot()[0]["identity"]!=pending["identity"]
-    reader.assert_not_called()
-
-def test_confirmed_revocation_uses_standard_terminal_receipt(setup,monkeypatch):
-    root,box=setup
-    reader=Mock()
-    assert p.tick(root,reader=reader)["state"]=="pending"
-    pending,=box.snapshot()
-    decide(box,"reserved")
-    monkeypatch.setattr(p,"_demand",lambda root:set())
-    assert p.tick(root,reader=reader)["state"]=="release_pending"
-    terminal={**pending,"state":"terminal","outcome":"unknown"}
-    assert box.snapshot()==[terminal]
-    assert p.tick(root,reader=reader)["state"]=="release_pending"
-    assert box.snapshot()==[terminal]
-    with pytest.raises(ValueError):
-        box.apply([{**terminal,"state":"released","token":"invalid"}])
-    decide(box,"released")
-    assert p.tick(root,reader=reader)["state"]=="idle"
-    reader.assert_not_called()
+    def change(**kw):
+        box.config["epoch"]="c"*32
+        return diagnostic()
+    assert p.tick(root,reader=change)["outcome"]=="unknown"

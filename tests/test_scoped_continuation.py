@@ -69,7 +69,7 @@ def test_exact_scope_and_revocation(scope_fixture,monkeypatch):
 @pytest.mark.parametrize("revoked,resume_quota,preflight_error",[(False,False,False),(True,False,False),(False,True,False),(False,False,True)])
 def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,revoked,resume_quota,preflight_error):
     from gway_agent_ops import background_compute as compute
-    from test_quota_probe import diagnostic,decide
+    from test_quota_probe import diagnostic
     from unittest.mock import Mock
     root,path,box,issue,ctx,row=scope_fixture
     task=b._root()/TASK
@@ -129,16 +129,10 @@ def test_scoped_wait_and_resume_with_global_gates_off(scope_fixture,monkeypatch,
     monkeypatch.setattr(probe,"_current",lambda:({**ctx,"codex_home":str(root/"wrong-home")},ACCOUNT))
     assert probe.tick(root,reader=reader)["state"]=="idle"
     monkeypatch.setattr(probe,"_current",lambda:(ctx,ACCOUNT))
-    assert probe.tick(root,reader=reader)["state"]=="pending"
-    reader.assert_not_called()
-    account,identity=c.quota_keys(ACCOUNT,row["probe_nonce"])
-    pending=next(r for r in box.snapshot() if r.get("kind")=="quota_probe")
-    assert (pending["repo"],pending["identity"])==(account,identity)
-    assert pending["issue_identity"] == c.keys(REF,AT)[1]
-    decide(box,"reserved")
-    assert probe.tick(root,reader=reader)["outcome"]=="eligible"
-    decide(box,"released")
-    assert probe.tick(root,reader=reader)["state"]=="released"
+    monkeypatch.setattr(box,"apply",lambda *a:pytest.fail("unexpected relay"))
+    view=probe.tick(root,reader=reader)
+    assert view["state"]=="released" and view["outcome"]=="eligible"
+    assert box.snapshot()==[]
     reader.assert_called_once()
     assert queue(root)["state"]=="queued"
     from pathlib import Path

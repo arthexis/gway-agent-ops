@@ -52,14 +52,7 @@ def ready(managed,monkeypatch,request):
                      error_code="usageLimitExceeded")
         j.transition("process_reaped")
         quota_suspension.persist(j)
-    nonce="c"*64
-    box.quota_submission(ACCOUNT,nonce)
-    box.apply([{**box.snapshot()[0],"state":"reserved"}])
-    _,claim=box.quota_submission(ACCOUNT,nonce)
-    box.quota_terminal(ACCOUNT,nonce,claim,"eligible")
-    box.apply([{**box.snapshot()[0],"state":"released"}])
-    probe._save(root,{"schema":1,"account":ACCOUNT,"nonce":nonce,"epoch":EPOCH,
-                      "phase":"released","outcome":"eligible","observed_at":timestamp(),"claim":claim})
+    fresh_probe(root,box,"c"*64)
     return root,path,box,issue,ctx
 
 
@@ -217,13 +210,8 @@ def test_scheduler_rotates_past_blocked_candidates(tmp_path,monkeypatch):
 
 
 def fresh_probe(root,box,nonce):
-    box.quota_submission(ACCOUNT,nonce)
-    box.apply([{**next(r for r in box.snapshot() if r.get("kind")=="quota_probe"),"state":"reserved"}])
-    _,claim=box.quota_submission(ACCOUNT,nonce)
-    box.quota_terminal(ACCOUNT,nonce,claim,"eligible")
-    box.apply([{**next(r for r in box.snapshot() if r.get("kind")=="quota_probe"),"state":"released"}])
-    probe._save(root,{"schema":1,"account":ACCOUNT,"nonce":nonce,"epoch":EPOCH,
-                      "phase":"released","outcome":"eligible","observed_at":timestamp(),"claim":claim})
+    probe._save(root,{"schema":2,"node":box.node,"account":ACCOUNT,"nonce":nonce,"epoch":EPOCH,
+                      "phase":"released","outcome":"eligible","observed_at":timestamp()})
 
 
 THIRD="12345678-1234-1234-1234-123456789abf"

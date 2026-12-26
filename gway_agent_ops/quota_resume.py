@@ -291,7 +291,8 @@ def _workspace(ref,prior,bound):
 def _fresh_probe(root,prior,suspended,box,*,now=None):
     now=now or datetime.now(timezone.utc)
     row=quota_probe._load(root)
-    if (not row or row["phase"]!="released" or row["outcome"]!="eligible"
+    if (not row or row["schema"]!=2 or row["node"]!=box.node
+            or row["phase"]!="released" or row["outcome"]!="eligible"
             or row["account"]!=prior["account"] or row["epoch"]!=box.config["epoch"]):
         raise ValueError("quota_resume_probe_unavailable")
     from . import scoped_continuation as scoped
@@ -310,8 +311,6 @@ def _fresh_probe(root,prior,suspended,box,*,now=None):
         since=max(since,datetime.fromisoformat(event["observed_at"].replace("Z","+00:00")))
     if not since<=stamp<=now or now-stamp>MAX_AGE:
         raise ValueError("quota_resume_probe_stale")
-    if box.quota_submission(row["account"],row["nonce"],create=False)[0]!="released":
-        raise ValueError("quota_resume_probe_unacknowledged")
 
 
 @contextmanager
