@@ -106,9 +106,18 @@ def _context(home):
             or not all(os.statvfs(path).f_flag & os.ST_RDONLY
                        for path in (home, context["codex_home"], "/"))):
         raise SandboxUnavailable("read-only unit required")
-    # The original account and config stay mounted read-only. The service
-    # manager removes the private runtime directory even on timeout.
-    env = dict(context["environment"], HOME=str(scratch), TMPDIR=str(scratch),
+    # Codex 0.179 needs writable startup state even for initialize. Keep
+    # account lookup and post-RPC revalidation on the original partition.
+    original = Path(context["codex_home"])
+    if original != home / ".local/share/gway-agent-ops/codex-home":
+        raise SandboxUnavailable("canonical adopted runtime required")
+    for name in ("auth.json", "config.toml"):
+        target = scratch / name
+        if (not stat.S_ISREG(target.lstat().st_mode)
+                or not os.statvfs(target).f_flag & os.ST_RDONLY
+                or not target.samefile(original / name)):
+            raise SandboxUnavailable("read-only runtime binding required")
+    env = dict(context["environment"], CODEX_HOME=str(scratch), HOME=str(scratch), TMPDIR=str(scratch),
                XDG_CACHE_HOME=str(scratch), CODEX_SQLITE_HOME=str(scratch))
     return dict(context, environment=env)
 
