@@ -1,4 +1,9 @@
-# Watchtower reservation mailbox
+# Legacy Watchtower reservation mailbox
+
+This is a compatibility inventory for existing deployments. The target
+[dispatch and recovery contract](../recovery/developer-continuation.md)
+retires global grants. Remaining grant paths below are migration work.
+Do not introduce new callers or use the mailbox as backup authorization.
 
 Replaces PR #131's GitHub coordination backend. No credential or GitHub
 coordination write. AgentOps keeps local owner-private SQLite intent state;

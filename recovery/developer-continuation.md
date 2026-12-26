@@ -1,12 +1,42 @@
 # Offline developer recovery
 
 Build group-developer-continuation.py with the Box offline release tool.
-Under a held owner reservation, bind opaque SHA-256 session IDs to reviewed
+Within a provider-verified consistent snapshot, bind opaque SHA-256 session IDs to reviewed
 content digests. Measure isolated binary streams and compare exact coverage
 before using the session digest alongside independently verified Git and
 SQLite manifests. Require identical normalized task states and explicit
 pending-only restart selections after recovery. A successful comparison
 does not schedule tasks, acquire leases or validate a live machine.
+
+## Architecture and acceptance for #1262
+
+Remote transports authorized operations and reports the observed result.
+It does not decide application consistency, inspect private provider models,
+grant ownership or serialize unrelated publications. Each application owns
+its receipts, publication, rollback, recovery and resource transactions.
+A shared lock, reservation, lease or equivalent global approval is obsolete.
+Keep authentication, authorization, capacity limits, resource identity,
+consistent capture, service recovery and media integrity checks.
+
+* A provider schema change behind the same interface needs no Remote change.
+  Transport success alone cannot certify capture. Poll by the returned
+  identity. If correlation is lost, report unknown without resubmitting.
+* Cut over dispatch on install, upgrade and requested same-SHA reinstall.
+  Discard pending requests and dispatch history. Rollback must not resurrect
+  them. A deliberate authorized resend after the cut is new. Test immediate
+  dispatch without tombstones, independent inventory or manual reconciliation.
+* Exercise independent publications concurrently and interrupt publication
+  and rollback. Check native receipts and keep unrelated resources available.
+  Exercise manual and scheduled backup, reject incomplete or changing evidence,
+  and verify restoration and destination checks. An unsupported provider is a
+  rollout blocker, never permission to certify an inconsistent backup.
+
+These criteria supersede contrary legacy descriptions. They specify the
+target architecture, not an assertion of rollout readiness.
+
+The session comparison above applies only to retained developer artifacts.
+It cannot establish dispatch continuity or authorize replay. If a consistent
+session snapshot is unavailable, report the capture failure.
 
 ## New dispatch after a cut
 
