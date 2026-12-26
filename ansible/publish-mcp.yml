@@ -37,6 +37,16 @@
       ansible.builtin.import_tasks: tasks/validate-release.yml
     - name: Inspect registry and resolve broker declaration
       ansible.builtin.import_tasks: tasks/inspect-manifest.yml
+    - name: Persist private publication intent before rollback preparation
+      ansible.builtin.import_tasks: tasks/publication-effect.yml
+      vars:
+        publication_phase: begin
+        publication_nonce: unused
+    - name: Keep the identity of this write only
+      ansible.builtin.set_fact:
+        publication_attempt: "{{ publication_effect.stdout }}"
+      when: manifest_write_required
+      no_log: true
     - name: Prepare rollback snapshot and check publication preconditions
       ansible.builtin.import_tasks: tasks/prepare-publication.yml
 
@@ -46,6 +56,11 @@
           ansible.builtin.import_tasks: tasks/publish-manifest.yml
         - name: Verify the provider session
           ansible.builtin.import_tasks: tasks/verify-live-mcp.yml
+        - name: Seal this publication after verified provider readback
+          ansible.builtin.import_tasks: tasks/publication-effect.yml
+          vars:
+            publication_phase: seal
+            publication_nonce: "{{ publication_attempt | default('') }}"
       rescue:
         - name: Reject an unhealthy unchanged provider without touching its manifest
           ansible.builtin.fail:

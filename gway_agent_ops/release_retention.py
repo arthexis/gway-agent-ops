@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 
+from .release_effect import begin
 from .release_policy import SHA, directory_identity, owner_directory, release_for
 from .release_state import locked, read_history
 
@@ -79,6 +80,8 @@ def prune(*, home=None, apply=False, limit=64):
         report.update(deleted=[], skipped=[])
         if report["errors"]:
             return report
+        if report["candidates"]:
+            returned = begin(root, "prune", [item["name"] for item in report["candidates"]])
         for item in report["candidates"]:
             path = releases / item["name"]
             # Verify pointer state again immediately before each removal.
@@ -94,6 +97,10 @@ def prune(*, home=None, apply=False, limit=64):
             except (OSError, ValueError) as exc:
                 report["errors"].append(f"{item['name']}: {type(exc).__name__}: {exc}")
                 break
+        if report["candidates"] and not report["errors"]:
+            if any(os.path.lexists(releases / name) for name in report["deleted"]):
+                raise ValueError("prune readback changed")
+            returned()
         report["status"] = "partial" if report["errors"] else "completed"
         return report
 

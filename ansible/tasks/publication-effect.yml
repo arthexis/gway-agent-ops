@@ -1,0 +1,70 @@
+---
+# Existing privileged playbook only. Do not execute code from the release.
+- name: Serialize the publication boundary with the local read-only rehearsal
+  when: manifest_write_required
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -IBS
+      - -c
+      - |
+        import fcntl, hashlib, json, os, re, secrets, stat, sys
+        directory, phase, revision, digest, token, prior = sys.argv[1:]
+        if (os.geteuid() != 0 or directory != os.path.realpath(directory)
+                or not re.fullmatch("[a-f0-9]{64}|absent", prior)
+                or not re.fullmatch("[a-f0-9]{40}", revision)
+                or not re.fullmatch("[a-f0-9]{64}", digest)):
+            raise SystemExit(2)
+        root = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        info = os.fstat(root)
+        if info.st_uid or info.st_mode & 0o022:
+            raise SystemExit(3)
+        if phase == "begin":
+            # Mark first, then release the directory. A reader admitting no
+            # pending intents must never prevent an earlier writer finishing.
+            fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            token = secrets.token_hex(16)
+        if not re.fullmatch("[a-f0-9]{32}", token):
+            raise SystemExit(4)
+        name = ".agentops-publication-pending-" + token
+        row = dict(schema=1, revision=revision, nonce=token, manifest_sha256=digest, prior=prior,
+                   directory=[info.st_dev, info.st_ino])
+        data = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+        if phase == "begin":
+            fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+                         0o600, dir_fd=root)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.fsync(root)
+            print(token)
+        elif phase in ("seal", "rolled-back"):
+            def read(path):
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
+                with os.fdopen(fd, "rb") as stream:
+                    item = os.fstat(fd)
+                    if (not stat.S_ISREG(item.st_mode) or item.st_uid or item.st_nlink != 1
+                            or item.st_mode & 0o022 or item.st_size > 8192):
+                        raise SystemExit(5)
+                    return stream.read(8193)
+            try:
+                current = hashlib.sha256(read("agentops.json")).hexdigest()
+            except FileNotFoundError:
+                current = "absent"
+            if read(name) != data or current != (digest if phase == "seal" else prior):
+                raise SystemExit(6)
+            suffix = "returned" if phase == "seal" else "rolled-back"
+            os.replace(name, ".agentops-publication-" + suffix, src_dir_fd=root, dst_dir_fd=root)
+            os.fsync(root)
+        else:
+            raise SystemExit(7)
+      - "{{ agentops_manifest_dir }}"
+      - "{{ publication_phase }}"
+      - "{{ agentops_revision }}"
+      - "{{ ((desired_manifest | to_json) ~ '\n') | hash('sha256') }}"
+      - "{{ publication_nonce }}"
+      - "{{ prior_manifest.digest if existing_manifest.stat.exists else 'absent' }}"
+  register: publication_effect
+  changed_when: false
+  no_log: true

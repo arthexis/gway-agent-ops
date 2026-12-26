@@ -1,5 +1,6 @@
 """Single owner lock and bounded verification history shared by release operations."""
 from contextlib import contextmanager
+from contextvars import ContextVar
 import fcntl
 import json
 import os
@@ -11,6 +12,7 @@ from .release_policy import SHA, owner_directory, private_file, require_private_
 
 HISTORY = "verified-releases.json"
 LOCK = ".deploy.lock"
+_owner_lock = ContextVar("release owner", default=(None, None))
 
 
 @contextmanager
@@ -25,7 +27,11 @@ def locked(home):
     try:
         require_private_file(os.fstat(fd))
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield root
+        token = _owner_lock.set((root, fd))
+        try:
+            yield root
+        finally:
+            _owner_lock.reset(token)
     finally:
         os.close(fd)
 
