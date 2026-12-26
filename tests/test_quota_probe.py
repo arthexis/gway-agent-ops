@@ -27,6 +27,7 @@ def diagnostic():
 
 def decide(box,state):
     row=next(r for r in box.snapshot() if r.get("kind")=="quota_probe")
+    row.pop("issue_identity",None)
     box.apply([{**row,"state":state}])
 
 def test_grant_before_read_and_release_ack(setup):

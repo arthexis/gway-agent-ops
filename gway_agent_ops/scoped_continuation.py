@@ -180,7 +180,7 @@ def suspension_scope(root, suspended):
     if watch["spec_digest"]!=suspended["spec_digest"]:
         raise ValueError("scoped_watch_identity_changed")
     from .quota_resume import _accepted
-    box.verify(row["issue"],row["at"],_accepted(Path(root or DEFAULT_STATE),row["issue"],row["at"])["coordination_claim"])
+    c.verify_acceptance(box,row["issue"],row["at"],_accepted(Path(root or DEFAULT_STATE),row["issue"],row["at"]))
     return row
 
 
@@ -237,7 +237,7 @@ def live_guard(root,row,runtime):
         if parked is None:
             return False
         _workspace(ref,evidence,parked)
-        box.verify(ref,at,_accepted(root,ref,at)["coordination_claim"])
+        c.verify_acceptance(box,ref,at,_accepted(root,ref,at))
         return True
     except (OSError,ValueError,TypeError,KeyError,RuntimeError):
         return False

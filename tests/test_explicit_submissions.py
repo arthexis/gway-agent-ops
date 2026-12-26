@@ -597,13 +597,16 @@ def test_empty_stage_accepts_resubmission_without_replaying_queue(lab, on_node, 
     assert not (root / "restored-issues").exists()
 
 
-def test_upgrade_settles_late_grant_without_launch(lab):
+def test_upgrade_rejects_late_grant_without_launch(lab):
     from gway_agent_ops.upgrade_dispatch import cut_pending
     root, box, runner, submit, tick, decision = lab
     assert submit()["state"] == "awaiting_grant"
+    original, = box().snapshot()
     assert cut_pending(root, home=root) == 1
-    original = decision()
-    assert box().snapshot() == [{**original, "state": "terminal"}]
+    assert box().snapshot() == []
+    with pytest.raises(ValueError):
+        box().apply([{**original,"state":"reserved"}])
+    assert box().submission(REF, AT, create=False) == ("absent", None)
     assert tick() == {}
     runner.assert_not_called()
 

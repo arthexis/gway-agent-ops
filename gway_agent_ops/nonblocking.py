@@ -277,7 +277,8 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
         if scope is not None:
             if (source,trigger) not in EXPLICIT or box is None or box.config.get("quota_probe_coordination") is True:
                 raise ValueError("scoped_submission_requires_coordinated_explicit_request")
-            local=False
+            if not local:
+                raise ValueError("scoped_submission_requires_local_authority")
         if local and _case_variant_owned(root, ref, at):
             return {"issue": ref, "at": at, "state": "already_requested"}
         blocked = _local_admission(root, ref, at, source)

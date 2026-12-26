@@ -2,7 +2,7 @@
 import json
 from .dispatch import _private_directory, preparation_gate, timestamp
 from .background import _private_file
-from .nonblocking import _bound_mailbox, _is_explicit, _request_files, _set_state
+from .nonblocking import _is_explicit, _request_files, _set_state
 from .observation import observe
 from .reporting import _key, _write
 from .restore_issue import CUTOFF, predates_cut
@@ -48,24 +48,22 @@ def cut_pending(root, *, home):
                     or timestamp(at) != at or at > cutoff
                     or observe(ref, at, state_dir=root)["state"] not in (*DEFERRED, "released")):
                 raise ValueError("ambiguous dispatch during upgrade")
-            box = _bound_mailbox(root, record)
-            pending.append((marker, record, box))
+            pending.append((marker, record))
 
         # Even an older scheduler must see cancellation if interrupted here.
-        for marker, record, _ in pending:
+        for marker, record in pending:
             _set_state(marker, record, "cancelled_unsettled", "explicit_cancelled")
         _write(root / CUTOFF, {"cutoff": cutoff})
         scheduled = discard()
-        for marker, record, box in pending:
-            ref, at = record["issue"], record["at"]
-            if record.get("coordination_mode") != "node-local":
-                # A grant already received is returned with its exact token.
-                # A still-pending exchange is settled on delivery by Mailbox.apply.
-                state, claim = box.submission(ref, at, create=False, exact_ref=True)
-                if state == "reserved":
-                    box.terminal(ref, at, claim)
-                elif state not in ("absent", "pending", "contended", "terminal", "released", "replayed"):
-                    raise ValueError("unverified coordination identity")
+        # No terminal handoff or late grants for pre-cut requests. Preserve
+        # account effects and checkout journals, which have separate owners.
+        from .coordination import configured
+        box = configured(root)
+        if box is not None:
+            with box.tx() as db:
+                db.execute("DELETE FROM intent_contention WHERE identity IN (SELECT identity FROM intents)")
+                db.execute("DELETE FROM intents")
+        for marker, record in pending:
             marker.unlink()
         sync(requests)
         _compact_restored(root, cutoff)

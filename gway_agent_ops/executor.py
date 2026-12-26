@@ -206,7 +206,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
             return False
 
     with admission(key, at, state_dir=state_dir, comment_baseline=issue['comments'],
-                   allow_local=scope is None) as accepted:
+                   allow_local=True) as accepted:
         try:
             workspace_bound=bind(key, accepted["at"], checkout=resolved, initial=initial_workspace, root=state_dir)
             if scope is not None and not workspace_bound:
@@ -225,9 +225,9 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                 if use_app_server:
                     from .app_server_journal import Journal
                     if scope is not None:
-                        if not accepted.get("coordination_claim") or accepted["at"]!=at:
-                            raise ExecutionError("scoped_continuation_claim_required")
-                        box.verify(key,at,accepted["coordination_claim"])
+                        if not accepted.get("local_destination") or accepted["at"]!=at:
+                            raise ExecutionError("scoped_continuation_acceptance_required")
+                        coordination.verify_acceptance(box,key,at,accepted)
                         scoped.bind(state_dir,key,at,scope)
                     journal = Journal(key, accepted["at"], root=state_dir).create(
                         workspace=resolved, codex_home=context["codex_home"],

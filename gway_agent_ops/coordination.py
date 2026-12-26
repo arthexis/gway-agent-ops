@@ -365,7 +365,18 @@ class Mailbox:
                 if item.get("kind")!="quota_probe" or item["state"]!="terminal":
                     del item["outcome"]
                 result.append(item)
-            return result
+        # Demand reads durable acceptance and may open its own transaction.
+        # Never assert an issue from configuration alone.
+        if not self.config.get("quota_probe_coordination", False):
+            for item in result:
+                if item.get("kind") == "quota_probe" and item["state"] == "pending":
+                    from . import scoped_continuation as scoped
+                    scope = scoped.demand(self.root)
+                    if (scope is not None and scope["epoch"] == self.config["epoch"]
+                            and quota_keys(scope["account"],scope["probe_nonce"]) ==
+                                (item["repo"],item["identity"])):
+                        item["issue_identity"] = keys(scope["issue"],scope["at"])[1]
+        return result
 
     def apply(self,rows):
         require(type(rows) is list and len(rows)<=MAX_BATCH)
@@ -393,10 +404,6 @@ class Mailbox:
                         require(row["outcome"]==decision["outcome"])
                     db.execute(f"UPDATE {table} SET state='released' WHERE identity=?",(row["identity"],))
                 elif row["state"]=="pending" and state in ("reserved","replayed"):
-                    if table == "intents" and state == "reserved":
-                        from .restore_issue import predates_cut
-                        if predates_cut(self.path.parent, row["at"]):
-                            state = "terminal"
                     db.execute(f"UPDATE {table} SET state=? WHERE identity=?",(state,row["identity"]))
                     db.execute("DELETE FROM intent_contention WHERE identity=?",(row["identity"],))
                 elif row["state"]=="pending" and state=="busy":
