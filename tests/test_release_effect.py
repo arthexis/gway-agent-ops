@@ -71,3 +71,18 @@ with release_state.locked(sys.argv[1]) as root:
         self.assertEqual(pending.read_bytes(), raw)
         self.assertNotEqual(self.receipt.read_bytes(), raw)
 
+
+    def test_prior_events_survive_and_torn_tail_fails(self):
+        with release_state.locked(self.home) as root:
+            log = root / ".release-events-v1"
+            effect.begin(root, "publish", ["a"*40])()
+            first = log.read_bytes()
+            effect.begin(root, "reconcile", ["b"*40])()
+            self.assertTrue(log.read_bytes().startswith(first))
+            rows = list(map(json.loads, log.read_bytes().splitlines()))
+            self.assertEqual([r["seq"] for r in rows], [1, 2, 3, 4])
+            self.assertEqual([r["kind"] for r in rows], ["intent", "returned"]*2)
+            with log.open("ab") as stream:
+                stream.write(b"{")
+            with self.assertRaises(ValueError):
+                effect.begin(root, "publish", ["c"*40])
