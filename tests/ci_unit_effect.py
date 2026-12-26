@@ -36,16 +36,27 @@ def handoff(script):
                            requests / (digest + ".json"), {"state": "requested"}, subprocess.run)
         assert result["state"] == "requested", result
         pending, = journal.glob("*.pending")
-        return pending
+        return pending, digest
 
 
 try:
     done = requests / "descendant"
-    p = handoff(f"(sleep 2; touch {done}) &\nexit 0\n")
+    p, digest = handoff(f"(sleep 2; touch {done}) &\nexit 0\n")
     wait(lambda: p.with_suffix(".start").exists())
     assert p.exists() and not done.exists()
     wait(lambda: p.with_suffix(".intent").exists())
     assert done.exists() and p.with_suffix(".settled").exists()
+    # Re-enter after systemd collected the unit. A surviving receipt must
+    # prevent a second launch even when the request marker was rolled back.
+    def forbidden(*args, **kwargs):
+        raise AssertionError("duplicate systemd dispatch")
+
+    with (requests / "submission.lock").open("r+b") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        recovered = n._launch("demo/repo#1", "now", digest, str(requests / digest),
+                              requests / (digest + ".json"),
+                              {"state": "launch_unconfirmed"}, forbidden)
+        assert recovered["state"] == "requested"
     output = requests / "output"
     output.mkdir(mode=0o700)
     b.CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -61,7 +72,7 @@ try:
     wait(lambda: len(list(journal.glob("*.intent"))) == 2)
     assert b.status(task["task_id"])["state"] == "succeeded"
     assert len(list(journal.glob("*.settled"))) == 2
-    failed = handoff("exit 9\n")
+    failed, _ = handoff("exit 9\n")
     wait(lambda: failed.with_suffix(".start").exists())
     unit = json.loads(failed.read_bytes())["unit"]
     wait(lambda: subprocess.run(["systemctl", "--user", "show", "-p", "ActiveState", "--value", unit],

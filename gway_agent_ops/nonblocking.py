@@ -359,11 +359,15 @@ def _launch(ref, at, digest, executable, marker, request_record, runner):
     require_execution_mode(request_record.get("execution_mode", "automatic"))
     # Systemd owns the lifetime, not the HTTP request or shell session.
     # A request marker is never removed on failure: outcome becomes unknown.
-    from .unit_effect import begin
+    from .unit_effect import issue_attempt
+    properties, previous = issue_attempt(marker.parent, digest)
+    if previous is not None:
+        _set_state(marker, request_record, previous)
+        return {"issue": ref, "at": at, "state": previous}
     command = [
         "systemd-run", "--user", "--quiet", "--collect",
         "--unit=gway-agent-" + digest[:32],
-        *begin(marker.parent, "gway-agent-" + digest[:32]),
+        *properties,
         "--property=RuntimeMaxSec=3600",
         "--property=KillMode=control-group",
         "--property=Restart=no",

@@ -386,3 +386,36 @@ def test_two_destinations_admit_distinct_issues_in_same_repo(lab, on_node, monke
         assert coordination.configured(root).snapshot() == coordination.configured(other).snapshot() == []
     runner.assert_called_once()
     other_runner.assert_called_once()
+
+
+def test_surviving_effect_blocks_restored_queue_after_process_exit(lab, on_node):
+    import os
+
+    root, _, runner, submit, tick, _ = lab
+    submit()
+    marker = root / "requests" / (_key(REF, AT) + ".json")
+    before = marker.read_bytes()
+    effect = root / "effect"
+
+    def interrupted(*args, **kwargs):
+        with effect.open("ab") as stream:
+            stream.write(b"x")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os._exit(42)
+
+    pid = os.fork()
+    if pid == 0:
+        try:
+            tick(supervisor=interrupted)
+        finally:
+            os._exit(1)
+    assert os.waitpid(pid, 0)[1] == 42 << 8
+    pending, = (marker.parent / "unit-effects").glob("*.pending")
+    for evidence in (pending.read_bytes(), b"{"):
+        marker.write_bytes(before)
+        pending.write_bytes(evidence)
+        assert tick()["processed"][0]["state"] == "launch_unconfirmed"
+        assert submit()["state"] == "already_requested"
+        runner.assert_not_called()
+        assert effect.read_bytes() == b"x"
