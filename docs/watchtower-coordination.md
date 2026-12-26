@@ -3,12 +3,24 @@
 Enabling external writers no longer routes ordinary dispatch through a
 Watchtower grant. New writer sessions bind to a single destination, epoch,
 secret and checkout snapshot. The allowlist, repository lock, live-token
-checks and parking before release still apply. Existing distributed journals
-finish via their original authority. Drain them before switching versions.
+checks and parking before release still apply. Installation discards unopened sessions
+and parked writer requests under the existing session and submission gates.
+An issued checkout must be parked before switching versions. No Watchtower
+acknowledgment is needed for parked requests. Install the pair offline.
+Rollback cannot restore discarded requests.
 Use independent working directories per node. Sharing a checkout between
 nodes with separate state directories is unsupported.
 
-# Legacy Watchtower reservation mailbox
+### Restricted quota reads
+
+The destination verifies the original local acceptance, immutable scope,
+producer receipt, account and workspace before attesting the issue identity
+on the authenticated pending probe. Revocation before the reader starts
+withdraws the exact token even when a decision was lost. Never retry a
+started reader with unknown effects. A disabled local admission policy
+denies requests after installation. It cannot activate central dispatch.
+
+# Historical Watchtower reservation mailbox (pre-cut only)
 
 This is a compatibility inventory for existing deployments. The target
 [dispatch and recovery contract](../recovery/developer-continuation.md)

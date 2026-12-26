@@ -12,6 +12,10 @@ SHA = re.compile(r"[a-f0-9]{40}")
 def require_idle(*, preparing_cut=False, state_dir=None, _gate_fd=None):
     from .admission_status import status
     result = status(state_dir=state_dir, _gate_fd=_gate_fd) if state_dir is not None else status()
+    if preparing_cut and state_dir is not None and result.get("repository_leases"):
+        from .upgrade_dispatch import inactive_writers
+        if len(inactive_writers(state_dir)) == len(result["repository_leases"]):
+            result = {**result, "repository_leases":[]}
     if (result.get("state") != "idle" or result.get("active_count") != 0
             or (not preparing_cut and result.get("explicit_submissions"))
             or any(result.get(key) for key in ("reservations",

@@ -275,3 +275,25 @@ def test_interrupted_legacy_open_binds_route_before_writer(native):
     with pytest.raises(ValueError,match="route_conflict"):
         open_(root)
     assert not box.snapshot()
+
+@pytest.mark.parametrize("parked",[False,True])
+def test_install_cuts_unpublished_or_parked_writer(enabled,parked,monkeypatch):
+    from gway_agent_ops.upgrade_dispatch import cut_pending
+    path,root,box=enabled
+    assert open_(root)["state"]=="pending"
+    if parked:
+        decision(box,"reserved")
+        assert open_(root)["state"]=="reserved"
+        with pytest.raises(ValueError,match="admission not idle"):
+            cut_pending(root,home=root)
+        assert path.exists()
+        assert s.close(SID,root=root)["state"]=="release_pending"
+        assert not path.exists()
+    cut_pending(root,home=root)
+    assert not r.present(root,REF)
+    assert not box.snapshot()
+    assert not (root/"workspace-sessions"/(SID+".json")).exists()
+    if not parked:
+        monkeypatch.setattr(d,"_new_binding",lambda box:{"local_node":box.node})
+        assert open_(root)["scope"]=="checkout"
+        assert s.close(SID,root=root)["state"]=="closed"

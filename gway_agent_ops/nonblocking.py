@@ -270,6 +270,9 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
             try:
                 box = configured(root)
                 local = _local_mode(box)
+                from .restore_issue import CUTOFF
+                if box is not None and not local and (root/CUTOFF).exists():
+                    return {"issue":ref,"at":at,"state":"coordination_unavailable"}
             except _COORDINATION_FAILURE:
                 return {"issue": ref, "at": at, "state": "coordination_unavailable"}
         from . import scoped_continuation as scoped

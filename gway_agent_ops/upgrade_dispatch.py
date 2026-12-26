@@ -28,12 +28,35 @@ def _compact_restored(root, cutoff):
     sync(directory)
 
 
+def inactive_writers(root):
+    """Only unpublished requests or already parked checkouts may be cut."""
+    from . import distributed_leases as writers, repository_leases as leases
+    paths = writers.entries(root)
+    folder = root / "repository-leases"
+    if folder.exists() or folder.is_symlink():
+        _private_directory(folder, create=False)
+        if any(folder.glob("*.json")):
+            raise ValueError("admission not idle")
+    for path in paths:
+        repo = writers._repository(root,path)
+        row = writers._load(root,repo)
+        if (row["phase"] not in ("requested","cancelled","retiring")
+                or leases.store(root)._read("repo:"+repo) is not None):
+            raise ValueError("admission not idle")
+    return paths
+
+
 def cut_pending(root, *, home):
     """Called only by the installer, after build verification, before activation."""
     from .release_policy import require_idle
     from .scheduler import pending_schedules
-    with pending_schedules(home) as discard, preparation_gate(root) as fd:
+    from . import workspace_sessions as sessions
+    with pending_schedules(home) as discard, sessions.registry(root), preparation_gate(root) as fd:
         require_idle(preparing_cut=True, state_dir=root, _gate_fd=fd)
+        inactive = inactive_writers(root)
+        for path in (root/"workspace-sessions").glob("*.json"):
+            sessions._read(path)
+            inactive.append(path)
         cutoff = timestamp()
         if predates_cut(root, cutoff):
             raise ValueError("dispatch clock did not advance")
@@ -63,6 +86,12 @@ def cut_pending(root, *, home):
             with box.tx() as db:
                 db.execute("DELETE FROM intent_contention WHERE identity IN (SELECT identity FROM intents)")
                 db.execute("DELETE FROM intents")
+                db.execute("DELETE FROM intent_contention WHERE identity IN (SELECT identity FROM external_intents)")
+                db.execute("DELETE FROM external_intents")
+        for path in inactive:
+            path.unlink()
+        for folder in {path.parent for path in inactive}:
+            sync(folder)
         for marker, record in pending:
             marker.unlink()
         sync(requests)

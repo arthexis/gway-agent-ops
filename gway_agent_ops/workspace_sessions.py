@@ -42,14 +42,20 @@ def _enabled(root, repository):
 
 
 @contextmanager
-def _gate(root, session_id):
-    session_id=_id(session_id)
+def registry(root):
     _private_directory(root)
     folder=root/"workspace-sessions"
     _private_directory(folder)
     # One gate covers session transitions, no long-lived lock across calls.
     # Never acquire this gate from a distributed lease or repository lock.
     with background._lock(folder/"registry.lock",nonblocking=True):
+        yield folder
+
+
+@contextmanager
+def _gate(root,session_id):
+    session_id=_id(session_id)
+    with registry(root) as folder:
         yield folder/(session_id+".json")
 
 
