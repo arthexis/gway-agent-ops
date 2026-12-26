@@ -129,7 +129,7 @@ try:
                       observed_at=now.isoformat(), resets_at=(now + timedelta(hours=1)).isoformat())
         result = n.tick_explicit(state_dir=upgraded, now=now, maintenance=lambda: False,
                                  budget_reader=lambda: dict(five_hour=sample, weekly=sample))
-        assert result["processed"] == [{"issue": "demo/repo#43", "at": next_at, "state": "requested"}], result
+        assert result["processed"] == [{"issue": "demo/repo#43", "at": next_at, "state": "requested", "admission_owner": "node"}], result
         wait(lambda: list((upgraded / "requests/unit-effects").glob("*.settled")))
         assert effect.read_bytes() == b"xx"
     print("Queued request discarded and next explicit dispatch executed by systemd")
