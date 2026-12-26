@@ -93,7 +93,7 @@ def _entries(directory, budget):
             yield entry.name
 
 
-def _inventory(home, root, current, previous, manifest_digest, units, budget, publication):
+def _builds(home, root, current, previous, budget, publication):
     retained = []
     unit_dir = home / ".config/systemd/user"
     for path in (home / ".local/bin", home / ".config", unit_dir.parent, unit_dir):
@@ -147,6 +147,13 @@ def _inventory(home, root, current, previous, manifest_digest, units, budget, pu
     if (plan["status"] != "candidates_ready" or plan["errors"]
             or (publication is None and any("unverified" in item["reasons"] for item in plan["protected"]))):
         raise ValueError("prune inventory unresolved")
+    return builds, plan, retained
+
+
+def _inventory(home, root, current, previous, manifest_digest, units, budget, publication):
+    releases = root / "releases"
+    unit_dir = home / ".config/systemd/user"
+    builds, plan, retained = _builds(home, root, current, previous, budget, publication)
     facts, verified, _ = release_reconcile.evidence(root, home, current, previous, MANIFEST)
     if not verified or facts["manifest_sha256"] != manifest_digest:
         raise ValueError("unverified release or provider manifest")

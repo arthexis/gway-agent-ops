@@ -295,3 +295,33 @@ except BlockingIOError:
         with self.observe(publication=review) as read:
             self.assertEqual(read("5"*64).retained_unverified, 35)
         self.assertEqual(len(state.read_history(self.root)), 2)
+
+    def test_isolated_publication_authority_requires_actual_parent_lock(self):
+        import sys
+        review = self.publication()
+        app = self.home/"observer.pyz"
+        script = Path(__file__).resolve().parents[1]/"scripts/build-publication-observer.py"
+        REAL_RUN([sys.executable, "-IBS", script, app], check=True, timeout=5)
+        info = (self.root/state.LOCK).stat()
+        request = dict(operation="publisher:agentops", holder=os.getpid(), uid=os.getuid(),
+                       node=os.uname().nodename.split(".")[0],
+                       lock=[info.st_dev, info.st_ino], tip=review.journal_sha256,
+                       boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                       revision=self.revision, executable=str(self.root/"current/bin/agent-mcp"),
+                       inputs=dict(previous=self.previous, retained=review.retained),
+                       end=time.monotonic_ns()+20_000_000_000)
+
+        def invoke(**extra):
+            return REAL_RUN([sys.executable, "-IBS", app], input=json.dumps(dict(request, **extra)),
+                            capture_output=True, text=True, timeout=5, env={"HOME": str(self.home)})
+
+        self.assertNotEqual(invoke().returncode, 0)
+        with state.locked(self.home):
+            valid = invoke()
+            self.assertEqual(valid.returncode, 0, valid.stderr)
+            self.assertFalse(json.loads(valid.stdout)["backup_admitted"])
+            self.assertNotEqual(invoke(tip="0"*64).returncode, 0)
+            self.assertNotEqual(invoke(end=0).returncode, 0)
+            self.assertNotEqual(invoke(inputs={}).returncode, 0)
+            (self.root/".release-effect-pending-test").touch()
+            self.assertNotEqual(invoke().returncode, 0)

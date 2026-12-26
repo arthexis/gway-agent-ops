@@ -69,3 +69,12 @@ does not cover nested writes or payload contents. Keep detached and external
 writers independently excluded and verify selected contents during capture.
 The reading never admits backup, resolves unknown effects, modifies files or
 authorizes removal. Existing callers retain their original strict mode.
+
+For the Box supervisor, build the isolated publication observer from a clean
+reviewed tree with `python3 -IBS scripts/build-publication-observer.py OUTPUT.pyz`.
+Authenticate the archive independently before use. This entry reuses the build
+inventory and paired event verifier under the parent's existing kernel lock.
+It never acquires or inherits a lock descriptor. It checks current and rollback
+links and the reviewed retained root set. Manager, workspace and lease checks
+remain mandatory in the surrounding supervisor. The result binds one challenge
+and is never a backup or cleanup receipt.
