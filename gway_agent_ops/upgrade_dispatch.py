@@ -55,7 +55,7 @@ def cut_pending(root, *, home):
         for marker, record, _ in pending:
             _set_state(marker, record, "cancelled_unsettled", "explicit_cancelled")
         _write(root / CUTOFF, {"cutoff": cutoff})
-        scheduled = discard(cutoff)
+        scheduled = discard()
         for marker, record, box in pending:
             ref, at = record["issue"], record["at"]
             if record.get("coordination_mode") != "node-local":

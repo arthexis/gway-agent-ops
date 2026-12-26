@@ -267,20 +267,20 @@ def pending_schedules(home):
         with _read_db(path):
             pass
     except FileNotFoundError:
-        yield lambda cutoff: 0
+        yield lambda: 0
         return
     except ValueError as exc:
         if str(exc) != "schedule_schema_missing":
             raise
-        yield lambda cutoff: 0
+        yield lambda: 0
         return
     with TaskLedger(path) as ledger:
         db = ledger.db
         db.execute("BEGIN IMMEDIATE")
 
-        def discard(cutoff):
-            count = db.execute("DELETE FROM schedules WHERE state='scheduled' AND dispatch_at<=?",
-                               (cutoff,)).rowcount
+        def discard():
+            # Client timestamps may lead UTC. Transaction membership defines the cut.
+            count = db.execute("DELETE FROM schedules WHERE state='scheduled'").rowcount
             db.execute("COMMIT")
             return count
 

@@ -100,6 +100,39 @@ try:
         assert n.submit("demo/repo#42", after, state_dir=fresh)["state"] == "already_requested"
         assert effect.read_bytes() == b"x"
     print("Fresh dispatch after cutoff executed exactly once")
+
+    from datetime import datetime, timedelta, timezone
+    from gway_agent_ops import coordination, managed_app_server
+    from gway_agent_ops.upgrade_dispatch import cut_pending
+    upgraded = fresh.parent / "upgraded-dispatch"
+    policy = {"schema": 1, "epoch": "1"*32, "members": ["gway-001", "gway-004"],
+              "general_pickup_accepted": False, "explicit_mcp_local_admission": True}
+    box = coordination.Mailbox(upgraded, policy, node="gway-001")
+
+    def explicit(at):
+        return n.submit("demo/repo#43", at, source="remote-api", trigger="mcp-submit",
+                        state_dir=upgraded)["state"]
+
+    with (patch.object(coordination, "configured", return_value=box),
+          patch.object(managed_app_server, "enabled", return_value=False),
+          patch.object(n, "resolve", return_value={"labels": []}),
+          patch.object(n, "_launch_prerequisites", return_value=str(launcher))):
+        pending = timestamp()
+        assert explicit(pending) == "awaiting_dispatch"
+        assert cut_pending(upgraded, home=fresh) == 1
+        assert explicit(pending) == "discarded"
+        next_at = timestamp()
+        assert explicit(next_at) == "awaiting_dispatch"
+        now = datetime.now(timezone.utc)
+        sample = dict(available=True, plan="plus", applicable=True,
+                      source="codex_app_server_rate_limits", remaining_percent=90,
+                      observed_at=now.isoformat(), resets_at=(now + timedelta(hours=1)).isoformat())
+        result = n.tick_explicit(state_dir=upgraded, now=now, maintenance=lambda: False,
+                                 budget_reader=lambda: dict(five_hour=sample, weekly=sample))
+        assert result["processed"] == [{"issue": "demo/repo#43", "at": next_at, "state": "requested"}], result
+        wait(lambda: list((upgraded / "requests/unit-effects").glob("*.settled")))
+        assert effect.read_bytes() == b"xx"
+    print("Queued request discarded and next explicit dispatch executed by systemd")
     print("Real issue handoff, detached child, archive worker and failed unit verified")
 except Exception:
     subprocess.run(["journalctl", "--user", "-u", "gway-agent-*", "-u", "gway-background-*", "-n", "35"])

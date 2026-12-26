@@ -522,10 +522,12 @@ def test_upgrade_drops_one_shot_without_dropping_approval(ledger, monkeypatch):
     now = datetime.now(timezone.utc) - timedelta(minutes=1)
     due = (now + timedelta(hours=1)).isoformat()
     scheduler.create(REF, due, ledger_path=ledger, now=now, resolver=trusted)
+    scheduler.create(REF, due, ledger_path=ledger, now=now, resolver=trusted,
+                     request_at=(now + timedelta(minutes=3)).isoformat())
     from unittest.mock import patch
     with patch("gway_agent_ops.upgrade_dispatch._write", side_effect=OSError), pytest.raises(OSError):
         cut_pending(ledger.parent / "dispatch", home=Path.home())
-    assert len(scheduler.list_schedules(ledger_path=ledger)) == 1
-    assert cut_pending(ledger.parent / "dispatch", home=Path.home()) == 1
+    assert len(scheduler.list_schedules(ledger_path=ledger)) == 2
+    assert cut_pending(ledger.parent / "dispatch", home=Path.home()) == 2
     assert scheduler.list_schedules(ledger_path=ledger) == []
     assert scheduler.create(REF, due, ledger_path=ledger, resolver=trusted)["state"] == "scheduled"
