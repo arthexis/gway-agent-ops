@@ -196,7 +196,9 @@ def test_remote_lock_must_be_canonical(owner):
 
 
 def test_sandbox_keeps_adopted_account_and_refuses_writable_home(tmp_path, monkeypatch):
-    from gway_agent_ops import runtime
+    from gway_agent_ops import runtime, quota_owner
+    monkeypatch.delenv(quota_owner.MODE, raising=False)
+    monkeypatch.setenv('CODEX_HOME', '/ignored/ambient')
 
     home = tmp_path / "owner"
     root = home / ".local/share/gway-agent-ops"
@@ -238,6 +240,28 @@ def test_sandbox_keeps_adopted_account_and_refuses_writable_home(tmp_path, monke
         with pytest.raises(ValueError):
             refresh._context(home)
         bound.add(path)
+    monkeypatch.setenv(quota_owner.MODE, "owner")
+    monkeypatch.delenv("CODEX_HOME")
+    with pytest.raises(quota_owner.IdentityUnavailable, match="missing"):
+        refresh._context(home)
+    selected = home / "alternate" / "private"
+    selected.mkdir(mode=0o700, parents=True)
+    monkeypatch.setenv("CODEX_HOME", str(selected))
+    # Even a valid directory must match the unit's actual binding.
+    with pytest.raises(refresh.SandboxUnavailable):
+        refresh._context(home)
+    monkeypatch.setattr(Path, "samefile", lambda target, source: (
+        target in bound and source == (selected if target.name == "auth.json" else codex) / target.name))
+    mounted = scratch / "auth.json"
+    mounted.write_text(json.dumps({"tokens": {"account_id": "other"}}))
+    with pytest.raises(quota_owner.IdentityUnavailable, match="account_mismatch"):
+        refresh._context(home)
+    mounted.write_text(json.dumps({"tokens": {"account_id": "one"}}))
+    assert refresh._context(home) == context
+    monkeypatch.setenv(quota_owner.MODE, "invalid")
+    with pytest.raises(quota_owner.IdentityUnavailable):
+        refresh._context(home)
+    monkeypatch.delenv(quota_owner.MODE)
     readonly.remove(str(codex))
     with pytest.raises(ValueError):
         refresh._context(home)
@@ -324,3 +348,33 @@ def test_no_persistent_fallback_for_unavailable_runtime(service, owner, monkeypa
     assert refresh.main() == 74
     assert not list(owner.volatile.iterdir())
     owner.rpc.assert_not_called()
+
+
+def test_private_dropin_uses_only_explicit_owner_home(tmp_path):
+    from gway_agent_ops import quota_owner as owner_config
+
+    home = tmp_path / "different-owner"
+    original = home / ".local/share/gway-agent-ops/codex-home"
+    selected = home / "another" / "session"
+    for path in (original, selected):
+        path.mkdir(mode=0o700, parents=True)
+        auth = path / "auth.json"
+        auth.touch(mode=0o600)
+        auth.write_text(json.dumps({"tokens": {"account_id": "synthetic"}}))
+    env = {"CODEX_HOME": str(selected), "NO_IMPORT": "forbidden"}
+    rendered = owner_config.dropin(home, env)
+    assert f"Environment=CODEX_HOME={selected}\n" in rendered
+    assert f"BindReadOnlyPaths={selected}/auth.json:" in rendered
+    assert f"{selected}/config.toml" not in rendered
+    assert "forbidden" not in rendered and "synthetic" not in rendered
+    (home / "alias").symlink_to(selected)
+    for value in ("", "relative", str(tmp_path), str(home / "alias"), "/tmp/%t", str(selected) + "\nX"):
+        with pytest.raises(ValueError):
+            owner_config.dropin(home, {"CODEX_HOME": value})
+    selected.chmod(0o755)
+    with pytest.raises(ValueError):
+        owner_config.dropin(home, env)
+    selected.chmod(0o700)
+    auth.write_text(json.dumps({"tokens": {"account_id": "another"}}))
+    with pytest.raises(owner_config.IdentityUnavailable, match="account_mismatch"):
+        owner_config.dropin(home, env)
