@@ -6,6 +6,7 @@ from pathlib import Path
 import stat
 import subprocess
 import tempfile
+from .release_effect import begin
 from .release_activation import link_snapshot, probe_cli
 from .release_state import HISTORY, LOCK, locked, history_snapshot, write_history
 from .release_publication import (
@@ -120,6 +121,7 @@ def reconcile(sha, previous_sha, *, commit_digest=None, home=None,
         if evidence(root, home, sha, previous_sha, manifest_path)[0] != facts:
             raise ValueError("reconciliation evidence changed")
         if commit_digest is not None and not verified:
+            returned = begin(root, "reconcile", [sha, previous_sha])
             if len(facts["history"]) >= 32:
                 archive_history(root, facts["history_sha256"])
             write_history(root, facts["history"] + [{
@@ -130,6 +132,9 @@ def reconcile(sha, previous_sha, *, commit_digest=None, home=None,
                 "prior_history_sha256": facts["history_sha256"],
                 "manifest_sha256": facts["manifest_sha256"],
             }])
+            if not evidence(root, home, sha, previous_sha, manifest_path)[1]:
+                raise ValueError("history readback unresolved")
+            returned()
         return {"sha": sha, "previous_sha": previous_sha,
                 "manifest_sha256": facts["manifest_sha256"], "evidence_sha256": digest,
                 "status": "verified" if verified or commit_digest is not None else "preview",
@@ -193,10 +198,13 @@ def refresh_declaration(source, sha, previous_sha, target_sha, expected_manifest
         check_target()
         if manifest.get("deployment") != desired:
             verify_playbook(checkout, target_sha, run=run)
+            returned = begin(root, "publish", [sha, target_sha])
             publish_mcp(checkout, home, sha, run=run, verify_live=True,
                         target_sha=target_sha, expected_manifest_sha256=expected_manifest_sha256)
         actual = json.loads(trusted_manifest(manifest_path))
         if actual != {**manifest, "deployment": desired}:
             raise ValueError("declaration readback mismatch")
+        if manifest.get("deployment") != desired:
+            returned()
         return {"status": "declaration_verified", "active_sha": sha,
                 "deployment_sha": target_sha, "deployment_started": False}

@@ -10,6 +10,7 @@ import sys
 from time import monotonic_ns
 
 from .release_activation import Activation, REPORT_UNITS, SCHEDULER_UNITS, plan_user_units
+from .release_effect import begin
 from .release_build import IncompleteBuild, prepare_release, quarantine_incomplete
 from .release_policy import owner_directory, require_checkout, require_idle
 from .release_publication import publish_mcp as _publish_mcp, verify_playbook
@@ -40,6 +41,7 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run,
     require_checkout(source, sha)
     with locked(home) as root:
         require_idle()
+        returned = begin(root, "install", [sha])
         releases = root / "releases"
         releases.mkdir(mode=0o700, exist_ok=True)
         owner_directory(releases)
@@ -86,6 +88,8 @@ def install(source, *, expected_sha=None, home=None, run=subprocess.run,
         checkpoint("history_retention")
         timings["total"] = (last - started) // 1000
         receipt["timings_us"] = timings
+        if enabled:
+            returned()
         return receipt
 
 
