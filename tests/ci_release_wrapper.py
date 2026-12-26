@@ -61,6 +61,48 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" \\
         assert result.returncode == 0, result.stderr[-2500:]
         return json.loads(result.stdout)
 
+    def check_publication(phase):
+        import hashlib
+        import sys
+        sys.path.insert(0, str(source))
+        from gway_agent_ops import maintenance_effects as effects, maintenance_boundary
+        from types import SimpleNamespace
+
+        def digest(value):
+            return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+        def read(path):
+            assert path.lstat().st_uid == 0 and path.lstat().st_mode & 0o777 == 0o600
+            return subprocess.check_output(["/usr/bin/sudo", "-n", "/usr/bin/cat", str(path)])
+
+        raw = read(registry / (".agentops-publication-" + phase))
+        row = json.loads(raw)
+        assert row["owner"] == os.getuid() and row["node"] == os.uname().nodename
+        assert row["boot"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        op = digest(row)
+        journal = registry / ".agentops-effects"
+        stem = row["nonce"]
+        assert read(journal / (stem + ".operation")) == raw
+        intent = read(journal / (stem + ".intent"))
+        final = journal / (stem + ".settled")
+        if phase == "rolled-back":
+            assert not final.exists()
+            assert json.loads(read(journal / (stem + ".rollback"))) == dict(operation=op, restored=row["prior"])
+            return
+        gen = digest(["agentops-manifest-v1", op])
+        actual = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        expected = [[1, "ansible", op, digest(["agentops.json", op, actual, "verified-readback"])]]
+        for kind, data in (("intent", intent), ("settled", read(final))):
+            # Validate the exact bytes as the owner, never execute the checkout as root.
+            with tempfile.NamedTemporaryFile(dir=fixture) as projection:
+                projection.write(data)
+                projection.flush()
+                pin = digest(dict(generation=gen, kind=kind, entries=expected))
+                rows, _ = effects._index(Path(projection.name), pin, kind,
+                    SimpleNamespace(generation=gen, high_water=1), maintenance_boundary._ObservationBudget())
+                assert rows == expected
+        print("Verified both protected publication indexes with AgentOps reader")
+
     def install(sha):
         receipt = wrapper("--expected-sha", sha)
         release = root / "releases" / sha
@@ -72,9 +114,11 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" \\
         assert json.loads(manifest.read_bytes())["revision"] == sha
         assert json.loads(history.read_bytes())["verified"][-1]["sha"] == sha
         assert not list(registry.glob(".agentops-rollback-*"))
+        check_publication("returned")
         assert git("status", "--porcelain", "--untracked-files=all") == ""
 
     wrapper("--expected-sha", first, fault=True, error="previous manifest restored")
+    check_publication("rolled-back")
     assert not manifest.exists() and not history.exists()
     assert not any(link.is_symlink() for link in (entry, current, previous))
     assert not list(units.iterdir())
@@ -113,6 +157,7 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" \\
     prior = {path: path.read_bytes() for path in (manifest, history, *units.iterdir())}
     links = {path: path.readlink() for path in (current, entry)}
     wrapper("--expected-sha", second, fault=True, error="previous manifest restored")
+    check_publication("rolled-back")
     assert all(path.read_bytes() == content for path, content in prior.items())
     assert all(path.readlink() == target for path, target in links.items())
     assert not previous.is_symlink() and not list(registry.glob(".agentops-rollback-*"))
