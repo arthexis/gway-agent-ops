@@ -83,6 +83,61 @@ class CanonicalDeployTests(unittest.TestCase):
         git("commit", "-qm", "Approved source")
         return git, git("rev-parse", "HEAD")
 
+    def test_existing_install_clean_cut_and_next_dispatch(self):
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import Mock
+        from gway_agent_ops import coordination, nonblocking, release_policy
+        from gway_agent_ops.dispatch import admission, timestamp
+        from gway_agent_ops.observation import observe
+        from gway_agent_ops.reporting import enqueue
+
+        self.idle.side_effect = release_policy.require_idle
+        root = self.root / "dispatch"
+        config = {"schema": 1, "epoch": "1"*32, "members": ["gway-001", "gway-004"],
+                  "general_pickup_accepted": False, "explicit_mcp_local_admission": True}
+        ref = "arthexis/test#140"
+        runner = Mock(return_value=Mock(returncode=0))
+
+        def submit(at):
+            return nonblocking.submit(ref, at, source="remote-api", trigger="mcp-submit",
+                                      state_dir=root, runner=runner)["state"]
+
+        with (patch.object(coordination, "configured",
+                           lambda path: coordination.Mailbox(path, config, node="gway-001")),
+              patch("gway_agent_ops.managed_app_server.enabled", return_value=False),
+              patch.object(nonblocking, "resolve", return_value={"labels": []}),
+              patch.object(nonblocking, "_launch_prerequisites", return_value="/usr/bin/agent"),
+              patch.object(nonblocking, "_same_user_runtime_dir", return_value=None)):
+            from gway_agent_ops.restore_issue import reconcile
+            root.mkdir(mode=0o700)
+            legacy = timestamp()
+            reconcile(root, ref, legacy)
+            old = timestamp()
+            self.assertEqual(submit(old), "awaiting_dispatch")
+            with patch("gway_agent_ops.upgrade_dispatch._write", side_effect=OSError), self.assertRaises(OSError):
+                self.install()
+            self.assertEqual(self.install()["discarded_pending"], 1)
+            self.assertEqual(submit(old), "discarded")
+            self.assertEqual(submit(legacy), "discarded")
+            self.assertFalse(list((root / "restored-issues").iterdir()))
+            self.assertEqual(submit(timestamp()), "awaiting_dispatch")
+            self.assertEqual(self.install()["discarded_pending"], 1)
+            self.assertFalse(list((root / "requests").glob("*.json")))
+            runner.assert_not_called()
+            fresh = timestamp()
+            self.assertEqual(submit(fresh), "awaiting_dispatch")
+            now = datetime.now(timezone.utc)
+            sample = {"available": True, "plan": "plus", "applicable": True,
+                      "source": "codex_app_server_rate_limits", "remaining_percent": 90,
+                      "observed_at": now.isoformat(), "resets_at": (now + timedelta(hours=1)).isoformat()}
+            nonblocking.tick_explicit(state_dir=root, runner=runner, now=now, maintenance=lambda: False,
+                                      budget_reader=lambda: dict(five_hour=sample, weekly=sample))
+            runner.assert_called_once()
+            self.assertIn(fresh, runner.call_args.args[0])
+            with admission(ref, fresh, state_dir=root):
+                enqueue(ref, fresh, state_dir=root, status="finished", exit_code=0)
+            self.assertEqual(observe(ref, fresh, state_dir=root)["state"], "finished")
+
     def test_new_release_and_repeat_keep_pinned_checkout_clean(self):
         git, sha = self.git, self.sha
         (self.releases / sha).rename(self.home / "unused-release")

@@ -9,11 +9,12 @@ import subprocess
 SHA = re.compile(r"[a-f0-9]{40}")
 
 
-def require_idle():
+def require_idle(*, preparing_cut=False, state_dir=None, _gate_fd=None):
     from .admission_status import status
-    result = status()
+    result = status(state_dir=state_dir, _gate_fd=_gate_fd) if state_dir is not None else status()
     if (result.get("state") != "idle" or result.get("active_count") != 0
-            or any(result.get(key) for key in ("reservations", "explicit_submissions",
+            or (not preparing_cut and result.get("explicit_submissions"))
+            or any(result.get(key) for key in ("reservations",
                 "repository_leases", "external_writers", "quota_suspensions",
                 "retained_resume_reservations"))):
         raise ValueError("admission not idle")

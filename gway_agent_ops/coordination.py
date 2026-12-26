@@ -393,6 +393,10 @@ class Mailbox:
                         require(row["outcome"]==decision["outcome"])
                     db.execute(f"UPDATE {table} SET state='released' WHERE identity=?",(row["identity"],))
                 elif row["state"]=="pending" and state in ("reserved","replayed"):
+                    if table == "intents" and state == "reserved":
+                        from .restore_issue import predates_cut
+                        if predates_cut(self.path.parent, row["at"]):
+                            state = "terminal"
                     db.execute(f"UPDATE {table} SET state=? WHERE identity=?",(state,row["identity"]))
                     db.execute("DELETE FROM intent_contention WHERE identity=?",(row["identity"],))
                 elif row["state"]=="pending" and state=="busy":

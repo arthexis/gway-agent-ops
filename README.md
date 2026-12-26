@@ -25,8 +25,14 @@ executable. **Do not pass `--apply`, `--dry-run`, or `--json` for installation**
 all three are prune-only options, and normal installation already prints JSON.
 Both direct and broker installation require the approved full SHA and a clean
 checkout. The installer checks AgentOps admission under the owner lock before
-building and again before activation. Pending work and reservations block the
-operation. The checks are snapshots and do not reserve a maintenance window.
+building and again before activation. Every approved installation, including a same-SHA reinstall, automatically
+discards unlaunched explicit submissions and scheduled one-shot requests after
+build verification. The receipt reports discarded_pending. A single UTC cutoff
+supersedes older request identities. Submit with a fresh timestamp after the
+cut. No inventory import or manual reconciliation is needed. Cancellation is
+permanent even if publication rolls back. Active workers, ambiguous launches,
+suspensions and resource conflicts still prevent unsafe activation. Execution
+receipts, approvals and recurring policy survive. The checks are snapshots and do not reserve a maintenance window.
 The installer reads systemd inputs from the approved Git blobs and compares
 the publication playbook and all imported tasks with their Git blobs before
 calling Ansible. Declaration-only refresh uses the approved target checkout

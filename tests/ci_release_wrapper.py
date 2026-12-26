@@ -103,8 +103,9 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" \\
                 assert rows == expected
         print("Verified both protected publication indexes with AgentOps reader")
 
-    def install(sha):
+    def install(sha, discarded=0):
         receipt = wrapper("--expected-sha", sha)
+        assert receipt["discarded_pending"] == discarded
         release = root / "releases" / sha
         assert receipt["installed_sha"] == receipt["live_mcp_sha"] == sha
         assert receipt["prune_enabled"] and receipt["timings_us"]["total"] > 0
@@ -161,7 +162,27 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" \\
     assert all(path.read_bytes() == content for path, content in prior.items())
     assert all(path.readlink() == target for path, target in links.items())
     assert not previous.is_symlink() and not list(registry.glob(".agentops-rollback-*"))
-    install(second)
+    # Exercise both installed releases through their own Python environments.
+    def scheduled(action):
+        subprocess.run([str(current / "bin/python"), "-I", "-c", """
+from datetime import datetime, timedelta, timezone
+from gway_agent_ops import scheduler
+from gway_agent_ops.task_ledger import TaskLedger
+ref = "arthexis/test#140"
+if ACTION == "after":
+    assert scheduler.list_schedules() == []
+if ACTION == "before":
+    with TaskLedger(scheduler.ledger_path()) as ledger:
+        ledger.discover(ref)
+        ledger.decide(ref, "approve", actor="operator")
+due = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+result = scheduler.create(ref, due, resolver=lambda _: dict(
+    labels=["gway-001"], state="open", creator="arthexis"))
+assert result["state"] == "scheduled"
+""".replace("ACTION", repr(action))], env=dict(os.environ, HOME=str(home)), check=True)
+    scheduled("before")
+    install(second, discarded=1)
+    scheduled("after")
     assert previous.resolve(strict=True) == root / "releases" / first
     assert (units / Path(template).name).read_bytes() == (source / template).read_bytes()
     preview = wrapper("--prune", "--json")

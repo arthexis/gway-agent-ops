@@ -258,6 +258,39 @@ def _inspect_record(record, *, observer=None):
             "execution_terminal": False}
 
 
+@contextmanager
+def pending_schedules(home):
+    """Match tick's order: acquire SQLite write authority before submission."""
+    path = (ledger_path() if home == Path.home() else
+            home / ".local/state/gway-agent-ops/tasks.sqlite3")
+    try:
+        with _read_db(path):
+            pass
+    except FileNotFoundError:
+        yield lambda cutoff: 0
+        return
+    except ValueError as exc:
+        if str(exc) != "schedule_schema_missing":
+            raise
+        yield lambda cutoff: 0
+        return
+    with TaskLedger(path) as ledger:
+        db = ledger.db
+        db.execute("BEGIN IMMEDIATE")
+
+        def discard(cutoff):
+            count = db.execute("DELETE FROM schedules WHERE state='scheduled' AND dispatch_at<=?",
+                               (cutoff,)).rowcount
+            db.execute("COMMIT")
+            return count
+
+        try:
+            yield discard
+        finally:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+
+
 def cancel(schedule_id, *, ledger_path=None):
     get(schedule_id, ledger_path=ledger_path)
     with TaskLedger(globals()["ledger_path"](ledger_path)) as ledger:

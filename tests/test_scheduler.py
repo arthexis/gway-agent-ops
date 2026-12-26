@@ -514,3 +514,18 @@ def test_weekly_only_scheduler(ledger):
     result = scheduler.tick(ledger_path=ledger, now=NOW + timedelta(hours=1), resolver=trusted,
                             budget_reader=lambda: data, submitter=lambda *a, **kw: {"state": "requested"})
     assert result["results"][0]["state"] == "requested"
+
+
+def test_upgrade_drops_one_shot_without_dropping_approval(ledger, monkeypatch):
+    from gway_agent_ops.upgrade_dispatch import cut_pending
+    monkeypatch.setenv("GWAY_AGENT_LEDGER_PATH", str(ledger))
+    now = datetime.now(timezone.utc) - timedelta(minutes=1)
+    due = (now + timedelta(hours=1)).isoformat()
+    scheduler.create(REF, due, ledger_path=ledger, now=now, resolver=trusted)
+    from unittest.mock import patch
+    with patch("gway_agent_ops.upgrade_dispatch._write", side_effect=OSError), pytest.raises(OSError):
+        cut_pending(ledger.parent / "dispatch", home=Path.home())
+    assert len(scheduler.list_schedules(ledger_path=ledger)) == 1
+    assert cut_pending(ledger.parent / "dispatch", home=Path.home()) == 1
+    assert scheduler.list_schedules(ledger_path=ledger) == []
+    assert scheduler.create(REF, due, ledger_path=ledger, resolver=trusted)["state"] == "scheduled"

@@ -575,3 +575,14 @@ def test_empty_stage_rejects_old_time_and_dispatches_next_issue(lab, on_node, mo
     assert subprocess.run(command, capture_output=True).returncode != 0
     assert observe(REF, new_at, state_dir=root)["state"] == "finished"
     assert not (root / "restored-issues").exists()
+
+
+def test_upgrade_settles_late_grant_without_launch(lab):
+    from gway_agent_ops.upgrade_dispatch import cut_pending
+    root, box, runner, submit, tick, decision = lab
+    assert submit()["state"] == "awaiting_grant"
+    assert cut_pending(root, home=root) == 1
+    original = decision()
+    assert box().snapshot() == [{**original, "state": "terminal"}]
+    assert tick() == {}
+    runner.assert_not_called()
