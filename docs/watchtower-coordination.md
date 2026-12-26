@@ -83,7 +83,9 @@ admission remains effective. Existing grants keep their original route.
 Worker acceptance rechecks the destination, epoch, workspace and exact
 identity. Never fail over automatically to another destination.
 
-Managed App Server suspension, scoped continuation, coordinated quota probes
+Managed App Server suspension and ordinary resume verify the original local
+acceptance, node, epoch, workspace and native effect receipts. Scoped
+continuation, coordinated account quota probes
 and external repository writers still require compatible claim settlement.
 These paths cannot infer a successful effect from an absent receipt. Drain
 old workers before upgrading. A node-local invocation has no global replay

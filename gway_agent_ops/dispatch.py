@@ -158,6 +158,13 @@ def admission(issue: str, at: str, *, state_dir: Path | None = None, comment_bas
                 record = {"issue": issue, "at": at, "accepted_at": timestamp()}
                 if claim is not None:
                     record["coordination_claim"] = claim
+                elif allow_local:
+                    from .coordination import configured, local_invocation, require
+                    destination = configured(directory)
+                    if destination is not None:
+                        require(local_invocation(destination, issue, at))
+                        record["local_destination"] = {"node": destination.node,
+                                                       "epoch": destination.config["epoch"]}
                 # A direct CLI worker may have a dedicated, identity-bound
                 # systemd service. Capture provenance before accepting work.
                 # Interactive/legacy CLI calls keep the existing fail-closed

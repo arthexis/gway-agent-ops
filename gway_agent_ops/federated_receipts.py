@@ -23,7 +23,7 @@ def _bound(root,box,watch_id,spec_digest):
         raise ValueError("federated_receipt_epoch_changed")
     if suspended["issue"].split("#",1)[0].casefold()!=row["spec"]["repository"]:
         raise ValueError("federated_receipt_repository_changed")
-    box.verify(suspended["issue"],suspended["at"],_accepted(root,suspended["issue"],suspended["at"])["coordination_claim"])
+    coordination.verify_acceptance(box,suspended["issue"],suspended["at"],_accepted(root,suspended["issue"],suspended["at"]))
     return row,suspended
 
 

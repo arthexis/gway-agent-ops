@@ -93,7 +93,7 @@ def execution_projection(row):
     reservation=("released" if phase=="released" else "release_pending" if phase in ("settled","retired") else "retained")
     return {"resume_phase":phase,"execution_state":execution,
             "capacity_state":"released" if capacity_released else "held",
-            "reservation_state":reservation,
+            **({} if row.get("local_dispatch") else {"reservation_state":reservation}),
             **({"resume_diagnostic":row["diagnostic"]} if "diagnostic" in row else {})}
 
 
@@ -114,7 +114,7 @@ def retained_reservations(root):
             raise ValueError("quota_resume_record_invalid")
         row=record_for(raw["issue"],raw["at"],root)
         view=execution_projection(row)
-        if view["capacity_state"]=="released" and view["reservation_state"]!="released":
+        if view["capacity_state"]=="released" and view.get("reservation_state", "released")!="released":
             result.append({"issue":row["issue"],"at":row["at"],
                            "generation":row.get("generation"),**view})
     return result
@@ -237,7 +237,9 @@ def _accepted(root,ref,at):
     background._private_file(path)
     matches=[row for row in map(json.loads,path.read_text().splitlines())
              if row.get("issue")==ref and row.get("at")==at]
-    if len(matches)!=1 or type(matches[0].get("coordination_claim")) is not dict:
+    if len(matches)!=1 or not (
+            (type(matches[0].get("coordination_claim")) is dict and "local_destination" not in matches[0])
+            or (type(matches[0].get("local_destination")) is dict and "coordination_claim" not in matches[0])):
         raise ValueError("quota_resume_acceptance_unverified")
     return matches[0]
 
@@ -267,7 +269,7 @@ def _binding(root,ref,at,*,now=None):
         raise ValueError("quota_resume_coordination_unavailable")
     if ("epoch" in suspended and suspended["epoch"]!=box.config["epoch"]) or (external and "epoch" not in suspended):
         raise ValueError("quota_resume_epoch_changed")
-    box.verify(ref,at,accepted["coordination_claim"])
+    coordination.verify_acceptance(box,ref,at,accepted)
     bound=parking.binding(ref,at,root)
     if bound is None or bound["path"]!=prior["workspace"]:
         raise ValueError("quota_resume_workspace_unbound")
@@ -369,6 +371,8 @@ def schedule(ref,at,*,root=None,runner=subprocess.run,automatic=False):
              "source_generation":suspended.get("generation",0),"source_suspended_at":suspended["suspended_at"],
              "epoch":box.config["epoch"],"account":prior["account"],
              "prior_turn":prior["turn_id"],"queued_at":timestamp()}
+        if "local_destination" in accepted:
+            row["local_dispatch"] = True
         _save(root,row)
         # Never retry systemd-run after writing this intent, even if the
         # return code or receipt is missing. The exact worker may arrive late.
@@ -481,7 +485,7 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
                 latest=coordination.configured(root)
                 if latest is None or latest.config["epoch"]!=row["epoch"] or (latest.config.get("quota_probe_coordination") is not True and scope is None):
                     return False
-                latest.verify(ref,at,accepted["coordination_claim"])
+                coordination.verify_acceptance(latest,ref,at,accepted)
                 return True
 
             # Preserve the original journal. This new segment has its own
@@ -628,6 +632,8 @@ def _settle(root,row):
     box=coordination.configured(root)
     if box is None or box.config["epoch"]!=row["epoch"]:
         raise ValueError("quota_resume_epoch_changed")
+    if "local_destination" in accepted:
+        coordination.verify_acceptance(box,ref,at,accepted)
     status="finished" if code==0 else "codex_failed"
     findings=terminal["findings"]
     delivered=root/"delivered"/(_key(ref,at)+".json")
@@ -641,6 +647,9 @@ def _settle(root,row):
         raise ValueError("quota_resume_report_conflict")
     row={**row,"phase":"settled"}
     _save(root,row)
+    if "local_destination" in accepted:
+        _save(root,{**row,"phase":"released"})
+        return {"state":status,"local_settlement":True}
     box.terminal(ref,at,accepted["coordination_claim"])
     state,_=box.submission(ref,at,create=False)
     if state=="released":
@@ -686,6 +695,8 @@ def _retire(root,row,runner):
     box=coordination.configured(root)
     if box is None or box.config["epoch"]!=row["epoch"]:
         raise ValueError("quota_resume_epoch_changed")
+    if "local_destination" in accepted:
+        coordination.verify_acceptance(box,ref,at,accepted)
     if row.get("scoped_quota_retirement"):
         from . import scoped_continuation as scoped
         if scoped.quota_retirement_evidence(root,ref,at,row["generation"])!=row["scoped_quota_retirement"]:
@@ -697,7 +708,7 @@ def _retire(root,row,runner):
         if event is None or receipts.digest(event)!=binding["digest"]:
             raise ValueError("external_wait_retirement_receipt_changed")
     if row["phase"]=="retiring":
-        box.verify(ref,at,accepted["coordination_claim"])
+        coordination.verify_acceptance(box,ref,at,accepted)
         if not row.get("wait_retirement"):
             _inactive(row,runner)
         archive=parking.park(ref,at,root=root)
@@ -716,6 +727,9 @@ def _retire(root,row,runner):
         report=enqueue(ref,at,state_dir=root,status="interrupted")
     if report["status"]!="interrupted" or report.get("exit_code") is not None:
         raise ValueError("quota_resume_report_conflict")
+    if "local_destination" in accepted:
+        _save(root,{**row,"phase":"released"})
+        return {"state":"interrupted","workspace":archive,"local_settlement":True}
     box.terminal(ref,at,accepted["coordination_claim"])
     state,_=box.submission(ref,at,create=False)
     if state=="released":
@@ -767,7 +781,7 @@ def _retire_wait(root,ref,at,row,runner):
             accepted=_accepted(root,ref,at)
             if box is None or box.config["epoch"]!=scope["epoch"]:
                 raise ValueError("quota_resume_epoch_changed")
-            box.verify(ref,at,accepted["coordination_claim"])
+            coordination.verify_acceptance(box,ref,at,accepted)
             if row is None:
                 row={"schema":1,"issue":ref,"at":at,"generation":0,"source_generation":0,
                      "source_suspended_at":current["suspended_at"],"queued_at":timestamp(),
@@ -790,7 +804,7 @@ def _retire_wait(root,ref,at,row,runner):
     epoch=row["epoch"] if row is not None else current.get("epoch")
     if box is None or epoch!=box.config["epoch"]:
         raise ValueError("quota_resume_epoch_changed")
-    box.verify(ref,at,accepted["coordination_claim"])
+    coordination.verify_acceptance(box,ref,at,accepted)
     if row is None:
         row={"schema":1,"issue":ref,"at":at,"generation":0,"source_generation":0,
              "source_suspended_at":current["suspended_at"],"queued_at":timestamp(),
@@ -829,7 +843,7 @@ def reconcile(ref,at,*,generation,root=None,runner=subprocess.run,now=None,retir
         box=coordination.configured(root)
         if box is None or box.config["epoch"]!=row["epoch"]:
             raise ValueError("quota_resume_epoch_changed")
-        box.verify(ref,at,_accepted(root,ref,at)["coordination_claim"])
+        coordination.verify_acceptance(box,ref,at,_accepted(root,ref,at))
         segment=_segment(root,ref,at,generation)
         if row["phase"]=="queued":
             queued=datetime.fromisoformat(row["queued_at"].replace("Z","+00:00"))

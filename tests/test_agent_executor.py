@@ -53,6 +53,27 @@ class ExecutionTests(unittest.TestCase):
                              runtime=runtime, **kwargs)
         return result, seen
 
+    def test_destination_submission_reaches_provisioning_and_executes_once(self):
+        from gway_agent_ops import coordination, nonblocking
+        from unittest.mock import Mock
+        box = coordination.Mailbox(self.state, {"epoch": "1"*32, "members": ["gway-001"],
+                                  "general_pickup_accepted": False}, node="gway-001")
+        launch = Mock(return_value=Mock(returncode=0))
+        with patch.object(coordination, "configured", return_value=box), \
+             patch.object(nonblocking, "resolve", return_value=self.issue), \
+             patch.object(nonblocking, "_launch_prerequisites", return_value="/verified/agent"), \
+             patch.object(nonblocking, "_same_user_runtime_dir", return_value=None):
+            result = nonblocking.submit("arthexis/example#19", "2026-10-13T01:00:00Z",
+                                        state_dir=self.state, runner=launch)
+            self.assertEqual(result["state"], "requested")
+            launch.assert_called_once()
+            result, seen = self.call()
+            self.assertEqual(result["status"], "finished")
+            with self.assertRaises(Duplicate):
+                self.call(seen=seen)
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(box.snapshot(), [])
+
     def test_normal_zero_is_codex_finished_not_host_complete(self):
         result, seen = self.call()
         self.assertEqual(result["status"], "finished")

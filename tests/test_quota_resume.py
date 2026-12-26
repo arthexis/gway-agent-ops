@@ -20,14 +20,15 @@ EPOCH="b"*32
 
 
 @pytest.fixture
-def ready(managed,monkeypatch):
+def ready(managed,monkeypatch,request):
     _,path,root,_=managed
     parking.mark_created(path,"arthexis/example")
     box=coordination.Mailbox(root,{"epoch":EPOCH,"members":["gway-001","gway-004"],
         "general_pickup_accepted":False,"quota_probe_coordination":True},node="gway-001")
     monkeypatch.setattr(coordination,"configured",lambda *a:box)
-    box.submission(REF,AT)
-    box.apply([{**box.snapshot()[0],"state":"reserved"}])
+    if getattr(request, "param", None) != "local":
+        box.submission(REF,AT)
+        box.apply([{**box.snapshot()[0],"state":"reserved"}])
     home=root/"codex"
     home.mkdir(mode=0o700)
     (home / "config.toml").write_text('approval_policy = "never"\n')
@@ -469,3 +470,24 @@ def test_resolved_interactive_resume_policy_rejected_before_journal(ready,monkey
     assert REF in q.sweep(root)["reconciled"]
     assert capacity.unresolved(root)==[]
     assert box.submission(REF,AT,create=False)[0]=="reserved"
+
+@pytest.mark.parametrize("ready", ["local"], indirect=True)
+def test_local_resume_uses_original_acceptance_without_issue_grant(ready):
+    root, _, box, _, _ = ready
+    assert box.submission(REF, AT, create=False)[0] == "absent"
+    assert queue(root)["state"] == "queued"
+    with patch.object(box, "terminal", side_effect=AssertionError("central release")):
+        result = worker(ready)
+    assert result["state"] == "finished" and result["local_settlement"]
+    assert q.record_for(REF, AT, root)["phase"] == "released"
+    assert box.submission(REF, AT, create=False)[0] == "absent"
+    with pytest.raises(ValueError, match="not_queued"):
+        worker(ready)
+
+
+@pytest.mark.parametrize("ready", ["local"], indirect=True)
+def test_local_resume_rejects_changed_destination(ready):
+    root, _, box, _, _ = ready
+    with patch.object(box, "node", "gway-004"), pytest.raises(ValueError):
+        queue(root)
+    assert q.record_for(REF, AT, root) is None

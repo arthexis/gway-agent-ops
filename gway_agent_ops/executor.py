@@ -206,7 +206,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
             return False
 
     with admission(key, at, state_dir=state_dir, comment_baseline=issue['comments'],
-                   allow_local=not use_app_server) as accepted:
+                   allow_local=scope is None) as accepted:
         try:
             workspace_bound=bind(key, accepted["at"], checkout=resolved, initial=initial_workspace, root=state_dir)
             if scope is not None and not workspace_bound:
@@ -235,7 +235,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                         prior=prior["thread"] if prior else None)
                     from . import external_receipts, quota_resume, initial_await
                     capture_await=lambda result: None
-                    if (scope is not None or (external_receipts.enabled() and quota_resume.enabled())) and accepted.get("coordination_claim"):
+                    if (scope is not None or (external_receipts.enabled() and quota_resume.enabled())) and (accepted.get("coordination_claim") or accepted.get("local_destination")):
                         environment={**environment,"GWAY_AGENT_EXTERNAL_AWAIT_CONTEXT":token}
                         if scope is None:
                             prompt += external_receipts.instruction()

@@ -267,7 +267,7 @@ def test_destination_admits_without_a_central_grant(lab, on_node):
         assert tick() == {}
         runner.assert_called_once()
         with pytest.raises(coordination.CoordinationError), admission(REF, AT, state_dir=root, allow_local=False):
-            pytest.fail("managed App Server must not accept a local launch fence")
+            pytest.fail("a centrally scoped invocation must not accept a local launch fence")
         with admission(REF, AT, state_dir=root) as receipt:
             assert "coordination_claim" not in receipt
             assert observe(REF, AT, state_dir=root)["submission_trace_id"] == "a" * 32
@@ -345,14 +345,14 @@ def test_local_uncertain_launch_and_restart_never_replay(lab, on_node):
     runner.assert_not_called()
 
 
-def test_managed_app_server_stays_coordinated(lab, on_node, monkeypatch):
+def test_managed_app_server_uses_destination(lab, on_node, monkeypatch):
     from gway_agent_ops import managed_app_server
     root, _, runner, submit, tick, _ = lab
     monkeypatch.setattr(managed_app_server, "enabled", lambda: True)
-    assert submit()["state"] == "awaiting_grant"
-    assert len(coordination.configured(root).snapshot()) == 1
-    assert tick()["processed"][0]["state"] == "awaiting_grant"
-    runner.assert_not_called()
+    assert submit()["state"] == "awaiting_dispatch"
+    assert coordination.configured(root).snapshot() == []
+    assert tick()["processed"][0]["state"] == "requested"
+    runner.assert_called_once()
 
 
 def test_default_mcp_dispatch_without_reservation(lab, on_node):

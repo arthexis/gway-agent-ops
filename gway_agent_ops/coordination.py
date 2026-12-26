@@ -419,10 +419,19 @@ def configured(root=DEFAULT_STATE):
 
 def independent_dispatch(box):
     """Ordinary invocations need only local workspace and launch authority."""
-    from .managed_app_server import enabled
-    return (box is not None and not enabled()
-            and not box.config.get("external_repository_leases", False)
-            and not box.config.get("quota_probe_coordination", False))
+    return box is not None and not box.config.get("external_repository_leases", False)
+
+
+def verify_acceptance(box, ref, at, accepted):
+    """Use the durable acceptance route; never convert a legacy claim."""
+    require(accepted.get("issue") == ref and accepted.get("at") == at)
+    if "coordination_claim" in accepted:
+        require("local_destination" not in accepted)
+        return box.verify(ref, at, accepted["coordination_claim"])
+    require(box is not None and accepted.get("local_destination") ==
+            {"node": box.node, "epoch": box.config["epoch"]}
+            and local_invocation(box, ref, at))
+    return True
 
 
 def local_invocation(box, ref, at):
@@ -456,7 +465,7 @@ def reserve_admission(ref,at,*,marker,allow_local=True):
             # marker. A pre-fence, revoked or legacy marker is not authority.
             from .nonblocking import _local_mailbox
             require(allow_local is True and claim is None
-                    and record["state"] in ("requested", "launch_unconfirmed")
+                    and record["state"] in ("requested", "launch_unconfirmed", "provisioning")
                     and record.get("workspace") == os.environ.get("GWAY_AGENT_WORKSPACE_ROOT")
                     and type(record.get("launch_attempted_at")) is str
                     and timestamp(record["launch_attempted_at"]) == record["launch_attempted_at"])
@@ -471,7 +480,7 @@ def reserve_admission(ref,at,*,marker,allow_local=True):
                     and record.get("coordination_node") == box.node
                     and record.get("coordination_epoch") == box.config["epoch"]
                     and record.get("workspace") == os.environ.get("GWAY_AGENT_WORKSPACE_ROOT", "")
-                    and record["state"] in ("requested", "launch_unconfirmed")
+                    and record["state"] in ("requested", "launch_unconfirmed", "provisioning")
                     and timestamp(record["launch_attempted_at"]) == record["launch_attempted_at"]
                     and local_invocation(box, ref, at))
             return None
@@ -571,6 +580,12 @@ def reconcile_terminal(ref,at,*,root=None,orphan_only=False,orphan_first_seen=No
             require(state.get("state") in ("unknown","released","preacceptance_failed") or
                     (state.get("state") in ("finished","codex_failed","yielded")
                      and type(state.get("exit_code")) is int))
+            if not orphan_only and state.get("state") in ("finished","codex_failed","yielded"):
+                from .quota_resume import _accepted
+                accepted = _accepted(root, ref, at)
+                if "local_destination" in accepted:
+                    verify_acceptance(box, ref, at, accepted)
+                    return {"state": "local_terminal"}
             repo,identity=keys(ref,at)
             with box.tx() as db:
                 row=db.execute("SELECT * FROM intents WHERE identity=?",(identity,)).fetchone()
