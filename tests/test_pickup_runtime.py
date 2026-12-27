@@ -206,3 +206,25 @@ def test_task_overlap_uses_current_ledger_not_old_dispatch(tmp_path):
     with TaskLedger(path) as ledger:
         ledger.db.execute("UPDATE tasks SET state='finished'")
     assert runtime._overlap(REF, NOW, root, path) is None
+
+
+def test_pickup_submission_never_falls_back_to_a_remote_claim(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from gway_agent_ops import coordination, nonblocking, stale_recovery
+    args, _, _, quota, calls = make_fixture(tmp_path)
+    quota["rateLimits"]["primary"]["usedPercent"] = 0
+    root = tmp_path / "dispatch"
+    forbidden = Mock(side_effect=AssertionError("legacy coordination or launch"))
+    monkeypatch.setattr(stale_recovery, "reconcile_pending", forbidden)
+    monkeypatch.setattr(stale_recovery, "reconcile_orphan_grants", forbidden)
+    monkeypatch.setattr(coordination, "reserve_submission", forbidden)
+    monkeypatch.setattr(coordination, "configured", lambda root: None)
+    monkeypatch.setattr(nonblocking, "_launch_prerequisites", lambda: "/fixture/agent")
+    monkeypatch.setattr(nonblocking, "resolve", args["resolver"])
+    args["overlap_check"] = runtime._overlap
+    args["submitter"] = lambda ref, at, **kw: nonblocking.submit(
+        ref, at, state_dir=root, runner=forbidden, **kw)
+    result = runtime.tick(**args)
+    assert result["state"] == "deferred" and result["reason"] == "busy"
+    assert not calls and not list((root / "requests").glob("*.json"))
+    forbidden.assert_not_called()

@@ -232,7 +232,10 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
             local = _local_mode(configured(root))
         except _COORDINATION_FAILURE:
             return {"issue": ref, "at": at, "state": "coordination_unavailable"}
-    if not marker.exists() and not local:
+    pickup = (source, trigger) == ("automatic-pickup", "node-label")
+    if pickup and pickup_preflight is None:
+        raise ValueError("pickup_preflight_required")
+    if not marker.exists() and not local and not pickup:
         from .stale_recovery import reconcile_pending, reconcile_orphan_grants
         reconcile_pending(state_dir=root, runner=runner)
         reconcile_orphan_grants(state_dir=root, exclude=(ref, at))
@@ -360,6 +363,11 @@ def submit(ref: str, at: str, *, allowed_repositories: tuple[str, ...] | None = 
                                       launch_attempted_at=timestamp())
                 _write(marker, request_record)
                 return _launch(ref, at, digest, executable, marker, request_record, runner)
+        if pickup:
+            # A new automatic assignment cannot acquire a legacy global
+            # reservation or adopt a prior invocation on another route.
+            return {"issue": ref, "at": at, "state": "busy",
+                    "reason": "pickup_local_destination_unavailable"}
         try:
             claim = reserve_submission(ref, at, root=root)
         except Busy:
