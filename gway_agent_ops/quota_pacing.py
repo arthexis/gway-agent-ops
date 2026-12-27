@@ -21,7 +21,8 @@ def pacing(budgets, *, now=None):
     Not a prediction of availability, rate of future usage, or reset evidence.
     """
     now = now or datetime.now(timezone.utc)
-    schedule = working_hours.schedule()
+    schedule = None
+    loaded = False
     result = {}
     for name, minutes in DURATION_MINUTES.items():
         row = {"actual_used_percent": None, "linear_expected_used_percent": None,
@@ -43,8 +44,13 @@ def pacing(budgets, *, now=None):
                 continue
             row.update(actual_used_percent=round(100 - remaining, 2),
                        linear_expected_used_percent=round(100 * (duration - to_reset) / duration, 2))
-            if (schedule and window.get("source") == "codex_app_server_rate_limits"
+            if (window.get("source") == "codex_app_server_rate_limits"
                     and window.get("applicable") is True):
+                if not loaded:
+                    schedule = working_hours.schedule()
+                    loaded = True
+                if not schedule:
+                    continue
                 row["working_linear_expected_used_percent"] = working_hours.expected(
                     schedule, observed, reset, duration)
         except (OSError, KeyError, AttributeError, TypeError, OverflowError, ValueError):

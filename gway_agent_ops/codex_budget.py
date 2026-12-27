@@ -145,14 +145,14 @@ def read_display_budgets(root=None, *, cache_dir=None):
     from .codex_quota_index import QuotaIndex
     use_live = root is None and cache_dir is None
     root = _sessions(root)
+    account = _account(root)
     if use_live:
         from .quota_display import read
-        observed = read(_account(root))
+        observed = read(account)
         if observed is not None:
             return observed
     cache_dir = Path(cache_dir) if cache_dir is not None else Path.home() / ".cache" / "gway-agent-ops-quota"
     try:
-        account = _account(root)
         with QuotaIndex(root, cache_dir, account) as index:
             return _read_budgets(root, index, account)
     except (OSError, ValueError, TypeError):
