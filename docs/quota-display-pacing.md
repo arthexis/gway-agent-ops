@@ -141,3 +141,30 @@ environment change. The child sees scratch as HOME and CODEX_HOME. The
 application verifies the bound identity against the original account and
 retains the original RPC and publication checks. Workers, manual diagnostics,
 pickup, scheduling and admission keep their original authentication.
+
+## Optional working-hours linear estimate (WLE)
+
+The CLI and MCP status and quota diagnostic add
+`working_linear_expected_used_percent` to each existing pacing row.
+The account owner may configure `~/.config/gway-agent-ops/working-hours.json`
+using this example (no schedule is installed by default).
+
+```json
+{"timezone":"America/Monterrey","windows":["08:00-23:00"]}
+```
+
+Use local 24-hour HH:MM ranges every day, inclusive start and exclusive
+end. Multiple ranges form a union. An earlier end crosses midnight.
+Equal endpoints are invalid. For 14 or 16 hours change the end to 22:00
+or the start to 07:00 respectively. Time outside the union is unavailable.
+
+WLE divides scheduled seconds from reset minus the window duration through
+the verified observation by all scheduled seconds through reset. A weekly
+reset at 08:00 followed by observation at 10:00 yields 2/105 = 1.90% WLE
+and 2/168 = 1.19% LE. Skipped DST minutes contribute nothing and repeated
+minutes count twice. Partial days count only inside the window. WLE reaches
+100% at the scheduled end and stays flat outside working hours. Expired
+observations require fresh evidence after reset. Missing or invalid config,
+zero working seconds, inapplicable windows, stale evidence and session
+fallback return null. Overnight automation still consumes actual quota.
+Neither benchmark affects remaining quota, reset time, admission or pickup.

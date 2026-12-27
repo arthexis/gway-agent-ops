@@ -2,6 +2,8 @@
 from datetime import datetime, timezone
 import math
 
+from . import working_hours
+
 DURATION_MINUTES = {"five_hour": 300, "weekly": 10080}
 MAX_AGE_SECONDS = 900
 
@@ -19,9 +21,11 @@ def pacing(budgets, *, now=None):
     Not a prediction of availability, rate of future usage, or reset evidence.
     """
     now = now or datetime.now(timezone.utc)
+    schedule = working_hours.schedule()
     result = {}
     for name, minutes in DURATION_MINUTES.items():
-        row = {"actual_used_percent": None, "linear_expected_used_percent": None}
+        row = {"actual_used_percent": None, "linear_expected_used_percent": None,
+               "working_linear_expected_used_percent": None}
         result[name] = row
         try:
             window = budgets[name]
@@ -39,6 +43,10 @@ def pacing(budgets, *, now=None):
                 continue
             row.update(actual_used_percent=round(100 - remaining, 2),
                        linear_expected_used_percent=round(100 * (duration - to_reset) / duration, 2))
-        except (KeyError, AttributeError, TypeError, OverflowError, ValueError):
+            if (schedule and window.get("source") == "codex_app_server_rate_limits"
+                    and window.get("applicable") is True):
+                row["working_linear_expected_used_percent"] = working_hours.expected(
+                    schedule, observed, reset, duration)
+        except (OSError, KeyError, AttributeError, TypeError, OverflowError, ValueError):
             continue
     return result
