@@ -115,7 +115,7 @@ def unresolved(root: Path, *, display_snapshot: bool = False) -> list[tuple[str,
         if display_snapshot and key in finished:
             return "finished"
         options = {"_display_acceptances": snapshot} if snapshot is not None else {}
-        result = observe(ref, at, state_dir=root, **options)
+        result = observe(ref, at, state_dir=root, _include_progress=False, **options)
         state = result["state"]
         if result.get("capacity_state") == "released":
             return None  # capacity only; does not assert execution success
