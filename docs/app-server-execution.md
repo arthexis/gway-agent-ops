@@ -1,5 +1,14 @@
 # Managed App Server execution evidence (P2, epic #157)
 
+## Current scope
+
+Remote #1262 and AgentOps #266 supersede legacy reservation and rollout
+descriptions below. These historical mechanisms are not acceptance criteria
+for new work. Remote transports authorized operations. Local operational
+evidence supports the current task. Installation discards pending dispatch,
+and rollback cannot restore it. Completed history does not gate admission.
+For diagnostic retention see [service diagnostics](service-diagnostics.md).
+
 The existing opt-in backend now retains private, immutable-binding evidence per
 accepted issue/dispatch timestamp under dispatch/app-server. No new admission
 route, credentials, network listener, auto-retry or automatic activation.
@@ -14,8 +23,7 @@ route, credentials, network listener, auto-retry or automatic activation.
 
 A missing acknowledgment may conceal a launched turn. An acknowledged turn or
 even a terminal notification does not prove external effects, process cleanup,
-report delivery or authorization to resume. The existing accepted dispatch
-and repository reservation remain authoritative. Only a reaped matching
+report delivery or authorization to resume. Use current application-local task evidence. Only a reaped matching
 terminal result can enter existing reporting/yield handling, and successful
 legacy-shaped output must match the recorded thread. Never retry uncertain
 launches or fall back to codex exec mid-flight. Keep journal data private;
@@ -38,7 +46,7 @@ fixed states and allowlisted error codes, no history items, raw IDs, binding pat
 or account hashes. It refuses inconsistent or racing observations.
 
 This command does not prove the original process stopped, nor release or update
-the original dispatch, journal, reservation or outbox. A terminal history
+the original dispatch, journal or outbox. A terminal history
 record is evidence only. Pagination scans at most 8 pages of 32 turns, with a
 4 MiB aggregate / 1 MiB frame cap and 15s RPC deadline; no items are hydrated.
 The complete bounded scan is required even when the target appears early.
@@ -54,8 +62,16 @@ new server). No inference or automatic retry is performed.
 `agent app-server-interrupt OWNER/REPO#NUMBER --at TIMESTAMP --json` is a
 same-owner local request (not a new MCP surface or remote authorization).
 It requires an acknowledged journal and atomically records a single request.
-The original worker polls at most four times per second, claims the exact
-thread/turn and persists send intent before issuing one `turn/interrupt`
+After acknowledgement the Linux worker watches the current journal inode
+with a nonblocking close-on-exec inotify descriptor. It waits on that descriptor
+and JSON-RPC together. Replacement or invalidation prompts a locked reread
+after rearming. No event payload is trusted. A two-second reconciliation
+check covers lost hints. Without a watch the prior 250 ms check remains.
+Scoped authorization deadlines still apply. The first check follows the
+initial receive, so requests already present at startup are observed too.
+The live writer checks its original account, workspace, policy, Codex home
+and prior thread, claims the exact thread/turn and persists send intent
+before issuing one `turn/interrupt`
 RPC on its existing pipe. Duplicate requests do not resend. Pending operator
 answers are discarded once claimed; privileged requests remain unanswered.
 An acknowledgment is not termination, release, reporting, or retry authority.

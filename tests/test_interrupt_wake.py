@@ -115,3 +115,29 @@ def test_foreign_account_cannot_signal_original_pipe(tmp_path):
     background._atomic(j.path, dict(j.read(), account="d"*64, interrupt="requested"))
     with pytest.raises(Unconfirmed):
         j.claim_interrupt(THREAD, TURN)
+
+
+def test_request_before_watch_and_first_turn_start(tmp_path):
+    j = create(tmp_path)
+
+    def transition(phase, **fields):
+        j.transition(phase, **fields)
+        if phase == "acknowledged":
+            j.request_interrupt()  # Replacement predates watch registration.
+
+    class Startup(FakeWire):
+        def send(self, msg):
+            super().send(msg)
+            if msg.get("method") == "turn/interrupt":
+                self.inbox.extend([{"id": 4, "result": {}},
+                    notice("turn/completed", threadId=THREAD,
+                           turn={"id": TURN, "status": "interrupted"})])
+
+    wire = Startup(tmp_path, question=False, auto_finish=False)
+    result = runner.run_turn(wire, cwd=tmp_path, prompt="fixture", allow_questions=False,
+        on_identity=transition, claim_interrupt=j.claim_interrupt,
+        acknowledge_interrupt=j.acknowledge_interrupt, interrupt_path=j.path)
+    assert [msg.get("method") for msg in wire.sent].count("thread/start") == 1
+    assert [msg.get("method") for msg in wire.sent].count("turn/interrupt") == 1
+    j.transition("process_reaped")
+    assert j.confirm(result.returncode)["terminal_status"] == "interrupted"
