@@ -37,7 +37,8 @@ def assignment(issue, node, events, *, approved_actors=(OWNER,)):
     if not isinstance(node, str) or not NODE.fullmatch(node):
         return "invalid_node", None
     if (not isinstance(issue, dict) or issue.get("state") != "open"
-            or issue.get("creator") != OWNER or issue.get("creator_id") != OWNER_ID
+            or issue.get("creator") != OWNER or type(issue.get("creator_id")) is not int
+            or issue.get("creator_id") != OWNER_ID
             or "pull_request" in issue):
         return "untrusted_issue", None
     labels = issue.get("labels")
@@ -73,15 +74,15 @@ def assignment(issue, node, events, *, approved_actors=(OWNER,)):
             actor_id = event["actor"].get("id")
             if not isinstance(actor, str) or not actor or type(actor_id) is not int or actor_id <= 0:
                 raise ValueError("invalid_actor")
-            matches.append((_instant(event["created_at"]), event_id, event["event"], actor, label, actor_id))
+            matches.append((_instant(event["created_at"]), event_id, event["event"], actor, label, actor_id, event["actor"].get("type", "User")))
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
         return "unverified_assignment", None
     if not matches:
         return "unverified_assignment", None
-    _, event_id, action, actor, label, actor_id = max(matches)
+    _, event_id, action, actor, label, actor_id, actor_type = max(matches)
     if action != "labeled" or label != node:
         return "unverified_assignment", None
-    if (actor.casefold() != OWNER or actor_id != OWNER_ID
+    if (actor_type != "User" or actor.casefold() != OWNER or actor_id != OWNER_ID
             or actor.casefold() not in {x.casefold() for x in approved_actors}):
         return "unauthorized_assignment", None
     return "eligible", str(event_id)

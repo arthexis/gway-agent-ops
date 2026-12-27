@@ -5,13 +5,11 @@ is only admitted through the existing nonblocking submission gate. Cross-node
 reassignment remains fail-closed; general activation awaits fleet acceptance.
 """
 from datetime import datetime, timezone
-import json
 import os
 import sqlite3
 from pathlib import Path
 
 from . import pickup_store as store
-from .dispatch import ISSUE
 from .github_issues import resolve
 from .pickup_activation import load
 from .pickup_budget import read_live_budgets
@@ -76,29 +74,11 @@ def _maintenance():
 
 
 def _overlap(ref, assigned, root, path):
-    """Runs under the existing submission lock; local history is authoritative."""
-    records = []
-    accepted = root / "accepted.jsonl"
-    requests = root / "requests"
-    if accepted.is_symlink() or requests.is_symlink():
-        raise ValueError("unsafe_dispatch_history")
-    if accepted.exists():
-        if accepted.stat().st_size > 4 * 1024 * 1024:
-            raise ValueError("pickup_history_limit")
-        records.extend(json.loads(line) for line in accepted.read_text(encoding="utf-8").splitlines())
-    if requests.exists():
-        for i, entry in enumerate(requests.glob("*.json")):
-            if i >= 1000:
-                raise ValueError("pickup_history_limit")
-            if entry.is_symlink() or entry.stat().st_size > 16384:
-                raise ValueError("unsafe_dispatch_history")
-            records.append(json.loads(entry.read_text(encoding="utf-8")))
-    for record in records:
-        if (not isinstance(record, dict) or not isinstance(record.get("issue"), str)
-                or not ISSUE.fullmatch(record["issue"])):
-            raise ValueError("invalid_dispatch_history")
-        if record["issue"].casefold() == ref.casefold() and _instant(record["at"]) >= assigned:
-            return "already_handled"
+    """Check local task intent under submit's existing live-work checks.
+
+    _local_admission checks running writers and unresolved submissions.
+    A completed dispatch is not an active task or an assignment generation.
+    """
     # Preserve explicitly approved work. Conservative exclusion of any active
     # recurring policy in this repository avoids selector/claim races.
     from urllib.parse import quote
@@ -149,7 +129,8 @@ def tick(*, path=None, config_reader=load, candidate_reader=candidates,
                                 row["dispatch_at"], evidence, path=path, now=clock())
         except (OSError, ValueError, RuntimeError, KeyError, TypeError, sqlite3.Error):
             pass
-    rows = store.snapshot(path=path)
+    if pending:
+        rows = store.snapshot(path=path)
     if mode == "enabled":
         canary = next((r for r in rows if r["node"] == node
             and r["issue"].casefold() == config["canary_issue"].casefold()
@@ -206,6 +187,19 @@ def tick(*, path=None, config_reader=load, candidate_reader=candidates,
     if not workspace_check(ref):
         store.defer(ref,node,generation,"workspace_unavailable",path=path,now=clock())
         return {"mode":mode,"processed":0,"state":"workspace_unavailable","issue":ref}
+    def revalidate():
+        # A quota or workspace read can outlive a label, permission or opt-in.
+        latest_events = events_reader(ref)
+        current, latest = _identity(pinned, resolver(ref), latest_events)
+        if current != "eligible" or latest != assigned or config_reader() != config:
+            return "on_hold" if current == "on_hold" else "assignment_changed"
+        if maintenance_check():
+            return "maintenance"
+        return None
+
+    blocked = revalidate()
+    if blocked:
+        return {"mode":mode,"processed":0,"state":blocked,"issue":ref}
     claim = store.claim(ref,node,generation,path=path,now=clock())
     if claim is None:
         return {"mode":mode,"processed":0,"state":"claim_unavailable","issue":ref}
@@ -214,18 +208,16 @@ def tick(*, path=None, config_reader=load, candidate_reader=candidates,
     def preflight(fresh, root):
         if config_reader() != config:
             return "assignment_changed"
-        # Fetch events and then refresh current labels again under the local
-        # submission gate. GitHub itself has no atomic external claim API.
-        latest_events = events_reader(ref)
-        current, latest = _identity(pinned, resolver(ref), latest_events)
+        current, latest = _identity(pinned, fresh, events)
         if current != "eligible" or latest != assigned:
             return "on_hold" if current == "on_hold" else "assignment_changed"
         if budget_decision(budget_reader(), now=clock()) != "eligible":
             return "budget_deferred"
-        if maintenance_check():
-            return "maintenance"
         if not workspace_check(ref):
             return "workspace_unavailable"
+        blocked = revalidate()
+        if blocked:
+            return blocked
         return overlap_check(ref,assigned,root,path)
 
     outcome = "launch_unconfirmed"
