@@ -179,3 +179,61 @@ def test_health_feed_denied(tmp_path, monkeypatch, allowed):
     calls=[]
     n.notify('2026-11-25',{'findings':[],'errors':[]},path=tmp_path/'private'/'db',runner=lambda argv,**kw:calls.append(argv))
     assert not calls
+
+
+def test_local_calendar_scheduler_and_cli_status(tmp_path, monkeypatch, capsys):
+    import json
+    from unittest.mock import Mock
+    from gway_agent_ops import admission_status, cli, daily_health_notify, mcp_recovery
+
+    path = tmp_path / "private" / "tasks.sqlite3"
+    monkeypatch.setenv("GWAY_AGENT_LEDGER_PATH", str(path))
+    monkeypatch.setattr(cli, "load_runtime_environment", lambda: None)
+    start = datetime(2026, 12, 27, 10, tzinfo=timezone.utc)
+    due = start + timedelta(hours=1)
+    assert due.astimezone(store.ZONE).strftime("%H:%M") == "05:00"
+    assert store.create(path=path, now=start)["state"] == "paused"
+    busy = Mock(return_value={"state": "running"})
+    monkeypatch.setattr(admission_status, "status", busy)
+    notify = Mock()
+    monkeypatch.setattr(daily_health_notify, "notify", notify)
+    launch = Mock()
+
+    def tick(now):
+        return rt.tick(path=path, now=now, hostname=lambda: "gway-001", launch=launch)
+
+    assert tick(due) is None
+    store.transition("resume", path=path, now=start)
+    with monkeypatch.context() as isolated:
+        isolated.setattr(store, "claim", lambda **kw: pytest.fail("idle claim"))
+        for minute in range(60):
+            assert tick(start + timedelta(minutes=minute)) is None
+    busy.assert_not_called()
+    assert tick(due) is None
+    busy.return_value = {"state": "idle"}
+    claim = tick(due + timedelta(minutes=1))
+    assert claim["local_date"] == "2026-12-27"
+    assert tick(due + timedelta(minutes=2)) is None
+    launch.assert_called_once_with(claim)
+    evidence = dict(read="ok", execute="ok", anonymous="denied",
+                    alternate_routes="unverified", cloud_client="unverified",
+                    optional_checked=6, optional_failures=2)
+    publisher = Mock(return_value="synthetic")
+    outcome = rt.run(claim, path=path, collector=lambda: dict(metrics={}, findings=[], errors=[]),
+        publisher=publisher, mcp_check=lambda day, **kw: mcp_recovery.assess(
+            day, probe=lambda: evidence, **kw))
+    report = outcome["report"]
+    assert report["mcp_health"]["decision"] == "report_only"
+    assert report["errors"] == ["mcp_alternate_routes_unverified"]
+    assert report["metrics"]["mcp_optional_provider_failures"] == 2
+    assert report["metrics"]["mcp_execute_path_failed"] == 0
+    assert report["metrics"]["mcp_read_path_failed"] == 0
+    publisher.assert_called_once()
+    notify.assert_called_once()
+    assert cli.main(["daily-health-status", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert data["claims"][0]["state"] == "failed"  # incomplete route evidence
+    assert data["schedule"]["state"] == "active"
+    following = datetime.fromisoformat(data["schedule"]["next_due"].replace("Z", "+00:00"))
+    assert following == due + timedelta(days=1)
+    assert tick(following)["local_date"] == "2026-12-28"

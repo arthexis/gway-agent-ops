@@ -158,6 +158,12 @@ def run(claim, *, path=None, collector=collect_extended, publisher=None, mcp_che
         mcp = (mcp_check or assess)(day,path=path)
         report['mcp_health'] = mcp
         observed = mcp.get('after',mcp.get('repeat',mcp['before']))
+        # Signed alternate routes are independent of the node-side read and
+        # execute projections. Never infer cloud reachability from local success.
+        if observed.get("alternate_routes") not in ("available", "blocked"):
+            report["errors"].append("mcp_alternate_routes_unverified")
+        if observed.get("anonymous") not in ("denied", "unexpected_access"):
+            report["errors"].append("mcp_anonymous_probe_unverified")
         for key,unverified in (('read',('observer_unavailable','unavailable','authorization')),('execute',('credential_unavailable','authorization','unverified','execution_unverified','client_error'))):
             name='mcp_'+key+'_path_failed'
             if observed[key] in unverified:
@@ -200,10 +206,12 @@ def stopped(day):
     except (OSError, subprocess.SubprocessError):
         return False
 
-def recover_claims(*, path=None, now=None, probe=stopped):
+def recover_claims(*, path=None, now=None, probe=stopped, claims=None):
     now = now or datetime.now(timezone.utc)
     recovered = []
-    for row in store.inspect(path=path)["claims"]:
+    if claims is None:
+        claims = store.inspect(path=path)["claims"]
+    for row in claims:
         if row["state"] != "claimed":
             continue
         at = datetime.fromisoformat(row["claimed_at"].replace("Z","+00:00"))
@@ -218,9 +226,16 @@ def recover_claims(*, path=None, now=None, probe=stopped):
 def tick(*, path=None, now=None, hostname=socket.gethostname, launch=None):
     if hostname() != "gway-001":
         return None
-    if not store.inspect(path=path)["schedule"]:
+    snapshot = store.inspect(path=path)
+    schedule = snapshot["schedule"]
+    if not schedule:
         return None
-    recover_claims(path=path,now=now)
+    now = now or datetime.now(timezone.utc)
+    recover_claims(path=path, now=now, claims=snapshot["claims"])
+    # Only the transactional claim can authorize a launch. Skip expensive
+    # admission reads and writable ledger opens on the idle minute path.
+    if schedule["state"] != "active" or schedule["next_due"] > store._instant(now):
+        return None
     from .admission_status import status
     if status()["state"] != "idle":
         return None

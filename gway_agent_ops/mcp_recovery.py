@@ -103,12 +103,22 @@ def finish(path,day,result):
         ledger.db.execute('UPDATE mcp_recovery_attempts SET state=?,evidence=? WHERE day=?',(result['decision'],json.dumps(result,sort_keys=True),day))
 
 
-def assess(day, *, path=None, probe=observe, runner=invoke, sleep=time.sleep, admission=None):
+def newer_checks(before, after):
+    """Both independent samples must advance before inferring recovery."""
+    return all(type(before.get(key)) is int and type(after.get(key)) is int
+               and after[key] > before[key] for key in ("sample_at", "execute_sample_at"))
+
+
+def assess(day, *, path=None, probe=observe, runner=None, sleep=time.sleep, admission=None):
     """Never treat node-side synthetic evidence alone as authority to mutate."""
     from datetime import date
     date.fromisoformat(day)
     first=probe()
     result={'before':first,'decision':'report_only'}
+    # Scheduled audits are strictly diagnostic until separate approval.
+    # Only an explicitly supplied runner exercises the recovery protocol.
+    if runner is None:
+        return result
     if healthy(first):
         claim(path,day,reset=True)
         return result
@@ -116,14 +126,15 @@ def assess(day, *, path=None, probe=observe, runner=invoke, sleep=time.sleep, ad
         return result
     sleep(1050)
     second=probe()
+    if not newer_checks(first, second):
+        result['repeat_unverified'] = True
+        return result
     result['repeat']=second
     if healthy(second):
         claim(path,day,reset=True)
         result['decision']='transient_recovered'
         return result
     if not blocking(first,second) or second["execute_sample_at"]<=first["execute_sample_at"] or second["route_sample_at"]<=first["route_sample_at"]:
-        return result
-    if first.get('read') in READ_BLOCKING and second.get('read') in READ_BLOCKING and (type(first.get('sample_at')) is not int or type(second.get('sample_at')) is not int or second['sample_at']<=first['sample_at']):
         return result
     try:
         diagnosis=runner('diagnose')
@@ -152,9 +163,12 @@ def assess(day, *, path=None, probe=observe, runner=invoke, sleep=time.sleep, ad
     except (OSError,ValueError,TypeError,KeyError,AttributeError,subprocess.SubprocessError):
         pass
     after=probe()
-    result['after']=after
-    if healthy(after):
-        result['decision']='restored'
+    if newer_checks(second, after):
+        result['after']=after
+        if healthy(after):
+            result['decision']='restored'
+    else:
+        result['after_unverified'] = True
     finish(path,day,result)
     if result['decision']=='restored':
         claim(path,day,reset=True)

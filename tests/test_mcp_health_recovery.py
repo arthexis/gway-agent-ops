@@ -25,7 +25,7 @@ def test_nonblocking_or_unverified_never_repairs(tmp_path,report):
 
 def test_two_distinct_failures_and_independent_diagnosis(tmp_path):
     path=tmp_path/'private'/'db'
-    samples=[state('http_failure','exec_infra_failure',1000),state('http_failure','exec_infra_failure',1200),state()]
+    samples=[state('http_failure','exec_infra_failure',1000),state('http_failure','exec_infra_failure',1200),state(stamp=1300)]
     calls=[]
     def runner(*args):
         calls.append(args)
@@ -71,7 +71,7 @@ def test_alternate_routes_block_repair(tmp_path,routes):
 
 
 def test_read_healthy_but_control_path_blocked(tmp_path):
-    samples=iter([state('ok','exec_infra_failure',1000),state('ok','exec_infra_failure',2000),state()])
+    samples=iter([state('ok','exec_infra_failure',1000),state('ok','exec_infra_failure',2000),state(stamp=2100)])
     def runner(*args):
         return {'fault':'local_remote_transport','local_fault_confirmed':True,'independent_evidence':True} if args[0]=='diagnose' else {'outcome':'applied'}
     assert r.assess('2026-11-25',path=tmp_path/'private'/'db',probe=lambda:next(samples),runner=runner,sleep=lambda _:None,admission=lambda:True)['decision']=='restored'
@@ -98,3 +98,32 @@ def test_independent_signed_routes(tmp_path,monkeypatch):
     with pytest.raises(ValueError):h.read_routes(projection,owner=os.geteuid(),now=1400)
     doc['routes']['github_workflow']='available';projection.write_text(json.dumps(doc))
     with pytest.raises(ValueError):h.read_routes(projection,owner=os.geteuid(),now=1100)
+
+
+def test_default_audit_never_attempts_repair_or_opens_recovery_store(tmp_path):
+    path = tmp_path / "private" / "db"
+    outage = state("http_failure", "exec_infra_failure")
+    for sample in (outage, state()):
+        result = r.assess("2026-12-27", path=path, probe=lambda: sample,
+                          sleep=lambda _: pytest.fail("report-only sleep"))
+        assert result == {"decision": "report_only", "before": sample}
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("stale", ["sample_at", "execute_sample_at"])
+def test_rollback_and_stale_probe_do_not_confirm_restoration(tmp_path, stale):
+    path = tmp_path / "private" / "db"
+    samples = iter([state("http_failure", "exec_infra_failure", 1000),
+                    state("http_failure", "exec_infra_failure", 1200),
+                    dict(state(stamp=1400), **{stale: 1200})])
+    def runner(action, *args):
+        if action == "diagnose":
+            return dict(fault="local_remote_transport", local_fault_confirmed=True,
+                        independent_evidence=True)
+        return {"outcome": "rolled_back"}
+    result = r.assess("2026-12-27", path=path, probe=lambda: next(samples),
+                      runner=runner, sleep=lambda _: None, admission=lambda: True)
+    assert result["runner_outcome"] == "rolled_back"
+    assert result["decision"] == "repair_unconfirmed"
+    assert result["after_unverified"] and "after" not in result
+    assert not r.claim(path, "2026-12-28")
