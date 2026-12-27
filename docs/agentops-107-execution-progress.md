@@ -66,3 +66,13 @@ administrative release. Interrupted/uncertain identities retain their single
 identity-bound snapshot for diagnosis until reconciled. Active files are never
 pruned by age or arbitrary quotas. This PR makes no deployments, changes to timers or
 Android/UI surfaces.
+
+### Managed turn acknowledgement (#157)
+
+During initial managed execution, preparation includes the handshake.
+Only the journaled, validated turn/start response switches runner phase to
+executing with functional_phase=turn_acknowledged and functional_phase_source
+app_server.turn/start. The event timestamp stays fixed as runner heartbeats
+advance. It does not prove current model activity, side effects or completion.
+Status reads progress once for each displayed active identity. Capacity scans
+skip optional telemetry. No event log, dispatch prerequisite or new timer.

@@ -339,3 +339,56 @@ def test_174_partial_answer_does_not_authorize_await(tmp_path):
         "moderation":{"moderated":False}})])
     result=m.run_turn(wire,cwd=tmp_path,prompt="work")
     assert c.parse_events(result.stdout)==(THREAD,"Final answer")
+
+
+def test_active_turn_progress_from_exact_ack(fixture, monkeypatch):
+    from gway_agent_ops import progress
+    from datetime import datetime, timezone
+    state, _, issue, runtime = fixture
+    monkeypatch.setattr(m, "enabled", lambda: True)
+    monkeypatch.setattr("gway_agent_ops.adaptive_budget.context_id", lambda **kw: "a" * 64)
+    monkeypatch.setattr(progress, "_utc_now", lambda: datetime(2026, 10, 15, tzinfo=timezone.utc))
+    reads, writes = [], []
+    read, write = observation.read_progress, progress._write
+
+    def tracked_read(*args, **kwargs):
+        reads.append(args)
+        return read(*args, **kwargs)
+
+    def tracked_write(path, record):
+        writes.append(record["phase"])
+        write(path, record)
+
+    monkeypatch.setattr(observation, "read_progress", tracked_read)
+    monkeypatch.setattr(progress, "_write", tracked_write)
+
+    def run(executable, **kw):
+        record = kw["on_identity"]
+        record("launch_pending", thread_id=THREAD)
+        assert observation.observe(REF, AT, state_dir=state)["progress"]["functional_phase"] == "unknown"
+        record("acknowledged", thread_id=THREAD, turn_id=TURN)
+        live = observation.observe(REF, AT, state_dir=state)
+        reads.clear()
+        for _ in range(8):
+            row, = status(state_dir=state)["reservations"]
+            assert (row["issue"], row["at"]) == (live["issue"], live["at"])
+            assert row["progress"] == live["progress"]
+        assert len(reads) == 8
+        assert writes == ["preparing", "turn_acknowledged"]
+        info = live["progress"]
+        assert info["functional_phase_source"] == "app_server.turn/start"
+        assert info["functional_phase"] == "turn_acknowledged"
+        assert info["phase"] == "executing" and info["freshness"] == "fresh"
+        assert info["heartbeat_at"] == info["functional_phase_at"]
+        assert info["elapsed_seconds"] == 0
+        assert TURN not in json.dumps(info)
+        record("terminal_observed", thread_id=THREAD, turn_id=TURN, status="completed")
+        record("process_reaped")
+        return subprocess.CompletedProcess([], 0, events("Normal final result"), "")
+
+    monkeypatch.setattr(m, "run", run)
+    result = executor.execute(REF, at=AT, workspace_root=state, state_dir=state,
+        runtime=runtime, resolver=lambda *a, **kw: issue,
+        runner=lambda *a, **kw: pytest.fail("unexpected legacy execution"))
+    assert result["status"] == "finished"
+    assert "progress" not in observation.observe(REF, AT, state_dir=state)
