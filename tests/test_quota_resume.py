@@ -493,3 +493,128 @@ def test_resume_rejects_other_node_and_legacy_eligibility(ready):
     probe._save(root,legacy)
     with pytest.raises(ValueError,match="probe_unavailable"):
         queue(root)
+
+
+@pytest.mark.parametrize("ready", ["local"], indirect=True)
+@pytest.mark.parametrize("race,quota_reads,starts,phases", [
+    ("closed", 0, 0, ["prepared"]),
+    ("started", 1, 0, ["prepared"]),
+    ("changed", 1, 0, ["prepared"]),
+    ("account", 1, 0, ["prepared"]),
+    ("denied", 1, 0, ["prepared"]),
+    ("disconnect", 1, 1, ["prepared", "launch_pending"]),
+    ("duplicate", 1, 1, ["prepared", "launch_pending", "acknowledged",
+                         "terminal_observed", "process_reaped"]),
+])
+def test_local_resume_cli_event_boundary(ready, monkeypatch, capsys, race, quota_reads, starts, phases):
+    import json
+    from functools import partial
+    from gway_agent_ops import cli, quota_authority
+
+    root, path, _, issue, ctx = ready
+    assert queue(root)["state"] == "queued"
+    monkeypatch.setattr(cli, "load_runtime_environment", lambda: None)
+    monkeypatch.setattr(quota_authority, "account_matches", lambda *args: True)
+    prior = {"id": TURN, "status": "failed", "items": [], "itemsView": "notLoaded",
+             "error": {"message": "PRIVATE", "codexErrorInfo": "usageLimitExceeded"}}
+    segment = q._segment(root, REF, AT, 1)
+    writes = []
+    atomic = background._atomic
+
+    def tracked(file, row):
+        if file == segment.path:
+            writes.append(row["phase"])
+        return atomic(file, row)
+
+    monkeypatch.setattr(background, "_atomic", tracked)
+
+    class Server(FakeWire):
+        def send(self, msg):
+            method = msg.get("method")
+            if method not in ("thread/turns/list", "account/rateLimits/read", "turn/start"):
+                return super().send(msg)
+            self.sent.append(msg)
+            if method == "thread/turns/list":
+                if race == "closed":
+                    self.inbox.append({"method": "thread/closed", "params": {"threadId": THREAD}})
+                result = {"data": [prior]}
+            elif method == "account/rateLimits/read":
+                if race == "started":
+                    self.inbox.append({"method": "turn/started",
+                        "params": {"threadId": THREAD, "turn": {"id": OTHER}}})
+                if race == "account":
+                    self.inbox.append({"method": "account/updated", "params": {"planType": "plus"}})
+                if race == "changed":
+                    self.inbox.append({"method": "turn/completed", "params": {
+                        "threadId": THREAD, "turn": dict(prior, status="interrupted")}})
+                if race == "duplicate":
+                    self.inbox.extend([{"method": "turn/completed",
+                        "params": {"threadId": THREAD, "turn": prior}}] * 8)
+                    self.inbox.append({"method": "thread/closed", "params": {"threadId": OTHER}})
+                result = {"ordinaryUsageAllowed": race != "denied", "rateLimits": {
+                    "limitId": "codex", "planType": "prolite", "secondary": None,
+                    "primary": {"windowDurationMins": 10080, "usedPercent": 9,
+                                "resetsAt": int(datetime.now(timezone.utc).timestamp()) + 600}}}
+            else:
+                assert msg["params"]["threadId"] == THREAD
+                if race == "disconnect":
+                    raise m.Unconfirmed("app_server_disconnected")
+                self.inbox.extend([{"id": msg["id"], "result": {
+                    "turn": {"id": OTHER, "status": "inProgress"}}},
+                    {"method": "item/completed", "params": {"threadId": THREAD, "turnId": OTHER,
+                        "item": {"type": "agentMessage", "phase": "final_answer", "text": "Ready"}}},
+                    {"method": "turn/completed", "params": {"threadId": THREAD,
+                        "turn": {"id": OTHER, "status": "completed"}}}])
+                return
+            self.inbox.append({"id": msg["id"], "result": result})
+
+    server = Server(path, question=False, auto_finish=False)
+
+    def run(executable, **kw):
+        assert kw["prior"] == THREAD
+        result = m.run_turn(server, **{name: kw[name] for name in (
+            "cwd", "prompt", "prior", "guard", "on_identity", "before_turn", "allow_questions")})
+        kw["before_reaped"](result)
+        kw["on_identity"]("process_reaped")
+        return result
+
+    monkeypatch.setattr(q, "execute", partial(q.execute, root=root, resolver=lambda ref: issue,
+        runtime=lambda: ctx, runner=run, supervise=supervisor))
+    args = [REF, "--at", AT, "--generation", "1"]
+    assert cli.main(["quota-resume-worker", *args]) == (0 if race == "duplicate" else 1)
+    captured = capsys.readouterr()
+    assert "PRIVATE" not in captured.out + captured.err
+    methods = [msg.get("method") for msg in server.sent]
+    assert methods.count("thread/resume") == methods.count("thread/turns/list") == 1
+    assert "thread/start" not in methods
+    assert methods.count("account/rateLimits/read") == quota_reads
+    assert methods.count("turn/start") == starts
+    assert writes == phases
+    if race == "disconnect":
+        monkeypatch.setattr(q, "reconcile", partial(q.reconcile, root=root))
+        with patch.object(q, "_save") as save:
+            for _ in range(2):
+                assert cli.main(["quota-resume-reconcile", *args]) == 0
+                assert json.loads(capsys.readouterr().out)["state"] == "turn_unconfirmed"
+            save.assert_not_called()
+        assert writes == phases and len(server.sent) == len(methods)
+        assert cli.main(["quota-resume-worker", *args]) == 1
+        assert len(server.sent) == len(methods)
+
+
+def test_legacy_rpc_consumes_notifications_but_resume_vetoes_close(tmp_path):
+    # The non-resume RPC path retains the historical notification behavior.
+    class Closed(FakeWire):
+        def send(self, msg):
+            self.sent.append(msg)
+            self.inbox.extend([{"method": "thread/closed", "params": {"threadId": THREAD}},
+                               {"id": msg["id"], "result": {"data": []}}])
+
+    legacy = Closed(tmp_path)
+    assert q._rpc(legacy, 90, "thread/turns/list") == {"data": []}
+    checked = Closed(tmp_path)
+    with pytest.raises(m.Unconfirmed, match="terminal_changed"):
+        q.verify_before_turn(checked, THREAD, prior={"thread_id": THREAD, "turn_id": TURN},
+                             context={}, guard=lambda: True)
+    assert len(legacy.sent) == len(checked.sent) == 1
+    assert len(checked.inbox) == 1  # aborted before consuming the stale response

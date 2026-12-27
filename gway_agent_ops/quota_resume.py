@@ -1,6 +1,6 @@
 """Opt-in first same-thread recovery segment, without a second acceptance.
 
-The original dispatch, workspace and repository claim remain authoritative.
+Continuation is bound to the current local execution and workspace.
 A queued/running intent consumes capacity; ambiguity is never replayed.
 """
 from contextlib import contextmanager, ExitStack
@@ -396,20 +396,40 @@ def verify_before_turn(wire,thread,*,prior,context,guard):
     from .pickup_budget import parse_limits
     if thread!=prior["thread_id"]:
         raise Unconfirmed("quota_resume_thread_changed")
+    expected=prior.get("terminal_status","failed")
+
+    def check_notification(message):
+        # Negative evidence only. No notification can substitute for either
+        # authoritative response, authorize launch, or change the journal.
+        method = message.get("method")
+        if method == "account/updated":
+            raise Unconfirmed("quota_resume_authority_unavailable")
+        if method not in ("thread/closed", "thread/archived", "turn/started", "turn/completed"):
+            return
+        params = message.get("params")
+        target = params.get("threadId") if type(params) is dict else None
+        if type(target) is str and target and target != thread:
+            return
+        event = lifecycle_event(message)
+        if (event is not None and event.kind == "terminal" and event.thread_id == thread
+                and event.turn_id == prior["turn_id"] and event.status == expected
+                and (expected == "completed" or event.quota_terminal)):
+            return  # duplicate of the exact previous terminal
+        raise Unconfirmed("quota_resume_terminal_changed")
+
     page=_rpc(wire,90,"thread/turns/list",{"threadId":thread,"limit":1,
-        "sortDirection":"desc","itemsView":"notLoaded"})
+        "sortDirection":"desc","itemsView":"notLoaded"}, on_notification=check_notification)
     rows=page.get("data")
     if (type(rows) is not list or len(rows)!=1 or type(rows[0]) is not dict
             or rows[0].get("id")!=prior["turn_id"] or rows[0].get("items")!=[]
             or rows[0].get("itemsView")!="notLoaded"):
         raise Unconfirmed("quota_resume_latest_turn_unverified")
     event=lifecycle_event({"method":"turn/completed","params":{"threadId":thread,"turn":rows[0]}})
-    expected=prior.get("terminal_status","failed")
     if (event is None or rows[0].get("status")!=expected
             or expected not in ("completed","failed")
             or (expected=="failed" and event.error_code!="usageLimitExceeded")):
         raise Unconfirmed("quota_resume_terminal_changed")
-    reply=_rpc(wire,91,"account/rateLimits/read")
+    reply=_rpc(wire,91,"account/rateLimits/read",on_notification=check_notification)
     selected,reason,authority=assess(reply,account_match=account_matches(reply,context))
     now=datetime.now(timezone.utc)
     diagnostic={"stage":"ok" if reason is None else "quota_authority","authority":authority,

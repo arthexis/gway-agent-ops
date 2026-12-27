@@ -129,7 +129,7 @@ class Wire:
             self.pending += chunk
 
 
-def _rpc(wire, rpc_id, method, params=None, *, buffer=None):
+def _rpc(wire, rpc_id, method, params=None, *, buffer=None, on_notification=None):
     request = {"id": rpc_id, "method": method}
     if params is not None:
         request["params"] = params
@@ -147,6 +147,8 @@ def _rpc(wire, rpc_id, method, params=None, *, buffer=None):
             return message["result"]
         if "id" in message and buffer is None:
             raise Unconfirmed("app_server_unexpected_request")
+        if on_notification is not None and "id" not in message:
+            on_notification(message)
         if buffer is not None:
             if len(buffer) >= MAX_START_EVENTS:
                 raise Unconfirmed("app_server_start_event_limit")
