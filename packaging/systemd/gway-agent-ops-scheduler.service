@@ -5,6 +5,9 @@ After=default.target
 
 [Service]
 Type=oneshot
+Environment=GWAY_AGENT_SERVICE_DIAGNOSTICS=1
+StandardOutput=null
+StandardError=null
 ExecStart=%h/.local/bin/agent schedule-tick --json
 TimeoutStartSec=60
 NoNewPrivileges=yes

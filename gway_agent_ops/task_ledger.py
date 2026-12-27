@@ -95,7 +95,7 @@ class TaskLedger:
         return repos
 
     def invalidate_registry(self):
-        self.db.execute("UPDATE repository_registry SET healthy=0 WHERE id=1")
+        self.db.execute("UPDATE repository_registry SET healthy=0 WHERE id=1 AND healthy<>0")
 
     def registry_status(self):
         import json

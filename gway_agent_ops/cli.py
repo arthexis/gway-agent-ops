@@ -6,6 +6,7 @@ import re
 import sys
 import subprocess
 import sqlite3
+from .service_diagnostics import service_result
 from .contracts import envelope, json_line, status_data
 from . import __version__
 from .adopt import inspect, adopt as adopt_config
@@ -257,6 +258,8 @@ def main(argv=None):
         result = envelope(args.command, "error", error={
             "code": "runtime_configuration_invalid",
             "message": "Agent runtime configuration is unavailable"})
+        if service_result(args.command, True, {}):
+            return 1
         if getattr(args, "json", False):
             print(json_line(result))
         else:
@@ -505,6 +508,8 @@ def main(argv=None):
             result, code = envelope(args.command, "error", error={
                 "code": "schedule_unavailable",
                 "message": "Schedule operation failed or admission was denied"}), 1
+        if service_result(args.command, code, result.get("data") or {}):
+            return code
         print(json_line(result) if args.json else
               (str(data) if code == 0 else "Schedule unavailable"))
         return code
@@ -611,10 +616,14 @@ def main(argv=None):
         try:
             with TaskLedger(path) as ledger:
                 data = reconcile(ledger) if args.command == "reconcile-tick" else tick(ledger)
+            if service_result(args.command, bool(data["errors"]), data):
+                return int(bool(data["errors"]))
             print(json_line(envelope(args.command,
                                      "degraded" if data["errors"] else "ok", data=data)))
             return 1 if data["errors"] else 0
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            if service_result(args.command, True, {}):
+                return 1
             print(json_line(envelope(args.command, "error",
                                      error={"code": "discovery_unavailable",
                                             "message": str(exc)})))
@@ -741,6 +750,8 @@ def main(argv=None):
             result = envelope("report", "error", error={
                 "code": "report_delivery_unavailable",
                 "message": "Unable to process durable reports"})
+        if service_result(args.command, code, result.get("data") or {}):
+            return code
         print(json_line(result) if args.json else
               (str(result["data"]) if code == 0 else "Report delivery incomplete"))
         return code
