@@ -138,3 +138,48 @@ def test_prolite_001_weekly_primary(probe):
     for invalid in (dict(bucket, primary=None), dict(bucket, secondary=window(300)),
                     dict(bucket, planType="prolite_unknown"), dict(bucket, primary=window(used=100))):
         assert budget_decision(probe(invalid)["budgets"], now=datetime.now(timezone.utc)) != "eligible"
+
+
+@pytest.mark.parametrize("plan", ["plus", "pro", "prolite"])
+def test_installed_cli_window_contract(probe, monkeypatch, capsys, plan):
+    from gway_agent_ops import cli, working_hours
+    monkeypatch.setattr(cli, "load_runtime_environment", lambda: None)
+    monkeypatch.setattr("gway_agent_ops.admission_status.status", lambda: {"available": True})
+    monkeypatch.setattr("gway_agent_ops.pickup_activation.status", lambda: {})
+    monkeypatch.setattr("gway_agent_ops.coordination.coordination_status", lambda: {})
+    monkeypatch.setattr(working_hours, "schedule", lambda: {"fixture": True})
+    monkeypatch.setattr(working_hours, "expected", lambda *args: 6.14)
+    plus = plan == "plus"
+    bucket = dict(pro(), planType=plan, primary=window(used=50),
+                  secondary=window(300, used=50, hours=3) if plus else None)
+    raw = probe(bucket)
+    monkeypatch.setattr(codex_budget, "read_display_budgets", lambda: raw["budgets"])
+
+    def invoke(*args):
+        assert cli.main([*args, "--json"]) == 0
+        envelope = json.loads(capsys.readouterr().out)
+        assert envelope["command"] == args[0] and envelope["status"] == "ok"
+        return envelope["data"]
+
+    rpc = pickup_budget._rpc
+    status = invoke("status")
+    assert rpc.call_count == 1
+    diagnostic = invoke("quota-diagnostic")
+    spare = invoke("spare-budget", "--normal-weekly-per-hour", "0.5",
+                   "--task-weekly-percent", "2", "--task-minutes", "15",
+                   *(["--task-five-hour-percent", "3"] if plus else []))
+    assert rpc.call_count == 3
+    assert spare["spare"] and ("five_hour_reserve_percent" in spare) == plus
+    assert status["quota"] == spare["quota"]
+    assert status["quota"]["informational"] is True
+    for row in (status["quota"], diagnostic["authority"]):
+        assert row["plan"] == plan
+        assert row["applicable_windows"] == (["five_hour", "weekly"] if plus else ["weekly"])
+    for row in (status, diagnostic, spare):
+        windows = row.get("budget", row.get("budgets"))
+        assert windows["weekly"]["remaining_percent"] == 50
+        assert windows["five_hour"]["remaining_percent"] == (50 if plus else None)
+        assert windows["five_hour"]["applicable"] == plus
+        pacing = row["budget_pacing"]
+        assert pacing["weekly"]["working_linear_expected_used_percent"] == 6.14
+        assert pacing["five_hour"]["working_linear_expected_used_percent"] == (6.14 if plus else None)
