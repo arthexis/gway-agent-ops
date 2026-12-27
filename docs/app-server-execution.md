@@ -600,3 +600,29 @@ The admission summary preserves the existing capacity-counted `reservations`
 list and `active_count`; `retained_resume_reservations` separately exposes
 local claim evidence for resumptions that no longer consume capacity. These
 are local protocol states, not new attestations from Watchtower.
+
+## Event checks before same-thread continuation (#157)
+
+The resume worker reads the latest turn and live account limits on its
+original pipe. During those two replies, account changes, closure or
+archival of the target thread, a new turn or contradictory terminal
+evidence stop preflight. An exact duplicate of the previous terminal
+is harmless. A notification cannot replace either full response.
+Sparse quota updates are never used to infer available capacity. The
+latest-turn read, account binding, applicable windows, 30-second live
+freshness check and final authorization guard still apply.
+
+These checks cover events observed while waiting for the two RPCs.
+The server does not provide an atomic compare-and-start transaction.
+A disconnect after launch intent remains ambiguous. Reconcile the exact
+generation with quota-resume-reconcile. A missing acknowledgement cannot
+justify a second turn or a fallback to legacy exec. The ordinary RPC
+helper retains its prior behavior outside this opt-in preflight.
+
+The synthetic test_local_resume_cli_event_boundary fixture counts one
+latest-turn read per attempt. An observed closure skips the quota read.
+Eight duplicate terminal hints still require just one live quota read
+and the five normal segment journal writes. Duplicate interrupt requests
+produce a single interrupt RPC. Repeated reconciliation of a lost launch
+acknowledgement produces no segment or resume-record writes. These counts
+exclude unrelated task, workspace, reporting and OS activity.
