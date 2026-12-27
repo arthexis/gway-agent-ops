@@ -40,12 +40,25 @@ def expected(schedule, observed, reset, duration):
     stop = observed.timestamp()
     cursor = end - duration
     total = elapsed = 0
+    repeated = active + active
     # At most 10081 segments. Folds contribute twice and skipped minutes
     # never appear. Keep fractional seconds at observation and reset.
     while cursor < end:
         limit = min(end, (cursor // 60 + 1) * 60)
         local = datetime.fromtimestamp(cursor, zone)
-        if active[local.hour * 60 + local.minute]:
+        minute = local.hour * 60 + local.minute
+        # Count whole UTC hours in C. Split at observation, partial minutes
+        # and offset transitions (including half-hour DST changes).
+        if (cursor % 60 == 0 and cursor + 3600 <= end
+                and not cursor < stop < cursor + 3600
+                and local.utcoffset() == datetime.fromtimestamp(cursor + 3540, zone).utcoffset()):
+            seconds = repeated.count(1, minute, minute + 60) * 60
+            total += seconds
+            if cursor < stop:
+                elapsed += seconds
+            cursor += 3600
+            continue
+        if active[minute]:
             total += limit - cursor
             elapsed += max(0, min(stop, limit) - cursor)
         cursor = limit

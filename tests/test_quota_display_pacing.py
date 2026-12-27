@@ -127,3 +127,39 @@ def test_shared_status_midday_rollover(monkeypatch, tmp_path):
             assert status["budget"] == b
             assert status["budget_pacing"]["weekly"][key] == expected
             assert status["budget_pacing"]["five_hour"][key] == 40
+
+
+def test_schedule_loaded_once_only_for_fresh_live_windows():
+    with patch("gway_agent_ops.working_hours.schedule", return_value=None) as load:
+        pacing(snapshot("plus"), now=NOW + timedelta(minutes=16))
+        session = snapshot("prolite")
+        session["weekly"]["source"] = "codex_session_rate_limits"
+        pacing(session, now=NOW)
+        load.assert_not_called()
+        pacing(snapshot("plus"), now=NOW)
+        load.assert_called_once_with()
+
+
+def test_hour_batches_match_minute_reference_across_dst():
+    from zoneinfo import ZoneInfo
+    from gway_agent_ops import working_hours as hours
+
+    active = bytearray(int(i < 163 or i >= 1325) for i in range(1440))
+    for zone, end in [("Australia/Lord_Howe", "2026-04-08T12:03:12Z"),
+                      ("America/New_York", "2026-03-10T12:03:12Z"),
+                      ("Asia/Kathmandu", "2026-02-01T12:03:12Z")]:
+        tz = ZoneInfo(zone)
+        reset = datetime.fromisoformat(end)
+        observed = reset - timedelta(hours=99, seconds=37.5)
+        cursor = reset.timestamp() - 604800
+        elapsed = total = 0
+        while cursor < reset.timestamp():
+            limit = min(reset.timestamp(), (cursor // 60 + 1) * 60)
+            local = datetime.fromtimestamp(cursor, tz)
+            if active[local.hour * 60 + local.minute]:
+                total += limit - cursor
+                elapsed += max(0, min(observed.timestamp(), limit) - cursor)
+            cursor = limit
+        with patch.object(hours, "datetime", wraps=datetime) as clock:
+            assert hours.expected((tz, active), observed, reset, 604800) == round(100 * elapsed / total, 2)
+            assert clock.fromtimestamp.call_count < 700
