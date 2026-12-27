@@ -28,7 +28,7 @@ The result is advisory. It cannot authorize anything.
   agents. Maintenance still needs independent approval for the operator,
   operation, exact node, repository, revision and window in the protected
   channel. This controller implements **no** maintenance verb. Use existing
-  reviewed recipes and reservation rules outside it.
+  reviewed application-specific recipes outside it.
 * Remote main 45e2af017c66dbda09c17eab65184317059f9d8e:
   gway_remote/agentops_auto_admission.py limits automatic installation
   to 001. mcp_gateway_federation.py has 001-specific AgentOps routes.
@@ -37,7 +37,7 @@ The result is advisory. It cannot authorize anything.
   changes, MCP manifest, shell fallback, GitHub routing, GWay Repo tools
   or dependency on #1248. Remote cannot start or see this local slot.
   Before any remote use review an exact node + provider + verb + operator
-  contract, reservation and cancellation together. Do not widen 001 routes.
+  contract and cancellation together. Do not widen 001 routes.
   The general deploy.sh, adoption, issue, schedule and worker-slot paths
   remain unchanged. Do **not** install the appliance bundle on ABB.
 
@@ -90,12 +90,17 @@ The result is advisory. It cannot authorize anything.
          }
        }
 
-5. Reserve an exclusive window manually with Remote and local operators.
+5. Coordinate an idle window with local operators. Under Remote #1262,
+   AgentOps owns its local worker lock, checks and result. Remote only
+   transports authorized operations within its execution limits. No
+   Remote reservation or global lease is required or implied.
    Check backups, deploys, charging sessions, connectivity, CSMS transactions,
    Reports freshness/ingest/dashboard responses, Arthexis and nginx before
    and after. No conflicting work, reboot, service changes or timers.
-   Run abb-diagnostic status first (no model). An inactive or missing service
-   yields a generic refusal. Only on separate approval run one
+   Run abb-diagnostic status first (no model). The not_active list identifies
+   affected roles without emitting unit names or raw service messages.
+   Incomplete reports are refused. Any non-active role blocks diagnosis
+   and stops the worker at the next health check. Only on separate approval run one
    abb-diagnostic diagnose. Compare latency, errors, RAM, load and disk I/O,
    inspect the transient unit cgroup and verify cleanup. Cancel immediately
    with abb-diagnostic cancel if service health changes. An active unit is

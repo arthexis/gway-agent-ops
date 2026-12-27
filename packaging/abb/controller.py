@@ -65,13 +65,22 @@ def snapshot(units):
     require(set(units) == ROLES and len(set(units.values())) == len(ROLES))
     require(all(re.fullmatch(r"[a-zA-Z0-9_.@-]+\.service", u)
                 and not u.startswith("-") for u in units.values()))
-    states = control("is-active", *units.values()).splitlines()
-    require(states == ["active"] * len(ROLES))
+    # is-active can succeed when just ONE unit is active. Preserve the
+    # per-role result for local status even if none is active (exit 3).
+    try:
+        states = control("is-active", *units.values()).splitlines()
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 3 or not isinstance(exc.output, str):
+            raise
+        states = exc.output.splitlines()
+        require("active" not in states)
+    require(len(states) == len(ROLES))
+    active = sorted(role for role, state in zip(units, states) if state == "active")
     memory = Path("/proc/meminfo").read_text()
     available = int(re.search(r"^MemAvailable:\s+(\d+) kB$", memory, re.M)[1])
     return dict(available_mib=available // 1024, load=os.getloadavg()[0],
                 free_mib=shutil.disk_usage("/").free // MIB,
-                active=sorted(ROLES))
+                active=active)
 
 
 def headroom(available_mib, load, free_mib, active):
@@ -174,11 +183,13 @@ def main(operation):
         control("stop", UNIT)
         return "stopped"
     units = policy["units"]
-    facts = snapshot(units)
     if operation == "status":
-        return json.dumps(dict(facts, idle=idle()))
+        facts = snapshot(units)
+        return json.dumps(dict(facts, idle=idle(),
+                               not_active=sorted(ROLES.difference(facts["active"]))))
     with open("/run/abb-diagnostic.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        facts = snapshot(units)
         headroom(**facts)
         account = pwd.getpwnam(USER)
         require(account.pw_uid and account.pw_gid

@@ -1,6 +1,7 @@
 """Exercise ABB policy with synthetic metrics, cgroups and processes only."""
 from pathlib import Path
 import hashlib
+import json
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -155,3 +156,26 @@ class Diagnostics(unittest.TestCase):
             usage.return_value.total = 257*c.MIB
             with self.assertRaises(ValueError):
                 c.storage()
+
+    def test_degraded_status_is_local_and_never_authorizes_execution(self):
+        units = {role: f"host-private-{role}.service" for role in sorted(c.ROLES)}
+        mixed = "\n".join("failed" if role == "csms" else "active" for role in units)
+        down = subprocess.CalledProcessError(3, ["fixture"], output="inactive\n" * len(units))
+        for report, missing in [(mixed, ["csms"]), (down, sorted(units))]:
+            with patch.object(c, "policy_for", return_value={"units": units}), \
+                    patch.object(c, "control", side_effect=[report, report]), \
+                    patch.object(c, "idle", return_value=True), \
+                    patch.object(c, "launch") as launch:
+                raw = c.main("status")
+                self.assertEqual(json.loads(raw)["not_active"], missing)
+                self.assertNotIn("host-private", raw)
+                with tempfile.TemporaryFile() as lock, patch.object(c, "open", return_value=lock):
+                    with self.assertRaises(ValueError):
+                        c.main("diagnose")
+                launch.assert_not_called()
+
+    def test_partial_service_report_is_refused(self):
+        units = {role: role + ".service" for role in c.ROLES}
+        with patch.object(c, "control", return_value="active"):
+            with self.assertRaises(ValueError):
+                c.snapshot(units)
