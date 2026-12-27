@@ -220,7 +220,8 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
         # output capture, timeout handling or durable terminal authority.
         with ProgressRecorder(key, accepted["at"], state_dir=state_dir) as progress:
             execution_started_at = timestamp()
-            progress.mark("executing")
+            if not use_app_server:
+                progress.mark("executing")
             try:
                 if use_app_server:
                     from .app_server_journal import Journal
@@ -243,6 +244,11 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                             prompt += scoped.instruction(scope)
                         initial_await.arm(journal,token)
                         capture_await=lambda result: initial_await.capture(journal,result,token)
+                    def record_identity(phase, **fields):
+                        journal.transition(phase, **fields)
+                        if phase == "acknowledged":
+                            progress.mark("turn_acknowledged")
+
                     process = managed_app_server.run(codex_executable, prompt=prompt,
                         cwd=resolved, environment=environment, timeout=timeout_seconds,
                         prior=prior["thread"] if prior else None, guard=app_server_guard,
@@ -250,7 +256,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                         on_question=lambda phase,batch: managed_app_server.native_wait.event(journal,phase,batch),
                         allow_questions=False,
                         **({"scope_guard":lambda:scoped.live_guard(state_dir,scope,runtime)} if scope is not None else {}),
-                        before_reaped=capture_await, on_identity=journal.transition, claim_interrupt=journal.claim_interrupt, interrupt_path=journal.path,
+                        before_reaped=capture_await, on_identity=record_identity, claim_interrupt=journal.claim_interrupt, interrupt_path=journal.path,
                         acknowledge_interrupt=journal.acknowledge_interrupt)
                     binding = journal.confirm(process.returncode)
                     if journal.classify()["quota_recovery_candidate"]:
