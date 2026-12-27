@@ -250,7 +250,7 @@ def _execute(ref: str, *, repo: str | None = None, at: str | None = None,
                         on_question=lambda phase,batch: managed_app_server.native_wait.event(journal,phase,batch),
                         allow_questions=False,
                         **({"scope_guard":lambda:scoped.live_guard(state_dir,scope,runtime)} if scope is not None else {}),
-                        before_reaped=capture_await, on_identity=journal.transition, claim_interrupt=journal.claim_interrupt,
+                        before_reaped=capture_await, on_identity=journal.transition, claim_interrupt=journal.claim_interrupt, interrupt_path=journal.path,
                         acknowledge_interrupt=journal.acknowledge_interrupt)
                     binding = journal.confirm(process.returncode)
                     if journal.classify()["quota_recovery_candidate"]:

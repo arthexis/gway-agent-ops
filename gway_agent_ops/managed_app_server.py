@@ -18,7 +18,7 @@ import uuid
 
 from . import background, continuation, codex_native_questions as native
 from .app_server_events import lifecycle_event
-from . import native_wait
+from . import native_wait, interrupt_wake
 from .app_server_transport import (Unconfirmed, Wire, _rpc, initialize,
                                    MAX_LINE,
                                    MAX_TOTAL, MAX_START_EVENTS)
@@ -81,7 +81,7 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
              on_wait=lambda waiting: None, on_identity=lambda *a, **kw: None,
              claim_interrupt=lambda *a: False, acknowledge_interrupt=lambda *a: None,
              before_turn=lambda wire, thread: None, on_question=lambda phase,batch: None,
-             allow_questions=True, scope_guard=None):
+             allow_questions=True, scope_guard=None, interrupt_path=None):
     """Return legacy JSONL evidence only after the exact turn is terminal.
 
     A native server request is not a continuation marker. It is handled on
@@ -140,11 +140,20 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
             finally:
                 on_wait(False)
 
+    wake_fd = interrupt_wake.arm(interrupt_path)
     try:
         while True:
             # Consume notifications before a queued answer. Never use an
             # answer after observed completion/resolution or disconnection.
-            message = early.pop(0) if early else wire.receive()
+            if early:
+                message = early.pop(0)
+            elif wake_fd is not None and not allow_questions and next_interrupt_poll:
+                interval = max(0, next_interrupt_poll - time.monotonic())
+                if scope_guard is not None:
+                    interval = min(interval, max(0, next_scope_poll - time.monotonic()))
+                message = wire.receive(max(0.001, interval), wake_fd=wake_fd)
+            else:
+                message = wire.receive()
             # An already-received matching terminal always wins the race.
             params = message.get("params") if message is not None else None
             terminal = (message is not None and message.get("method") == "turn/completed"
@@ -155,10 +164,19 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
                 next_scope_poll = now + 2
                 if not scope_guard():
                     raise Unconfirmed("scoped_continuation_authorization_changed")
-            if not interrupt_sent and not terminal and now >= next_interrupt_poll:
-                next_interrupt_poll = now + INTERRUPT_POLL_SECONDS
+            if not interrupt_sent and not terminal and (
+                    now >= next_interrupt_poll or interrupt_wake.changed(wake_fd)):
+                # Watch before reading to cover a racing atomic replacement.
+                if interrupt_wake.changed(wake_fd):
+                    os.close(wake_fd)
+                    wake_fd = None
+                    wake_fd = interrupt_wake.arm(interrupt_path)
+                next_interrupt_poll = now + (2.0 if wake_fd is not None else INTERRUPT_POLL_SECONDS)
                 if claim_interrupt(thread, turn):
                     interrupt_sent = True
+                    if wake_fd is not None:
+                        os.close(wake_fd)
+                        wake_fd = None
                     pending_reply = None
                     stop_wait()
                     wire.send({"id": INTERRUPT_RPC_ID, "method": "turn/interrupt",
@@ -284,6 +302,8 @@ def run_turn(wire, *, cwd, prompt, prior=None, worker=native.run_batch, guard=la
                             status=status, error_code=event.error_code if event else None)
                 return _terminal_output(thread, final, status)
     finally:
+        if wake_fd is not None:
+            os.close(wake_fd)
         stop_wait()
         if running is not None:
             running.join(timeout=1)
@@ -317,7 +337,7 @@ def run(executable, *, prompt, cwd, environment, timeout, prior=None, guard=enab
         on_wait=lambda waiting: None, on_identity=lambda *a, **kw: None,
         claim_interrupt=lambda *a: False, acknowledge_interrupt=lambda *a: None,
         before_turn=lambda wire, thread: None, before_reaped=lambda result: None,
-        on_question=lambda phase,batch: None, allow_questions=False, scope_guard=None):
+        on_question=lambda phase,batch: None, allow_questions=False, scope_guard=None, interrupt_path=None):
     if allow_questions:
         raise ValueError("managed_operator_question_denied")
     if not guard():
@@ -328,7 +348,7 @@ def run(executable, *, prompt, cwd, environment, timeout, prior=None, guard=enab
         stderr=subprocess.DEVNULL, start_new_session=True)
     try:
         result = run_turn(Wire(process, deadline), cwd=cwd, prompt=prompt, prior=prior,
-                          guard=guard, on_wait=on_wait, on_identity=on_identity,
+                          guard=guard, on_wait=on_wait, on_identity=on_identity, interrupt_path=interrupt_path,
                           claim_interrupt=claim_interrupt, acknowledge_interrupt=acknowledge_interrupt,
                           before_turn=before_turn,on_question=on_question,allow_questions=allow_questions,scope_guard=scope_guard)
     except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError):

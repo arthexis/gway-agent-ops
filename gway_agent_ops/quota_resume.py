@@ -560,7 +560,7 @@ def execute(ref,at,*,generation,root=None,resolver=resolve,runtime=runtime_conte
                 on_question=lambda phase,batch: managed_app_server.native_wait.event(segment,phase,batch),
                 allow_questions=False,
                 **({"scope_guard":lambda:scoped.live_guard(root,scope,runtime)} if scope is not None else {}),
-                before_reaped=final_evidence,on_identity=identity,claim_interrupt=segment.claim_interrupt,
+                before_reaped=final_evidence,on_identity=identity,claim_interrupt=segment.claim_interrupt, interrupt_path=segment.path,
                 acknowledge_interrupt=segment.acknowledge_interrupt)
             stage="settlement"
             result=segment.confirm(process.returncode)
