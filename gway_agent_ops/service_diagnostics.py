@@ -27,11 +27,16 @@ def service_result(command, failed, data):
     count = sum(n for n in counts if type(n) is int and 0 < n <= 10000)
     if not (failed or warning or count):
         return True
+    component = next((name for name in (
+        "pickup", "quota_probe", "quota_resume", "explicit_submissions",
+        "background", "continuation", "daily_health", "self_select",
+        "workspace_session_recovery", "external_receipts",
+    ) if name + "_error" in data), command)
     priority = 3 if failed else 4 if warning else 6
     event = "failed" if failed else "attention" if warning else "processed"
     payload = (f"PRIORITY={priority}\nSYSLOG_IDENTIFIER=gway-agent-ops\n"
                f"MESSAGE=AgentOps {command} {event}\nAGENTOPS_COMMAND={command}\n"
-               f"AGENTOPS_EVENT={event}\nAGENTOPS_COUNT={count}\n")
+               f"AGENTOPS_COMPONENT={component}\nAGENTOPS_EVENT={event}\nAGENTOPS_COUNT={count}\n")
     try:
         _send(payload.encode("ascii"))
     except OSError:

@@ -1,4 +1,5 @@
 import subprocess
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 from gway_agent_ops import cli, pickup_store as pickup, reporting, service_diagnostics as diag
@@ -26,6 +27,7 @@ def test_service_results(monkeypatch, capsys):
     monkeypatch.setattr(reporting, "flush", lambda: {"pending": 1, "detail": "PRIVATE"})
     assert cli.main(["report", "--json"]) == 1
     assert [item.splitlines()[0] for item in sent] == [b"PRIORITY=6", b"PRIORITY=4", b"PRIORITY=3"]
+    assert b"AGENTOPS_COMPONENT=pickup" in sent[1]
     assert b"PRIVATE" not in b"".join(sent)
 
     def offline(payload):
@@ -73,7 +75,7 @@ def test_repeat_updates_and_restart(tmp_path):
 def test_report_retry_then_resume(tmp_path, monkeypatch):
     root = tmp_path / "dispatch"
     reporting.enqueue(REF, "2026-10-13T06:00:00.000000Z", state_dir=root,
-                      status="codex_failed", exit_code=1)
+                      status="codex_failed", exit_code=1, terminal_notify=lambda record: None)
     writes = []
     original = reporting._write
 
@@ -91,8 +93,22 @@ def test_report_retry_then_resume(tmp_path, monkeypatch):
     assert reporting.flush(state_dir=root, runner=unavailable)["pending"] == 1
     assert "report-cursor.json" in writes
     writes.clear()
+    reads = []
+    read_bytes = Path.read_bytes
+    read_text = Path.read_text
+
+    def track_read(method):
+        def read(path, *args, **kwargs):
+            if path.parent == root / "outbox" or path == root / "report-cursor.json":
+                reads.append(path.name)
+            return method(path, *args, **kwargs)
+        return read
+
+    monkeypatch.setattr(Path, "read_text", track_read(read_text))
+    monkeypatch.setattr(Path, "read_bytes", track_read(read_bytes))
     for _ in range(10):
         assert reporting.flush(state_dir=root, runner=unavailable)["pending"] == 1
+    assert reads.count("report-cursor.json") == 10 and len(reads) == 20
     assert writes == []
     assert reporting.flush(state_dir=root, runner=delivered)["sent"] == 1
     assert len(list((root / "delivered").glob("*.json"))) == 1

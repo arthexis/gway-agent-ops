@@ -5,7 +5,7 @@ The packaged reconcile, scheduler and report units set
 nonblocking native datagram to journald on failure (3), partial error or
 unresolved recovery (4), or processed schedule/pickup/report work (6).
 Inspect with `journalctl --user SYSLOG_IDENTIFIER=gway-agent-ops`.
-Filter AGENTOPS_COMMAND and AGENTOPS_EVENT. AGENTOPS_COUNT counts scheduled
+Filter AGENTOPS_COMMAND, AGENTOPS_COMPONENT and AGENTOPS_EVENT. AGENTOPS_COUNT counts scheduled
 results, pickup submissions and reports sent. Use journal-provided UID,
 unit and invocation metadata for correlation. No issue, account, prompt,
 exception, model output or receipt is interpolated. Idle checks stay quiet.
@@ -42,6 +42,6 @@ Run `python -m pytest -q tests/test_service_diagnostics.py`.
 Ten unchanged single-candidate scans and busy deferrals use the prior SQL
 as a control (20 row updates) and the current API (0). Ten retries after
 a first failed delivery previously replaced the cursor once per pass.
-The fixture counts zero subsequent file writes before successful resume.
+The fixture counts ten cursor reads, ten outbox reads and zero file writes via _write before successful resume.
 These are logical operations, not device bytes. Reads, lock acquisition
 and GitHub retries still occur. No production measurement or inference.
