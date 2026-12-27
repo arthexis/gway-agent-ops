@@ -362,8 +362,12 @@ def main(argv=None):
                 if any(value is not None for value in (args.normal_weekly_per_hour, args.task_weekly_percent, args.task_five_hour_percent, args.task_minutes)) or args.weekly_reserve != 10 or args.five_hour_reserve != 20:
                     raise ValueError("ambiguous_calibration")
                 inputs = profile
-            data = estimate(read_live_budgets(), now=datetime.now(timezone.utc),
-                            **inputs)
+            live = read_live_budgets()
+            data = estimate(live, now=datetime.now(timezone.utc), **inputs)
+            # Presentation only, after the live estimate. Never read display cache here.
+            presentation = status_data(**live)
+            data["quota"] = presentation["quota"]
+            data["budget_pacing"] = presentation["budget_pacing"]
             result, code = envelope(args.command, "ok", data=data), 0
         except (OSError, ValueError, RuntimeError, KeyError, TypeError, OverflowError):
             result, code = envelope(args.command, "error", error={"code": "spare_budget_unavailable"}), 1
