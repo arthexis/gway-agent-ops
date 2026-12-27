@@ -503,6 +503,9 @@ def test_resume_rejects_other_node_and_legacy_eligibility(ready):
     ("account", 1, 0, ["prepared"]),
     ("denied", 1, 0, ["prepared"]),
     ("disconnect", 1, 1, ["prepared", "launch_pending"]),
+    ("interrupt", 1, 1, ["prepared", "launch_pending", "acknowledged",
+                         "acknowledged", "acknowledged", "acknowledged",
+                         "terminal_observed", "process_reaped"]),
     ("duplicate", 1, 1, ["prepared", "launch_pending", "acknowledged",
                          "terminal_observed", "process_reaped"]),
 ])
@@ -531,6 +534,13 @@ def test_local_resume_cli_event_boundary(ready, monkeypatch, capsys, race, quota
     class Server(FakeWire):
         def send(self, msg):
             method = msg.get("method")
+            if method == "turn/interrupt":
+                self.sent.append(msg)
+                assert msg["params"] == {"threadId": THREAD, "turnId": OTHER}
+                self.inbox.extend([{"id": msg["id"], "result": {}},
+                    {"method": "turn/completed", "params": {"threadId": THREAD,
+                        "turn": {"id": OTHER, "status": "interrupted"}}}])
+                return
             if method not in ("thread/turns/list", "account/rateLimits/read", "turn/start"):
                 return super().send(msg)
             self.sent.append(msg)
@@ -557,6 +567,10 @@ def test_local_resume_cli_event_boundary(ready, monkeypatch, capsys, race, quota
                                 "resetsAt": int(datetime.now(timezone.utc).timestamp()) + 600}}}
             else:
                 assert msg["params"]["threadId"] == THREAD
+                if race == "interrupt":
+                    self.inbox.append({"id": msg["id"], "result": {
+                        "turn": {"id": OTHER, "status": "inProgress"}}})
+                    return
                 if race == "disconnect":
                     raise m.Unconfirmed("app_server_disconnected")
                 self.inbox.extend([{"id": msg["id"], "result": {
@@ -572,12 +586,21 @@ def test_local_resume_cli_event_boundary(ready, monkeypatch, capsys, race, quota
 
     def run(executable, **kw):
         assert kw["prior"] == THREAD
-        result = m.run_turn(server, **{name: kw[name] for name in (
-            "cwd", "prompt", "prior", "guard", "on_identity", "before_turn", "allow_questions")})
+        def identity(phase, **fields):
+            kw["on_identity"](phase, **fields)
+            if phase == "acknowledged" and race == "interrupt":
+                for _ in range(2):
+                    assert cli.main(["quota-resume-interrupt", *args]) == 0
+                    assert json.loads(capsys.readouterr().out)["state"] == "interrupt_requested"
+
+        result = m.run_turn(server, on_identity=identity, **{name: kw[name] for name in (
+            "cwd", "prompt", "prior", "guard", "before_turn", "allow_questions",
+            "claim_interrupt", "acknowledge_interrupt")})
         kw["before_reaped"](result)
         kw["on_identity"]("process_reaped")
         return result
 
+    monkeypatch.setattr(q, "interrupt_segment", partial(q.interrupt_segment, root=root))
     monkeypatch.setattr(q, "execute", partial(q.execute, root=root, resolver=lambda ref: issue,
         runtime=lambda: ctx, runner=run, supervise=supervisor))
     args = [REF, "--at", AT, "--generation", "1"]
@@ -590,6 +613,10 @@ def test_local_resume_cli_event_boundary(ready, monkeypatch, capsys, race, quota
     assert methods.count("account/rateLimits/read") == quota_reads
     assert methods.count("turn/start") == starts
     assert writes == phases
+    assert methods.count("turn/interrupt") == int(race == "interrupt")
+    if race == "interrupt":
+        assert segment.confirm(1)["interrupt"] == "acknowledged"
+        assert Journal(REF, AT, root=root).read().get("interrupt") is None
     if race == "disconnect":
         monkeypatch.setattr(q, "reconcile", partial(q.reconcile, root=root))
         with patch.object(q, "_save") as save:
@@ -618,3 +645,30 @@ def test_legacy_rpc_consumes_notifications_but_resume_vetoes_close(tmp_path):
                              context={}, guard=lambda: True)
     assert len(legacy.sent) == len(checked.sent) == 1
     assert len(checked.inbox) == 1  # aborted before consuming the stale response
+
+
+def test_resume_quota_expires_during_final_guard(monkeypatch):
+    from gway_agent_ops import quota_authority
+    start = datetime.now(timezone.utc)
+    clock = [start]
+
+    class Controlled(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0].astimezone(tz)
+
+    def delayed_guard():
+        clock[0] += timedelta(seconds=31)
+        return True
+
+    monkeypatch.setattr(q, "datetime", Controlled)
+    monkeypatch.setattr(quota_authority, "account_matches", lambda *args: True)
+    history = {"data": [{"id": TURN, "status": "completed", "items": [], "itemsView": "notLoaded"}]}
+    reply = {"ordinaryUsageAllowed": True, "rateLimits": {"limitId": "codex", "planType": "pro",
+             "primary": {"usedPercent": 10, "windowDurationMins": 10080,
+                         "resetsAt": int(start.timestamp()) + 600}, "secondary": None}}
+    prior = {"thread_id": THREAD, "turn_id": TURN, "terminal_status": "completed"}
+    with patch.object(q, "_rpc", side_effect=[history, reply]) as rpc:
+        with pytest.raises(m.Unconfirmed, match="authority_unavailable"):
+            q.verify_before_turn(None, THREAD, prior=prior, context={}, guard=delayed_guard)
+        assert rpc.call_count == 2

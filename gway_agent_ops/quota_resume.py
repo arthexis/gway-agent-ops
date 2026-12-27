@@ -391,7 +391,7 @@ def schedule(ref,at,*,root=None,runner=subprocess.run,automatic=False):
 
 def verify_before_turn(wire,thread,*,prior,context,guard):
     """Read the latest exact turn and fresh quota on this same connection."""
-    from .app_server_events import lifecycle_event
+    from .app_server_events import UUID, lifecycle_event
     from .quota_authority import assess, account_matches
     from .pickup_budget import parse_limits
     if thread!=prior["thread_id"]:
@@ -408,7 +408,7 @@ def verify_before_turn(wire,thread,*,prior,context,guard):
             return
         params = message.get("params")
         target = params.get("threadId") if type(params) is dict else None
-        if type(target) is str and target and target != thread:
+        if type(target) is str and UUID.fullmatch(target) and target != thread:
             return
         event = lifecycle_event(message)
         if (event is not None and event.kind == "terminal" and event.thread_id == thread
