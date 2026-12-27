@@ -353,7 +353,9 @@ def flush(*, state_dir: Path | None = None, runner=subprocess.run,
                 continue
             # Cursor first: a crash cannot starve later entries. Retry of a
             # previously posted comment is still safe via the GitHub marker.
-            _write(cursor, {"last": path.name})
+            if after != path.name:
+                _write(cursor, {"last": path.name})
+                after = path.name
             if path.is_symlink():
                 pending += 1
                 continue

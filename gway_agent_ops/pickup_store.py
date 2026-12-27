@@ -113,6 +113,8 @@ def reconcile(ref, node, generation, at, receipt, *, path=None, now=None):
         row = _row(db, ref, generation)
         if not row or row["node"] != node or row["dispatch_at"] != at or row["state"] not in ("claimed","requested","uncertain","terminal"):
             raise ValueError("pickup_claim_mismatch")
+        if row["state"] == "terminal" and row["reason"] == receipt["state"]:
+            return row
         db.execute("""UPDATE pickup_assignments SET state='terminal',reason=?,updated_at=?
             WHERE issue=? AND generation=?""",
             (receipt["state"],_stamp(now),ref,generation))
@@ -134,7 +136,8 @@ def defer(ref, node, generation, reason, *, path=None, now=None):
                 (issue,node,generation,state,dispatch_at,reason,updated_at)
                 VALUES(?,?,?,'deferred',?,?,?)""",
                 (ref,node,generation,stamp,reason,stamp))
-        elif current["node"] == node and current["state"] == "deferred":
+        elif (current["node"] == node and current["state"] == "deferred"
+              and current["reason"] != reason):
             db.execute("""UPDATE pickup_assignments SET reason=?,updated_at=?
                 WHERE issue=? AND generation=?""",(reason,stamp,ref,generation))
         return _row(db, ref, generation)
@@ -185,6 +188,8 @@ def next_candidate(node, refs, *, path=None):
         row = db.execute("SELECT last_ref FROM pickup_scan WHERE node=?", (node,)).fetchone()
         cursor = row[0].casefold() if row else ""
         selected = next((ref for ref in ordered if ref.casefold() > cursor), ordered[0])
+        if row and row[0] == selected:
+            return selected
         db.execute("""INSERT INTO pickup_scan(node,last_ref) VALUES(?,?)
             ON CONFLICT(node) DO UPDATE SET last_ref=excluded.last_ref""", (node,selected))
         return selected

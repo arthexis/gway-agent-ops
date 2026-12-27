@@ -3,6 +3,9 @@ Description=AgentOps ledger reconciliation only (operator opt-in)
 
 [Service]
 Type=oneshot
+Environment=GWAY_AGENT_SERVICE_DIAGNOSTICS=1
+StandardOutput=null
+StandardError=null
 ExecStart=%h/.local/bin/agent reconcile-tick --json
 TimeoutStartSec=120
 NoNewPrivileges=yes

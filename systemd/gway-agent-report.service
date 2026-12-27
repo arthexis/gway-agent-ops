@@ -4,6 +4,9 @@ Documentation=https://github.com/arthexis/gway-agent-ops/blob/main/docs/phase-a-
 
 [Service]
 Type=oneshot
+Environment=GWAY_AGENT_SERVICE_DIAGNOSTICS=1
+StandardOutput=null
+StandardError=null
 UMask=0077
 ExecStart=%h/.local/bin/agent report --json
 TimeoutStartSec=120
