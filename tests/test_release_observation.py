@@ -3,6 +3,7 @@ from contextlib import ExitStack
 from hashlib import sha256
 import json
 import os
+from subprocess import run as REAL_RUN
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -180,3 +181,147 @@ class ReleaseObservationTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError), self.observe():
             self.fail("missing lock")
         self.assertFalse(lock.exists())
+
+    def publication(self):
+        from gway_agent_ops import publication_review, release_effect
+        stage = self.root/".build-abcdefgh"
+        stage.mkdir(mode=0o700)
+        (stage/"source.tar").write_bytes(b"retained")
+        old = self.root/"releases"/("c"*40)
+        (old/"bin").mkdir(parents=True)
+        (old/"bin/agent").write_bytes(b"legacy")
+        (old/"bin/agent").chmod(0o700)
+        with state.locked(self.home) as root:
+            release_effect.begin(root, "install", [self.revision])()
+        pin = sha256((self.root/".release-events-v1").read_bytes()).hexdigest()
+        return publication_review.PublicationReview(pin, tuple(sorted(
+            publication_review.retained_root(self.root, path) for path in (stage, old))))
+
+    def test_current_publication_preserves_legacy_and_excludes_real_writer(self):
+        review = self.publication()
+        with self.assertRaises(ValueError), self.observe():
+            self.fail("full inventory must still reject retained builds")
+        with state.locked(self.home), self.assertRaises(BlockingIOError), self.observe(publication=review):
+            self.fail("publisher active")
+        with self.observe(publication=review) as read:
+            sample = read("7"*64)
+            self.assertTrue(sample.publication_only)
+            self.assertEqual(sample.retained_unverified, 2)
+            self.assertFalse(sample.backup_admitted or sample.external_writers_covered)
+            self.assertEqual(sample.durable_effects, "unknown")
+            with self.assertRaises(BlockingIOError), state.locked(self.home):
+                self.fail("writer entered")
+        self.assertEqual((self.root/".build-abcdefgh/source.tar").read_bytes(), b"retained")
+        self.assertEqual(len(state.read_history(self.root)), 2)
+
+    def test_unregistered_changed_and_pending_publication(self):
+        from dataclasses import replace
+        review = self.publication()
+        for bad in (replace(review, retained=()), replace(review, journal_sha256="0"*64)):
+            with self.assertRaises(ValueError), self.observe(publication=bad):
+                self.fail("incomplete independent evidence")
+        for path in (self.root/".release-effect-pending-1", self.current/build.PENDING,
+                     self.root/"releases"/("c"*40)/build.PENDING):
+            path.touch()
+            with self.assertRaises(ValueError), self.observe(publication=review):
+                self.fail("pending effect")
+            path.unlink()
+        with self.assertRaises(ValueError), self.observe(publication=review):
+            self.fail("changed retained identity")
+
+    def test_retained_stage_swapped_and_worker_crash(self):
+        from gway_agent_ops import release_effect
+        review = self.publication()
+        with self.assertRaises(ValueError), self.observe(publication=review) as read:
+            stage = self.root/".build-abcdefgh"
+            stage.rename(self.home/"retained")
+            stage.mkdir(mode=0o700)
+            read("9"*64)
+        with state.locked(self.home) as root:
+            release_effect.begin(root, "install", [self.revision])
+        with self.assertRaisesRegex(ValueError, "pending publication"), self.observe(publication=review):
+            self.fail("orphan intent")
+
+    def test_publication_requires_independent_active_and_rollback_identity(self):
+        review = self.publication()
+        (self.root/"previous").unlink()
+        (self.root/"previous").symlink_to(self.root/"releases"/("c"*40))
+        with self.assertRaises(ValueError), self.observe(publication=review):
+            self.fail("unverified rollback")
+
+    def test_unpaired_writer_even_if_new_tip_supplied(self):
+        from dataclasses import replace
+        review = self.publication()
+        log = self.root/".release-events-v1"
+        log.write_bytes(log.read_bytes().splitlines(keepends=True)[0])
+        bad = replace(review, journal_sha256=sha256(log.read_bytes()).hexdigest())
+        with self.assertRaisesRegex(ValueError, "unverified release sequence"), self.observe(publication=bad):
+            self.fail("unpaired intent")
+
+    def test_partial_prune_not_accepted_as_legacy(self):
+        review = self.publication()
+        (self.root/"releases"/("c"*40)/"bin/agent").unlink()
+        with self.assertRaises(FileNotFoundError), self.observe(publication=review):
+            self.fail("incomplete candidate")
+
+    def test_real_subprocess_cannot_publish_while_held(self):
+        import sys
+        review = self.publication()
+        run = REAL_RUN
+        script = """from gway_agent_ops.release_state import locked
+import sys
+try:
+    with locked(sys.argv[1]):
+        raise SystemExit(1)
+except BlockingIOError:
+    raise SystemExit(75)
+"""
+        with self.observe(publication=review) as read:
+            result = run([sys.executable, "-B", "-c", script, str(self.home)], timeout=5)
+            self.assertEqual(result.returncode, 75)
+            self.assertTrue(read("2"*64).publication_only)
+
+    def test_retention_larger_than_history_window(self):
+        from dataclasses import replace
+        from gway_agent_ops.publication_review import retained_root
+        review = self.publication()
+        retained = list(review.retained)
+        for number in range(33):
+            old = self.root/"releases"/format(number, "040x")
+            (old/"bin").mkdir(parents=True)
+            (old/"bin/agent").touch(mode=0o700)
+            retained.append(retained_root(self.root, old))
+        review = replace(review, retained=tuple(sorted(retained)))
+        with self.observe(publication=review) as read:
+            self.assertEqual(read("5"*64).retained_unverified, 35)
+        self.assertEqual(len(state.read_history(self.root)), 2)
+
+    def test_isolated_publication_authority_requires_actual_parent_lock(self):
+        import sys
+        review = self.publication()
+        app = self.home/"observer.pyz"
+        script = Path(__file__).resolve().parents[1]/"scripts/build-publication-observer.py"
+        REAL_RUN([sys.executable, "-IBS", script, app], check=True, timeout=5)
+        info = (self.root/state.LOCK).stat()
+        request = dict(operation="publisher:agentops", holder=os.getpid(), uid=os.getuid(),
+                       node=os.uname().nodename.split(".")[0],
+                       lock=[info.st_dev, info.st_ino], tip=review.journal_sha256,
+                       boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                       revision=self.revision, executable=str(self.root/"current/bin/agent-mcp"),
+                       inputs=dict(previous=self.previous, retained=review.retained),
+                       end=time.monotonic_ns()+20_000_000_000)
+
+        def invoke(**extra):
+            return REAL_RUN([sys.executable, "-IBS", app], input=json.dumps(dict(request, **extra)),
+                            capture_output=True, text=True, timeout=5, env={"HOME": str(self.home)})
+
+        self.assertNotEqual(invoke().returncode, 0)
+        with state.locked(self.home):
+            valid = invoke()
+            self.assertEqual(valid.returncode, 0, valid.stderr)
+            self.assertFalse(json.loads(valid.stdout)["backup_admitted"])
+            self.assertNotEqual(invoke(tip="0"*64).returncode, 0)
+            self.assertNotEqual(invoke(end=0).returncode, 0)
+            self.assertNotEqual(invoke(inputs={}).returncode, 0)
+            (self.root/".release-effect-pending-test").touch()
+            self.assertNotEqual(invoke().returncode, 0)
