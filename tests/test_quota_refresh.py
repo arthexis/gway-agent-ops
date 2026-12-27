@@ -358,3 +358,35 @@ def test_private_dropin_uses_only_explicit_owner_home(tmp_path):
     auth.write_text(json.dumps({"tokens": {"account_id": "another"}}))
     with pytest.raises(owner_config.IdentityUnavailable, match="account_mismatch"):
         owner_config.dropin(home, env)
+
+
+@pytest.mark.parametrize("plan", ["plus", "pro", "prolite"])
+def test_service_renews_across_original_expiry_without_manual_prime(service, owner, monkeypatch, plan):
+    start = datetime.now(timezone.utc).replace(microsecond=0)
+    clock = [start]
+
+    class ControlledDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0].astimezone(tz)
+
+    for module in (live, display, refresh):
+        monkeypatch.setattr(module, "datetime", ControlledDateTime)
+    owner.rpc.return_value = reply(plan)
+    publish = Mock(wraps=display.publish)
+    monkeypatch.setattr(display, "publish", publish)
+    assert display.read(owner.account) is None
+    for seconds, expected, calls in (
+        (0, "published", 1), (599, "fresh", 1), (600, "published", 2),
+        (901, "fresh", 2), (1199, "fresh", 2), (1200, "published", 3),
+        (1501, "fresh", 3),
+    ):
+        clock[0] = start + timedelta(seconds=seconds)
+        assert service()[:2] == (0, expected)
+        projection = display.read(owner.account)
+        observed = datetime.fromisoformat(projection["weekly"]["observed_at"])
+        assert observed == start + timedelta(minutes=10 * (calls - 1))
+        assert clock[0] < observed + timedelta(minutes=15)
+        assert projection["weekly"]["plan"] == plan
+        assert projection["five_hour"]["applicable"] is (plan == "plus")
+        assert owner.rpc.call_count == publish.call_count == calls
