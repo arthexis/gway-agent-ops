@@ -101,7 +101,7 @@ class Wire:
                 raise Unconfirmed("app_server_write_failed")
             raw = raw[n:]
 
-    def receive(self, interval=0.25):
+    def receive(self, interval=0.25, *, wake_fd=None):
         end = time.monotonic() + min(interval, self.remaining())
         while True:
             self.remaining()
@@ -113,7 +113,9 @@ class Wire:
             remaining = end - time.monotonic()
             if remaining <= 0:
                 return None
-            if not select.select([self.read_fd], [], [], remaining)[0]:
+            readers = [self.read_fd] if wake_fd is None else [self.read_fd, wake_fd]
+            # Prioritize available JSON-RPC (especially turn/completed).
+            if self.read_fd not in select.select(readers, [], [], remaining)[0]:
                 return None
             try:
                 chunk = os.read(self.read_fd, 65536)

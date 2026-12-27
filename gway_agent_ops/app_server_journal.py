@@ -1,8 +1,8 @@
 """Private evidence for admitted managed App Server dispatches.
 
 A journal is not a dispatch, authorization, terminal report or retry token.
-Every transition is atomic and fsynced. The existing acceptance ledger and
-repository reservation remain authoritative even after a process disappears.
+Every transition is atomic and fsynced. A missing process alone cannot
+establish completion. Recovery uses the local task and exact turn evidence.
 """
 from pathlib import Path
 import re
@@ -32,6 +32,7 @@ class Journal:
     def __init__(self, ref, at, *, root=None):
         if type(ref) is not str or not ISSUE.fullmatch(ref):
             raise Unconfirmed("app_server_journal_identity")
+        self._binding = None
         self.ref = ref
         self.at = timestamp(at)
         self.folder = Path(root or DEFAULT_STATE) / "app-server"
@@ -55,6 +56,8 @@ class Journal:
                     "phase": "prepared", "updated_at": timestamp(),
                 }
                 background._atomic(self.path, record)
+                self._binding = {key: record[key] for key in (
+                    'account', 'policy', 'workspace', 'codex_home', 'prior_thread_id')}
         except (OSError, ValueError, TypeError, KeyError) as exc:
             raise Unconfirmed("app_server_journal_unavailable") from None
         return self
@@ -71,6 +74,8 @@ class Journal:
                     or row.get("phase") not in STAGES
                     or not _hex(row.get("policy")) or not _hex(row.get("account"))):
                 raise ValueError("invalid_journal")
+            if self._binding and any(row.get(k) != v for k, v in self._binding.items()):
+                raise ValueError('changed_journal_binding')
             stage = STAGES.index(row["phase"])
             if stage >= 1 and not _uuid(row.get("thread_id")):
                 raise ValueError("invalid_thread")
