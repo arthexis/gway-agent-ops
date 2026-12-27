@@ -17,13 +17,14 @@ from .dispatch import DEFAULT_STATE, _private_directory, timestamp
 from .reporting import _key, _write
 
 SCHEMA = 1
-PHASES = frozenset({"preparing", "executing", "waiting_for_operator", "finalizing", "uncertain"})
+PHASES = frozenset({"preparing", "executing", "turn_acknowledged", "waiting_for_operator", "finalizing", "uncertain"})
 HEARTBEAT_SECONDS = 60
 STALE_SECONDS = 150
 MAX_BYTES = 2048
 
 _SUMMARIES = {
     "preparing": "Runner preparing the invocation",
+    "turn_acknowledged": "App Server acknowledged the managed turn",
     "executing": "Runner waiting for the Codex invocation",
     "waiting_for_operator": "Native Codex question awaiting an operator response",
     "finalizing": "Codex returned; runner persisting the final report",
@@ -119,6 +120,8 @@ class ProgressRecorder:
         if not self._enabled:
             return
         with self._lock:
+            if self._record["phase"] == phase:
+                return
             instant = _format(_utc_now())
             self._record["phase"] = phase
             self._record["phase_changed_at"] = instant
@@ -211,9 +214,12 @@ def read_progress(ref: str, at: str, *, state_dir: Path | None = None,
         if not started <= changed <= heartbeat or age < -5:
             raise ValueError("invalid progress clock")
         return {
-            "phase": data["phase"],
+            "phase": "executing" if data["phase"] == "turn_acknowledged" else data["phase"],
             "phase_source": "runner",
-            "functional_phase": "unknown",
+            "functional_phase": "turn_acknowledged" if data["phase"] == "turn_acknowledged" else "unknown",
+            **({"functional_phase_source": "app_server.turn/start",
+                "functional_phase_at": data["phase_changed_at"]}
+               if data["phase"] == "turn_acknowledged" else {}),
             "heartbeat_at": data["heartbeat_at"],
             "phase_changed_at": data["phase_changed_at"],
             "last_progress_at": data["phase_changed_at"],
