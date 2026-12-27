@@ -135,3 +135,74 @@ def test_only_agentops_publication_pauses_pickup(tmp_path,monkeypatch):
         assert not runtime._maintenance()
         fcntl.flock(own,fcntl.LOCK_EX)
         assert runtime._maintenance()
+
+
+def test_hold_during_first_quota_read_never_claims_then_resumes(tmp_path):
+    args, labels, _, quota, calls = make_fixture(tmp_path)
+    quota["rateLimits"]["primary"]["usedPercent"] = 0
+    read = args["budget_reader"]
+
+    def hold():
+        labels.append("ON-HOLD")
+        return read()
+
+    args["budget_reader"] = hold
+    assert runtime.tick(**args)["state"] == "on_hold"
+    assert not args["path"].exists() and not calls
+    labels.pop()
+    args["budget_reader"] = read
+    assert runtime.tick(**args)["processed"] == 1
+    assert runtime.tick(**args)["processed"] == 0
+    assert len(calls) == 1
+
+
+def test_reassignment_during_final_quota_read_never_launches(tmp_path):
+    args, labels, _, quota, calls = make_fixture(tmp_path)
+    quota["rateLimits"]["primary"]["usedPercent"] = 0
+    read = args["budget_reader"]
+    observed = []
+
+    def move():
+        observed.append(True)
+        if len(observed) == 2:
+            labels[:] = ["gway-004"]
+        return read()
+
+    args["budget_reader"] = move
+    assert runtime.tick(**args)["processed"] == 0
+    assert len(observed) == 2 and not calls
+
+
+def test_permission_change_and_wrong_author_fail_before_claim(tmp_path):
+    args, _, events, quota, calls = make_fixture(tmp_path)
+    quota["rateLimits"]["primary"]["usedPercent"] = 0
+    resolve = args["resolver"]
+    args["resolver"] = lambda ref: dict(resolve(ref), creator_id=780437.0)
+    assert runtime.tick(**args)["state"] == "untrusted_issue"
+    args["resolver"] = resolve
+    events[0]["actor"]["type"] = "Bot"
+    assert runtime.tick(**args)["state"] == "unauthorized_assignment"
+    events[0]["actor"]["type"] = "User"
+
+    def revoke(ref):
+        events[0]["actor"]["id"] = 123
+        return True
+
+    args["workspace_check"] = revoke
+    assert runtime.tick(**args)["state"] == "assignment_changed"
+    assert not calls and not args["path"].exists()
+
+
+def test_task_overlap_uses_current_ledger_not_old_dispatch(tmp_path):
+    from gway_agent_ops.task_ledger import TaskLedger
+    path = tmp_path / "private" / "tasks.sqlite3"
+    with TaskLedger(path) as ledger:
+        ledger.db.execute("INSERT INTO tasks(issue,state,created_at,updated_at) VALUES(?, 'running', ?, ?)",
+                          (REF, NOW.isoformat(), NOW.isoformat()))
+    root = tmp_path / "dispatch"
+    root.mkdir()
+    (root / "accepted.jsonl").write_text('{"issue":"'+REF+'","at":"2026-11-27T08:00:00Z"}\n')
+    assert runtime._overlap(REF, NOW, root, path) == "explicit_approval"
+    with TaskLedger(path) as ledger:
+        ledger.db.execute("UPDATE tasks SET state='finished'")
+    assert runtime._overlap(REF, NOW, root, path) is None
