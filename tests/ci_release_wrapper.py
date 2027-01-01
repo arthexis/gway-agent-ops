@@ -59,6 +59,8 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" \\
             assert not result.stdout.strip(), result.stdout[:200]
             return
         assert result.returncode == 0, result.stderr[-2500:]
+        if "--expected-sha" in args:
+            assert "Ansible publication controller core=2.16." in result.stderr
         return json.loads(result.stdout)
 
     def check_publication(phase):

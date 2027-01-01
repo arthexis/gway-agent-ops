@@ -1,8 +1,6 @@
 name: Python checks
 
 on:
-  push:
-    branches: [main]
   pull_request:
 
 jobs:
@@ -88,8 +86,32 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
+          python-version: "3.12"
+      - name: Validate Ansibler pin and scan committed playbooks
+        run: |
+          set -eu
+          pin=$(cat bootstrap/ANSIBLER.REVISION)
+          source_dir="$RUNNER_TEMP/ansibler-source"
+          git init -q "$source_dir"
+          git -C "$source_dir" fetch --depth=1 https://github.com/arthexis/ansibler.git "$pin"
+          git -C "$source_dir" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$source_dir" rev-parse HEAD)" = "$pin"
+          for file in controller.sh controller_probe.py run-playbook.sh; do
+            cmp "bootstrap/$file" "$source_dir/bootstrap/$file"
+          done
+          python -m venv "$RUNNER_TEMP/ansibler-lint"
+          "$RUNNER_TEMP/ansibler-lint/bin/python" -m pip install "$source_dir"
+          "$RUNNER_TEMP/ansibler-lint/bin/ansibler" check .
+      - uses: actions/setup-python@v5
+        with:
           python-version: "3.11"
       - run: python -m pip install 'ansible-core==2.16.*'
+      - name: Syntax through native controller without sudo
+        shell: bash
+        run: |
+          set -o pipefail
+          sh bootstrap/run-playbook.sh -i localhost, --syntax-check ansible/publish-mcp.yml 2>&1 | tee "$RUNNER_TEMP/agentops-native.log"
+          grep -F 'Ansible controller source=installed core=' "$RUNNER_TEMP/agentops-native.log"
       - name: Exercise deploy.sh and real Ansible in a disposable checkout
         run: python -u tests/ci_release_wrapper.py
 
