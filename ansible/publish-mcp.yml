@@ -31,6 +31,10 @@
           - agentops_revision is match('^[a-f0-9]{40}$')
         fail_msg: Invalid AgentOps owner or release SHA
 
+    - name: Report the actual publication controller
+      ansible.builtin.debug:
+        msg: "Ansible publication controller core={{ ansible_version.full }}"
+
     - name: Validate broker declaration inputs
       ansible.builtin.import_tasks: tasks/validate-broker.yml
     - name: Validate the installed release
